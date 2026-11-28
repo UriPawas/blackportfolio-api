@@ -135,6 +135,8 @@ html.fi-lock { overflow: hidden; scrollbar-gutter: stable; }
 .rm-it:focus-visible { box-shadow: inset 2px 0 0 var(--accent-ink); }
 
 @media (hover: none) { .rm-it { min-height: 48px; } }
+/* en tableta y móvil (sin teclado físico, o táctil) la insignia "Ctrl K" sobra */
+@media (hover: none), (pointer: coarse), (max-width: 860px) { .pk-btn kbd { display: none; } }
 @media (max-width: 640px) {
   .pk-btn kbd, .pk-btn .pk-lbl { display: none; }
   .pk-btn { padding: 0 14px; }

@@ -202,7 +202,7 @@
       for (var i = 0; i < TOT; i++) { V[i] += L.V[i]; F[i] += L.F[i]; Dc[i] += L.Dc[i]; Wc[i] += L.Wc[i]; cashAt[i] += L.cashAt[i]; }
       L.rows.forEach(function (r) {
         var m = by[r.ticker];
-        if (!m) { m = by[r.ticker] = { ticker: r.ticker, name: r.name, cls: r.cls, qty: 0, price: r.price, prev: r.prev, d1: r.d1, ccy: r.ccy, isU: r.isU, fx1: r.fx1, fx0: r.fx0, cost: 0, mv: 0, local: 0, lcost: 0, up: 0, uf: 0, rp: 0, rf: 0, dv: 0 }; rows.push(m); }
+        if (!m) { m = by[r.ticker] = { ticker: r.ticker, name: r.name, cls: r.cls, qty: 0, price: r.price, prev: r.prev, d1: r.d1, ccy: r.ccy, lc: r.lc, isU: r.isU, fx1: r.fx1, fx0: r.fx0, cost: 0, mv: 0, local: 0, lcost: 0, up: 0, uf: 0, rp: 0, rf: 0, dv: 0 }; rows.push(m); }
         m.qty += r.qty; m.cost += r.cost; m.mv += r.mv; m.local += r.local; m.lcost += r.lcost || 0;
         m.up += r.up || 0; m.uf += r.uf || 0; m.rp += r.rp || 0; m.rf += r.rf || 0; m.dv += r.dv || 0;
       });
@@ -392,8 +392,9 @@
     function pxTxt(r, v) { if (!(v > 0)) return '—'; var c = r.ccy || BASE, sy = D.fmt.sym(c); return sy + fN(v, v < 1 ? 4 : 2) + (c !== BASE && sy === '$' ? ' ' + c : ''); }
     /* posición extranjera: de su ganancia (la columna de la derecha), cuánto fue del activo y cuánto del tipo de cambio; suman en puntos */
     function fxSplit(r) {
-      if (!AT || r.uf == null || !(r.cost > 0) || !r.ccy || r.ccy === BASE) return null;
-      return { a: r.up / r.cost * 100, f: r.uf / r.cost * 100, pair: pairOf(r.ccy, BASE) };
+      var cc = r.lc && r.ccy === 'MXN' && r.lc !== 'MXN' && r.lc !== 'USD' ? r.lc : r.ccy; /* EUR, GBP…: se muestran en pesos pero su par es el suyo */
+      if (!AT || r.uf == null || !(r.cost > 0) || !cc || cc === BASE) return null;
+      return { a: r.up / r.cost * 100, f: r.uf / r.cost * 100, pair: pairOf(cc, BASE) };
     }
     function rowHTML(r) {
       var av = pxTxt(r, avgOf(r)), px = pxTxt(r, r.price), sp = fxSplit(r);

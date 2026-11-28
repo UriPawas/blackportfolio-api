@@ -569,7 +569,13 @@
     var a = rsEl.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 110, easing: 'linear', fill: 'forwards' });
     a.onfinish = function () { a.cancel(); swap(); };
   }
-  function goTab(t) { if (!cur || t === tab || !tabOk(t)) return; var h = tabHash(cur, t); if (window.CampoSections) window.CampoSections.navigate(h, false); else { location.hash = h; selectTab(t, false); } }
+  /* al cambiar de pestaña se conservan la divisa (?c=) y el periodo (?p=) de la URL; los filtros propios de una pestaña no viajan */
+  function keepQuery() {
+    var Q = window.CampoSections && window.CampoSections.query ? window.CampoSections.query() : {}, out = [];
+    ['c', 'p'].forEach(function (k) { if (Q[k]) out.push(k + '=' + encodeURIComponent(Q[k])); });
+    return out.length ? '?' + out.join('&') : '';
+  }
+  function goTab(t) { if (!cur || t === tab || !tabOk(t)) return; var h = tabHash(cur, t) + keepQuery(); if (window.CampoSections) window.CampoSections.navigate(h, false); else { location.hash = h; selectTab(t, false); } }
   function onTabsKey(e) {
     var b = e.target.closest && e.target.closest('[role="tab"]'); if (!b) return;
     var tl = b.closest('[data-tabs]'); if (!tl) return; /* un tablist del contenido maneja sus propias flechas */

@@ -109,6 +109,18 @@
 .mk-per .mkp { padding: 8px 10px; min-width: 64px; }
 .mk-per .mkp .delta { white-space: nowrap; font-size: 12.5px; }
 @media (min-width: 900px) { .mk-per .mkp { padding: 8px 6px; min-width: 0; } } /* en escritorio las 9 celdas caben sin desplazar la tira */
+/* tira de mercados con más tarjetas que ancho: desvanecido del lado donde siguen (lo marca mercados.js con can-l / can-r) */
+#mkBandHost.can-r .mkt-band { -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 36px), transparent); mask-image: linear-gradient(90deg, #000 calc(100% - 36px), transparent); }
+#mkBandHost.can-l .mkt-band { -webkit-mask-image: linear-gradient(90deg, transparent, #000 36px); mask-image: linear-gradient(90deg, transparent, #000 36px); }
+#mkBandHost.can-l.can-r .mkt-band { -webkit-mask-image: linear-gradient(90deg, transparent, #000 36px, #000 calc(100% - 36px), transparent); mask-image: linear-gradient(90deg, transparent, #000 36px, #000 calc(100% - 36px), transparent); }
+/* tableta (641-899 px): la tira se desplazaba sin indicador y "Máx" quedaba fuera de la pantalla. Ocupa su propio renglón y las
+   9 celdas se reparten el ancho, sin desplazamiento */
+@media (min-width: 641px) and (max-width: 899px) {
+  .mk-per.mkt-per { flex-basis: 100%; grid-auto-columns: minmax(0, 1fr); overflow: visible; }
+  .mk-per .mkp { min-width: 0; padding: 8px 3px; text-align: center; }
+  .mk-per .mkp .delta { font-size: 11.5px; }
+  .mk-per .mkp .delta .arw { display: none; }
+}
 .mk-per-ind { position: absolute; z-index: 0; left: 0; top: 0; bottom: 0; width: 0; border-radius: var(--r-sm); background: var(--s2); transition: transform 280ms var(--ease-out); pointer-events: none; }
 .mk-per-ind.no-tr { transition: none; }
 .mk-tools-r { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
@@ -148,10 +160,6 @@
 /* ---------- lienzo ---------- */
 .mk-plot { position: relative; }
 .mk-cv { position: relative; isolation: isolate; height: calc(380px + 84px * var(--mk-panes, 0)); } /* sin transición de alto: el lienzo se reasignaría en cada cuadro */
-.mk-cv .sh-grid { position: absolute; z-index: -1; inset: 0; width: 100%; height: 100%;
-  -webkit-mask-image: linear-gradient(90deg, transparent, currentColor 6%, currentColor 90%, transparent), linear-gradient(transparent, currentColor 8%, currentColor 88%, transparent);
-  mask-image: linear-gradient(90deg, transparent, currentColor 6%, currentColor 90%, transparent), linear-gradient(transparent, currentColor 8%, currentColor 88%, transparent);
-  -webkit-mask-composite: source-in; mask-composite: intersect; }
 .mk-cv canvas:focus-visible { box-shadow: var(--ring); outline: none; }
 .mk-state { position: absolute; inset: 0; z-index: 3; display: grid; place-content: center; justify-items: center; gap: 12px; text-align: center; padding: 16px; border-radius: var(--r-sm); font-size: 14px; color: var(--text-2); background: color-mix(in oklab, var(--s1) 88%, transparent); }
 .mk-state[data-k="none"] { display: none; }

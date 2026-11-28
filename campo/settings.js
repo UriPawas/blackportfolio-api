@@ -298,7 +298,8 @@
   }
   function parse() {
     var H = hashPath();
-    var tk = /^#tracker(?:\/([\w-]+)(?:\/[\w-]+)?)?$/.exec(H); if (tk) return { sec: 'tracker', id: tk[1] || null };
+    /* mismos caracteres de id que tracker.js ([\w%.-]): un id con punto o codificado caía a "Inicio" */
+    var tk = /^#tracker(?:\/([\w%.-]+)(?:\/([\w-]+))?)?$/.exec(H); if (tk) return { sec: 'tracker', id: tk[1] || null, tab: tk[2] || null };
     var mk = /^#mercados(?:\/(.+))?$/.exec(H); if (mk) return { sec: 'mercados', id: mk[1] || null };
     var ir = /^#informes(?:\/([\w-]+))?$/.exec(H); if (ir) return { sec: 'informes', id: ir[1] || null };
     var m = /^#ajustes(?:\/([a-z]+))?$/.exec(H); if (!m) return { sec: 'inicio' };
@@ -307,12 +308,14 @@
   function fireInf() { window.dispatchEvent(new CustomEvent('campo:route', { detail: { sec: 'informes', hash: location.hash } })); }
   function fireMk() { window.dispatchEvent(new CustomEvent('campo:route', { detail: { sec: 'mercados', hash: location.hash } })); }
   function fireTk() { window.dispatchEvent(new CustomEvent('campo:route', { detail: { sec: 'tracker', hash: location.hash } })); }
-  /* el título de la pestaña (y lo que anuncia un lector de pantalla) sigue a la sección: "Monte Carlo… | Portafolios | Portify" */
+  /* el título de la pestaña (y lo que anuncia un lector de pantalla) sigue a la sección: "Monte Carlo · Mi portafolio | Portafolios | Portify" */
+  var TAB_TITLES = { desempeno: 'Desempeño', correlacion: 'Correlación', rebalanceo: 'Rebalanceo', montecarlo: 'Monte Carlo', metas: 'Metas', whatif: 'Escenarios', transacciones: 'Movimientos', dividendos: 'Dividendos' };
   function setTitle(t) {
     var T = window.CampoTracker, s = 'Inicio';
     if (t.sec === 'tracker') {
-      var p = t.id && T && T.get ? T.get(t.id) : null;
-      s = t.id ? ((p && p.name) || (t.id === 'todos' ? 'Todos los portafolios' : 'Portafolio')) + ' | Portafolios' : 'Portafolios';
+      var pid = t.id; try { pid = pid && decodeURIComponent(pid); } catch (e) { }
+      var p = pid && T && T.get ? T.get(pid) : null, tabL = t.tab && TAB_TITLES[t.tab];
+      s = t.id ? (tabL ? tabL + ' · ' : '') + ((p && p.name) || (pid === 'todos' ? 'Todos los portafolios' : 'Portafolio')) + ' | Portafolios' : 'Portafolios';
     } else if (t.sec === 'mercados') {
       var sym = t.id || ''; try { sym = decodeURIComponent(sym); } catch (e) { }
       s = sym ? sym.toUpperCase() + ' | Mercados' : 'Mercados';

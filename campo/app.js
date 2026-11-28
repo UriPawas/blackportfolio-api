@@ -36,7 +36,7 @@
     L.rows.forEach(function (r) {
       var q = 0, c = 0, where = [];
       scope.forEach(function (P) { (P.positions || []).forEach(function (x) { if (x.ticker === r.ticker) { q += x.qty; c += x.qty * x.avg; if (where.indexOf(P.name) < 0) where.push(P.name); } }); });
-      out.push({ ticker: r.ticker, name: r.name, cls: r.cls, ccy: r.ccy, qty: r.qty, avg: q ? c / q : r.price, price: r.price, d1: r.d1, value: r.mv, cost: r.cost,
+      out.push({ ticker: r.ticker, name: r.name, cls: r.cls, ccy: r.ccy, lc: r.lc, qty: r.qty, avg: q ? c / q : r.price, price: r.price, d1: r.d1, value: r.mv, cost: r.cost,
         pnl: r.mv - r.cost, pnlPct: r.cost ? (r.mv / r.cost - 1) * 100 : 0, weight: r.mv / tot * 100, where: where, scope: pf === 'todos' ? 'Todos tus portafolios' : pf.name,
         up: r.up, uf: r.uf, rp: r.rp, rf: r.rf, dv: r.dv }); /* de la ganancia: precio, tipo de cambio, lo realizado y los dividendos (campo/datos.js, attribute) */
     });
@@ -64,6 +64,11 @@
   function mark(sym, size) {
     var M = window.CampoMarks;
     if (M && typeof M.svg === 'function') { try { var s = M.svg(sym, size); if (s) return s; } catch (e) { } }
+    return monogram(sym, size);
+  }
+  /* inicial sin pedir logo: para los instrumentos que llegan del buscador remoto (AAPL.TO, AAPW, APLY…), que casi nunca tienen
+     logo y dejaban una sonda 404 a /api/logo por cada resultado */
+  function monogram(sym, size) {
     return '<span class="mk-fb" style="width:' + size + 'px;height:' + size + 'px;font-size:' + Math.max(8, Math.round(size * 0.46)) + 'px" aria-hidden="true">' + esc(String(sym).trim().charAt(0).toUpperCase()) + '</span>';
   }
   function stacked(syms, size) { return '<span class="mk-st" aria-hidden="true">' + syms.map(function (s) { return '<span>' + mark(s, size) + '</span>'; }).join('') + '</span>'; }
@@ -405,8 +410,9 @@
   /* ganancia de una posición extranjera: cuánto fue del activo y cuánto del tipo de cambio (suman en puntos al total) */
   function fxSplit(p) {
     var base = (window.CampoTracker && window.CampoTracker.base) || 'MXN', R = window.CampoPfResumen;
-    if (p.uf == null || !(p.cost > 0) || !p.ccy || p.ccy === base) return '';
-    var a = p.up / p.cost * 100, f = p.uf / p.cost * 100, pair = R && R.calc && R.calc.pairOf ? R.calc.pairOf(p.ccy, base) : p.ccy + '/' + base, c = function (v) { return v > 0.0049 ? 'gain' : v < -0.0049 ? 'loss' : 'flat'; };
+    var cc = p.lc && p.ccy === 'MXN' && p.lc !== 'MXN' && p.lc !== 'USD' ? p.lc : p.ccy; /* EUR, GBP…: se muestran en pesos pero su par es el suyo */
+    if (p.uf == null || !(p.cost > 0) || !cc || cc === base) return '';
+    var a = p.up / p.cost * 100, f = p.uf / p.cost * 100, pair = R && R.calc && R.calc.pairOf ? R.calc.pairOf(cc, base) : cc + '/' + base, c = function (v) { return v > 0.0049 ? 'gain' : v < -0.0049 ? 'loss' : 'flat'; };
     return keyWide('De dónde viene la ganancia', '<span class="fi-or"><span class="' + c(p.pnlPct) + '">' + F.pct(p.pnlPct, 1) + ' <small>total</small></span><span class="' + c(a) + '">' + F.pct(a, 1) + ' <small>activo</small></span><span class="' + c(f) + '">' + F.pct(f, 1) + ' <small>' + esc(pair) + '</small></span></span>');
   }
   /* Registrar compra / venta desde la ficha: abre CampoTxSheet con el portafolio de la ruta, o el primero que tenga el ticker */
@@ -574,10 +580,11 @@
   var SECS = [['inicio', 'Inicio', 'resumen hub', ''], ['tracker', 'Portafolios', 'tracker posiciones', '#tracker'], ['mercados', 'Mercados', 'cotizaciones indices divisas', '#mercados'], ['informes', 'Informes', 'reportes pdf', '#informes'],
     ['ajustes', 'Ajustes', 'cuenta perfil', '#ajustes'], ['ajustes', 'Plan y facturación', 'plan suscripcion pago limites', '#ajustes/plan'], ['ajustes', 'Seguridad', 'contrasena 2fa verificacion', '#ajustes/seguridad'],
     ['ajustes', 'Preferencias', 'tema apariencia moneda', '#ajustes/preferencias']];
-  var PTABS = [['desempeno', 'Desempeño', 'rendimiento retorno'], ['correlacion', 'Correlación', ''], ['rebalanceo', 'Rebalanceo', 'pesos objetivo'], ['montecarlo', 'Monte Carlo', 'simulacion proyeccion'], ['metas', 'Metas', 'objetivos'], ['whatif', 'Escenarios', 'escenarios'], ['transacciones', 'Transacciones', 'movimientos compras ventas'], ['dividendos', 'Dividendos', 'ingresos']];
+  /* mismos nombres que las pestañas del portafolio (tracker-list.js): "Movimientos" (ruta transacciones) y "Resumen" */
+  var PTABS = [['resumen', 'Resumen', 'posiciones ganancia total'], ['desempeno', 'Desempeño', 'rendimiento retorno'], ['correlacion', 'Correlación', ''], ['rebalanceo', 'Rebalanceo', 'pesos objetivo'], ['montecarlo', 'Monte Carlo', 'simulacion proyeccion'], ['metas', 'Metas', 'objetivos'], ['whatif', 'Escenarios', 'escenarios'], ['transacciones', 'Movimientos', 'transacciones compras ventas aportaciones retiros'], ['dividendos', 'Dividendos', 'ingresos']];
   function navItems() {
     var out = SECS.map(function (x) { return { sec: x[0], label: x[1], kw: x[2], hash: x[3], kind: 'Sección' }; }), p = curPf();
-    if (p) PTABS.forEach(function (t) { out.push({ sec: 'tracker', label: t[1] + ' · ' + p.name, kw: t[2], hash: '#tracker/' + encodeURIComponent(p.id) + '/' + t[0], kind: 'Pestaña' }); });
+    if (p) PTABS.forEach(function (t) { out.push({ sec: 'tracker', label: t[1] + ' · ' + p.name, kw: t[2], hash: '#tracker/' + encodeURIComponent(p.id) + (t[0] === 'resumen' ? '' : '/' + t[0]), kind: 'Pestaña' }); });
     return out;
   }
   function alabel(a) { return typeof a.label === 'function' ? a.label() : a.label; }
@@ -614,16 +621,20 @@
   }
   function itemKey(it) { return it.t + ':' + (it.p ? (it.p.ticker || it.p.id) : it.m ? it.m.sym : it.a ? it.a.id : it.n ? it.n.hash + it.n.label : it.r ? it.r.ticker : ''); }
   /* instrumentos del buscador de Mercados (/api/search): llegan después de teclear y se suman a la lista sin mover la selección */
-  var rem = { q: '', items: [] }, remT = 0, remSeq = 0;
+  var rem = { q: '', items: [] }, remT = 0, remSeq = 0, remPending = false;
   function remoteQuery() {
     clearTimeout(remT); var raw = pkIn.value.trim(), q = norm(raw), RW = window.CAMPO_REAL && window.CAMPO_REAL.write;
-    if (!RW || !RW.search || q.length < 2) { remSeq++; rem = { q: '', items: [] }; return; }
+    if (!RW || !RW.search || q.length < 2) { remSeq++; remPending = false; rem = { q: '', items: [] }; return; }
+    if (!pkItems.length && !remPending) { remPending = true; pkRender(); }
+    remPending = true;
     remT = setTimeout(function () {
       var my = ++remSeq;
-      RW.search(raw).then(function (items) {
+      var done = function (items) {
         if (my !== remSeq || !pkOpen || norm(pkIn.value.trim()) !== q) return;
+        remPending = false;
         var cur = pkItems[pkSel]; rem = { q: q, items: (items || []).slice(0, 6) }; pkRender(cur && itemKey(cur));
-      }, function () { });
+      };
+      RW.search(raw).then(done, function () { done([]); });
     }, 260);
   }
   function ks(keys) { return keys.length ? '<span class="pk-ks">' + keys.map(function (k) { return '<kbd>' + k + '</kbd>'; }).join('') + '</span>' : ''; }
@@ -643,7 +654,7 @@
       inner = '<span class="pk-mk">' + ICON.act + '</span><span class="pk-tx"><b class="pk-tk" style="font-weight:500">' + hl(it.n.label, q) + '</b></span><span class="pk-ch">' + it.n.kind + '</span>';
     } else if (it.t === 'rem') {
       var r = it.r;
-      inner = '<span class="pk-mk">' + mark(r.ticker, 18) + '</span><span class="pk-tx"><b class="pk-tk">' + hl(r.ticker, q) + '</b><span class="pk-nm">' + hl(r.name || '', q) + '</span></span><span class="pk-ch">' + esc(r.cls || '') + '</span>';
+      inner = '<span class="pk-mk">' + monogram(r.ticker, 18) + '</span><span class="pk-tx"><b class="pk-tk">' + hl(r.ticker, q) + '</b><span class="pk-nm">' + hl(r.name || '', q) + '</span></span><span class="pk-ch">' + esc(r.cls || '') + '</span>';
     } else {
       inner = '<span class="pk-mk">' + ICON.act + '</span><span class="pk-tx"><b class="pk-tk" style="font-weight:500">' + hl(alabel(it.a), q) + '</b></span>' + ks(it.a.keys);
     }
@@ -657,7 +668,8 @@
       g.items.forEach(function (it) { pkItems.push(it); h += row(it, q, idx++); });
       h += '</div>';
     });
-    if (!pkItems.length) h = '<div class="pk-empty">Sin resultados para «' + esc(qraw.trim()) + '». Prueba con un ticker o con el nombre de una acción.</div>';
+    /* mientras el buscador remoto no responde no se dice "Sin resultados": todavía puede haberlos */
+    if (!pkItems.length) h = remPending ? '<div class="pk-empty">Buscando «' + esc(qraw.trim()) + '»…</div>' : '<div class="pk-empty">Sin resultados para «' + esc(qraw.trim()) + '». Prueba con un ticker o con el nombre de una acción.</div>';
     pkList.innerHTML = h + '<div class="pk-hl nt" aria-hidden="true"></div>'; pkHl = $('.pk-hl', pkList);
     pkLive.textContent = pkItems.length ? pkItems.length + (pkItems.length === 1 ? ' resultado' : ' resultados') : 'Sin resultados';
     var at = 0; if (keepKey) pkItems.some(function (it, i) { if (itemKey(it) === keepKey) { at = i; return true; } return false; });
@@ -713,7 +725,7 @@
   function pkOpenFn() {
     if (!inApp() || pkOpen) return;
     closeMenu(true); pkBuild(); pkOpen = true; pkPrev = document.activeElement;
-    pkIn.value = ''; rem = { q: '', items: [] }; remSeq++; pkRender();
+    pkIn.value = ''; rem = { q: '', items: [] }; remSeq++; remPending = false; pkRender();
     var dlg = $('.pk', pk), br = pkBtn && pkBtn.getBoundingClientRect(), ox = '50%', oy = '0px';
     if (br && br.width) { ox = (br.left + br.width / 2 - dlg.offsetLeft) + 'px'; oy = (br.top + br.height / 2 - dlg.offsetTop) + 'px'; }
     dlg.style.transformOrigin = ox + ' ' + oy;
@@ -724,11 +736,24 @@
     if (!pkOpen) return; pkOpen = false; pk.classList.remove('on');
     if (!skipFocus && pkPrev && pkPrev.isConnected && pkPrev.focus) pkPrev.focus({ preventScroll: true });
   }
+  /* el botón Buscar acompaña a la sección visible (antes solo vivía en el encabezado del Inicio: en el móvil, sin Ctrl K, no había
+     forma de abrir el buscador desde Portafolios, Mercados o Informes). Mercados ya trae su propio buscador. */
   function injectBtn() {
-    var head = $('.app-head'); if (!head || pkBtn) return;
-    pkBtn = document.createElement('button'); pkBtn.type = 'button'; pkBtn.className = 'pk-btn'; pkBtn.setAttribute('aria-label', 'Buscar (' + MOD + ' K)'); pkBtn.setAttribute('aria-keyshortcuts', 'Control+K Meta+K');
-    pkBtn.innerHTML = ICON.search + '<span class="pk-lbl">Buscar</span><kbd>' + MOD + ' K</kbd>';
-    pkBtn.addEventListener('click', pkOpenFn); head.appendChild(pkBtn);
+    if (!pkBtn) {
+      pkBtn = document.createElement('button'); pkBtn.type = 'button'; pkBtn.className = 'pk-btn'; pkBtn.setAttribute('aria-label', 'Buscar (' + MOD + ' K)'); pkBtn.setAttribute('aria-keyshortcuts', 'Control+K Meta+K');
+      pkBtn.innerHTML = ICON.search + '<span class="pk-lbl">Buscar</span><kbd>' + MOD + ' K</kbd>';
+      pkBtn.addEventListener('click', pkOpenFn);
+    }
+    var head = $('.app-main > div:not([hidden]) > .app-head:not(.mk-head)') || $('.app-main > div:not([hidden]) .app-head:not(.mk-head)') || (pkBtn.isConnected ? null : $('.app-head'));
+    if (head && pkBtn.parentNode !== head) head.appendChild(pkBtn);
+  }
+  window.addEventListener('campo:section', function () { setTimeout(injectBtn, 0); });
+  /* hay un diálogo, una hoja o una confirmación abiertos: los atajos de una letra no deben disparar detrás */
+  function modalOpen() {
+    if (document.body.classList.contains('txs-open')) return true;
+    var ds = document.querySelectorAll('[aria-modal="true"], [role="alertdialog"]');
+    for (var i = 0; i < ds.length; i++) { var d = ds[i]; if (d.closest('[hidden]') || d.classList.contains('hidden')) continue; if (d.getClientRects().length) return true; }
+    return false;
   }
 
   /* ================= MENÚ CONTEXTUAL ================= */
@@ -823,7 +848,7 @@
     }
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (st.open && !pkOpen && !cmOn && (k === 'ArrowLeft' || k === 'ArrowRight') && !(e.target.closest && e.target.closest('input,textarea,select,[contenteditable]'))) { e.preventDefault(); nav(k === 'ArrowRight' ? 1 : -1); return; }
-    if (!inApp() || st.open || pkOpen || cmOn || e.shiftKey) return;
+    if (!inApp() || st.open || pkOpen || cmOn || e.shiftKey || modalOpen()) return;
     var tg = e.target; if (tg.closest && tg.closest('input,textarea,select,[contenteditable]')) return;
     var a = ACTIONS.filter(function (x) { return x.keys.indexOf(k.toUpperCase()) >= 0; })[0];
     if (a && k.length === 1) { e.preventDefault(); a.run(); }

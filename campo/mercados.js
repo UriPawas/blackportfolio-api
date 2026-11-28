@@ -542,8 +542,12 @@
         else if (items.length && !sb.classList.contains('is-busy')) pick(items[0]);
         else if (input.value.trim()) { pendingEnter = true; run(true); }
       } else if (k === 'Escape') {
-        if (isOpen || input.value) { e.preventDefault(); e.stopPropagation(); close(true); } else if (o.onClose) o.onClose();
-        if (o.onClose && !isOpen) o.onClose();
+        /* un solo Escape cierra la lista y, si el campo es desplegable (Comparar), también el campo; antes onClose podía
+           llamarse dos veces y el campo de Comparar quedaba abierto en el móvil */
+        var had = isOpen || !!input.value;
+        if (had) close(true);
+        if (o.onClose) { o.onClose(); had = true; }
+        if (had) { e.preventDefault(); e.stopPropagation(); }
       } else if (k === 'Tab') close(false);
     });
     rowsEl.addEventListener('pointermove', function (e) { var r = e.target.closest && e.target.closest('.mk-opt'); if (r && +r.dataset.i !== active) setActive(+r.dataset.i, false); });
@@ -909,7 +913,7 @@
     st.cmp.push({ s: s, n: it.name || '', slot: slot }); rt.newChip = slot; rt.cmpOpen = false;
     save(); refreshCompare();
   }
-  function removeCompare(s) { st.cmp = st.cmp.filter(function (c) { return c.s !== s; }); save(); if (!st.cmp.length) rt.cmpOpen = rt.cmpOpen; refreshCompare(); }
+  function removeCompare(s) { st.cmp = st.cmp.filter(function (c) { return c.s !== s; }); save(); refreshCompare(); }
 
   /* ================= indicadores ================= */
   function buildIndPop() {
@@ -981,7 +985,8 @@
     return st.watch || [];
   }
   function paintTabs() {
-    var b = $$('button', els.mkTabs), nPos = watchRows.call(null, null) && (function () { var seen = {}, n = 0; (D.positions || []).forEach(function (p) { var s = up(p.ticker); if (s && !seen[s]) { seen[s] = 1; n++; } }); return n; })();
+    var b = $$('button', els.mkTabs), seen = {}, nPos = 0;
+    (D.positions || []).forEach(function (p) { var s = up(p.ticker); if (s && !seen[s]) { seen[s] = 1; nPos++; } });
     b[0].textContent = 'Seguimiento (' + (st.watch || []).length + ')'; b[1].textContent = 'Tus posiciones (' + nPos + ')';
     b.forEach(function (x) { x.setAttribute('aria-pressed', x.dataset.tab === rt.tab ? 'true' : 'false'); });
     els.mkTabs.style.setProperty('--i', rt.tab === 'pos' ? 1 : 0);
@@ -1146,7 +1151,6 @@
       var lv = rt.live[sym], d = rt.main;
       if (ch && d && lv && changed[sym] !== 0 && (d.intraday || (!d.intraday && dayKey(d.bars[d.bars.length - 1].t, d.tz) === dayKey(Date.now(), d.tz)))) { try { ch.live(lv.price); } catch (e) { } }
     } else paintWhen();
-    st.cmp.forEach(function (c) { if (changed[c.s] === undefined) return; });
   }
   function startPolling() {
     stopPolling(); poll(); fetchSessions();
@@ -1177,7 +1181,8 @@
   }
   /* periodo y tipo de gráfica viajan en la URL (?r=3M&t=velas) solo cuando no son los de siempre */
   function syncQuery() {
-    var S = win.CampoSections; if (!S || !S.setQuery || !rt.visible) return;
+    /* solo sobre una ruta de Mercados: si el usuario ya se fue (Atrás, navegación rápida), escribir aquí dejaba "#?t=velas" en Inicio */
+    var S = win.CampoSections; if (!S || !S.setQuery || !rt.visible || !/^#mercados(?:[/?]|$)/.test(location.hash)) return;
     S.setQuery({ r: st.period === '1A' ? '' : st.period, t: st.type === 'candles' ? 'velas' : '' });
   }
   function setType(t) {
@@ -1237,6 +1242,10 @@
       }
     });
     if (win.ResizeObserver) new ResizeObserver(function () { placePerInd(true); placeBar(true); }).observe(els.mkSym);
+    /* la tira de mercados se desplaza dentro de su caja: bordes desvanecidos del lado donde quedan tarjetas fuera de vista */
+    var bandEdges = function () { var b = els.mkBand, h = els.mkBandHost; if (!b || !h) return; h.classList.toggle('can-l', b.scrollLeft > 4); h.classList.toggle('can-r', b.scrollLeft + b.clientWidth < b.scrollWidth - 4); };
+    els.mkBand.addEventListener('scroll', bandEdges, { passive: true });
+    if (win.ResizeObserver) new ResizeObserver(bandEdges).observe(els.mkBand); else bandEdges();
     var rep = function () { try { if (ch && ch.repaint) ch.repaint(); } catch (e) { } paintCmp(); };
     if (win.__campo && win.__campo.repaints) win.__campo.repaints.push(rep);
     if (win.MutationObserver) new MutationObserver(function () { paintCmp(); }).observe(html, { attributes: true, attributeFilter: ['data-theme'] });

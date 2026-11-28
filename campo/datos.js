@@ -35,6 +35,14 @@
   var DEBT = /CETES|BONDDIA|UDIBONO|BONO|DEUDA|GBMF|GOBIERN/;
   var PLAN_MAX = { 'Explorer': 1, 'Investor': 3, 'Advisor Pro': 99, 'Wealth Desk': 99 };
   var READONLY = 'Por ahora esta versión solo lee tus datos. Para registrar o editar, usa la versión anterior de la app.';
+  var DEMO_RO = 'Modo demo · solo lectura. Crea tu cuenta para registrar movimientos y editar portafolios.';
+  /* aviso fijo arriba del contenido: la cuenta demo no guarda cambios */
+  function demoBar() {
+    var host = doc.querySelector('.app-main'); if (!host || doc.getElementById('demoBar')) return;
+    var b = doc.createElement('p'); b.id = 'demoBar'; b.className = 'demo-bar'; b.setAttribute('role', 'status');
+    b.innerHTML = '<b>Modo demo · solo lectura</b><span>Los portafolios son de ejemplo y no se guardan cambios.</span><a class="lnk" href="registro.html">Crea tu cuenta</a>';
+    host.insertBefore(b, host.firstChild);
+  }
 
   function pad(n) { return (n < 10 ? '0' : '') + n; }
   function up(s) { return String(s == null ? '' : s).trim().toUpperCase(); }
@@ -71,11 +79,16 @@
   function waitUser() {
     return new Promise(function (res) { var off = A().firebaseAuth.onAuthStateChanged(function (u) { if (off) off(); res(u); }); });
   }
+  /* cuenta demo: por correo (auth.js), por el dato local o por lo que diga el servidor en el bootstrap (user.isDemo) */
+  function isDemoUser(user, boot) {
+    if (boot && boot.user && boot.user.isDemo === true) return true;
+    try { if (A().isDemoEmail && A().isDemoEmail(user && user.email)) return true; } catch (e) { }
+    try { return JSON.parse(localStorage.getItem('bp-extra-' + user.uid) || '{}').isDemo === true; } catch (e) { return false; }
+  }
   /* el mismo control que main.js: si el usuario tiene 2FA y no lo verificó en esta sesión (ni es dispositivo de confianza), al login */
   async function gate2fa(user) {
     if (sessionStorage.getItem('totp_verified') === user.uid) return true;
-    var isDemo = false, trusted = false;
-    try { isDemo = JSON.parse(localStorage.getItem('bp-extra-' + user.uid) || '{}').isDemo === true; } catch (e) { }
+    var isDemo = isDemoUser(user), trusted = false;
     try {
       var ts = parseInt(localStorage.getItem('totp_trusted_' + user.uid) || '', 10);
       trusted = isFinite(ts) && (Date.now() - ts) <= 3.5 * 24 * 60 * 60 * 1000 && !!localStorage.getItem('bp-2fa-token');
@@ -216,7 +229,9 @@
     function dispCcy(c) { return c === 'USD' || c === 'MXN' ? c : 'MXN'; } /* otras monedas se muestran ya convertidas a pesos */
     function hp(tk, name, ccy) {
       var h = held[tk]; if (h) return h;
-      var e = ctx.paths[tk]; h = held[tk] = { ticker: tk, name: (e && e.name) || name || tk, ccy: e ? e.ccy : dispCcy(ccy), path: e ? e.path : null, lots: [], price: null, d1: 0, q: 0, avgQ: 0, avgC: 0, avgL: 0 };
+      /* lc: la moneda REAL del activo. Las que no son USD ni MXN (EUR, GBP…) se muestran ya en pesos (ccy 'MXN'), pero la
+         atribución necesita su moneda para separar lo que se movió el EUR de lo que se movió el activo */
+      var e = ctx.paths[tk]; h = held[tk] = { ticker: tk, name: (e && e.name) || name || tk, ccy: e ? e.ccy : dispCcy(ccy), lc: up((e && e.origCcy) || ccy) || null, path: e ? e.path : null, lots: [], price: null, d1: 0, q: 0, avgQ: 0, avgC: 0, avgL: 0 };
       order.push(tk); return h;
     }
     var curUid = null; /* id de la transacción que se está repitiendo: la pestaña Transacciones lo usa para editarla o borrarla */
@@ -265,14 +280,14 @@
         var used = Math.min(fin(t.cashApplied) ? Math.max(0, -t.cashApplied) : costPf, Math.max(cash, 0), costPf), dep = costPf - used;
         if (dep > 0.005) { cash += dep; add({ t: 'dep', idx: idx, date: o.d, mxn: r2(dep * fxP), cpf: dep, note: o.synth ? 'Aportación (posición capturada sin movimiento)' : 'Aportación para la compra de ' + tk, auto: true }); }
         cash -= costPf;
-        add({ t: 'buy', idx: idx, date: o.d, mxn: r2(costPf * fxP), cpf: -costPf, tk: tk, name: h.name, qty: q, px: pxD, ccy: h.ccy, fx: fxD, fee: r2((comm + iva) * fxL), note: (o.synth ? 'Posición inicial ' : 'Compra ') + tk, synth: !!o.synth });
+        add({ t: 'buy', idx: idx, date: o.d, mxn: r2(costPf * fxP), cpf: -costPf, tk: tk, name: h.name, qty: q, px: pxD, ccy: h.ccy, fx: fxD, lc: lc, lfx: fxL, fee: r2((comm + iva) * fxL), note: (o.synth ? 'Posición inicial ' : 'Compra ') + tk, synth: !!o.synth });
         h.lots.push({ idx: idx, q: q }); h.q += q; h.avgQ += q; h.avgC += costPf * fxP; h.avgL += ex ? netL * fxL : netL; /* avgL: costo en la moneda del activo, con comisión e IVA */
       } else if (typ === 'sell') {
         if (h.q <= EPS) { warn.push('Venta de ' + tk + ' del ' + o.d + ' sin posición previa: no se tomó en cuenta.'); return; }
         var qs = Math.min(q, h.q), f = qs / q;
         var procL = (fin(t.net) && t.net > 0 ? t.net : gross - comm - iva) * f, procPf = fin(t.cashApplied) && t.cashApplied > 0 ? t.cashApplied * f : procL * fxL / fxP;
         cash += procPf;
-        add({ t: 'sell', idx: idx, date: o.d, mxn: r2(procPf * fxP), cpf: procPf, tk: tk, name: h.name, qty: qs, px: pxD, ccy: h.ccy, fx: fxD, fee: r2((comm + iva) * f * fxL), note: 'Venta ' + tk });
+        add({ t: 'sell', idx: idx, date: o.d, mxn: r2(procPf * fxP), cpf: procPf, tk: tk, name: h.name, qty: qs, px: pxD, ccy: h.ccy, fx: fxD, lc: lc, lfx: fxL, fee: r2((comm + iva) * f * fxL), note: 'Venta ' + tk });
         h.lots.push({ idx: idx, q: -qs }); var fr = h.avgQ > 0 ? Math.min(1, qs / h.avgQ) : 0; h.avgC -= h.avgC * fr; h.avgL -= h.avgL * fr; h.avgQ -= qs; h.q -= qs;
       } else if (typ === 'div') {
         var amtL = fin(t.net) && t.net > 0 ? t.net : gross, dPf = fin(t.cashApplied) && t.cashApplied > 0 ? t.cashApplied : amtL * fxL / fxP;
@@ -337,12 +352,12 @@
     hs.forEach(function (h) {
       var q = 0; h.lots.forEach(function (l) { q += l.q; }); q = +q.toFixed(8); if (q <= 1e-9) return;
       var isU = h.ccy === 'USD', pos = (posBy[h.ticker] || [])[0], meta = ctx.paths[h.ticker];
-      rows.push({ ticker: h.ticker, name: h.name, cls: meta ? meta.cls : clsOf(h.ticker, null, h.ccy), qty: q, price: h.price, prev: h.path[LAST - 1], d1: h.d1, ccy: h.ccy, isU: isU,
+      rows.push({ ticker: h.ticker, name: h.name, cls: meta ? meta.cls : clsOf(h.ticker, null, h.ccy), qty: q, price: h.price, prev: h.path[LAST - 1], d1: h.d1, ccy: h.ccy, lc: h.lc, isU: isU,
         cost: r2(h.avgC), lcost: h.avgL, mv: q * h.price * (isU ? ctx.fx[LAST] : 1), local: q * h.price, avg: pos ? num(pos.avgPrice) || 0 : (h.avgQ > 0 ? h.avgC / h.avgQ : 0), stale: !!h.stale,
         fx1: isU ? ctx.fx[LAST] : 1, fx0: isU ? ctx.fx[LAST - 1] : 1 }); /* fx1/fx0: unidades de la base por unidad de su moneda, hoy y ayer */
     });
     return { id: P.id, name: sanitize(P.name, 120) || 'Portafolio', events: ev, rows: rows, V: V, F: F, Dc: Dc, Wc: Wc, cashAt: cashAt, usdLocal: usd, dates: grid,
-      fxLast: ctx.fx[LAST], fxPrev: ctx.fx[LAST - 1], benchmark: BENCH[P.benchmark] || 'S&P 500', held: hs.map(function (h) { return { ticker: h.ticker, name: h.name, ccy: h.ccy, path: h.path, lots: h.lots, price: h.price, d1: h.d1 }; }),
+      fxLast: ctx.fx[LAST], fxPrev: ctx.fx[LAST - 1], benchmark: BENCH[P.benchmark] || 'S&P 500', held: hs.map(function (h) { return { ticker: h.ticker, name: h.name, ccy: h.ccy, lc: h.lc, path: h.path, lots: h.lots, price: h.price, d1: h.d1 }; }),
       cashPf: cash, pfCcy: pfCcy, warnings: warn, base: 'MXN' };
   }
 
@@ -409,16 +424,27 @@
     var B = L.base || 'MXN', st = {}, heldBy = {}, cashFx = 0, fees = 0;
     function rt(c, i, iso) { return mxnAt(c, i, iso) / mxnAt(B, i, iso); } /* unidades de la base por unidad de c; x ÷ x es exactamente 1 */
     function mk(tk, c) { return st[tk] || (st[tk] = { tk: tk, ccy: c, q: 0, cl: 0, cb: 0, rp: 0, rf: 0, dv: 0, up: 0, uf: 0, mv: 0, open: false }); }
+    /* moneda de la atribución: la real del activo. EUR, GBP, CAD, BRL… viven en pesos en el libro (su trayectoria = precio local ×
+       tipo de cambio cruzado); aquí se vuelven a su moneda para que su efecto cambiario no quede escondido dentro de "precio" */
+    function xo(h) { return h.lc && h.lc !== h.ccy && h.lc !== 'MXN' && h.ccy === 'MXN' ? h.lc : null; }
+    function curH(h) { return xo(h) || h.ccy; }
+    function pxL(h, t) { var x = xo(h); return x ? h.path[t] / mxnPer(x, t) : h.path[t]; } /* precio en la moneda del activo */
     L.held.forEach(function (h) { heldBy[h.ticker] = h; });
     if (s >= 0) L.held.forEach(function (h) {
       var q = 0; for (var l = 0; l < h.lots.length; l++) if (h.lots[l].idx <= s) q += h.lots[l].q;
-      if (q > 1e-12) { var o = mk(h.ticker, h.ccy); o.q = q; o.cl = q * h.path[s]; o.cb = o.cl * rt(h.ccy, s); }
+      if (q > 1e-12) { var c = curH(h), o = mk(h.ticker, c); o.q = q; o.cl = q * pxL(h, s); o.cb = o.cl * rt(c, s); }
     });
     if (e > s) L.events.forEach(function (ev) {
       if (!(ev.idx <= e && (s < 0 || ev.idx > s))) return;
       if (L.pfCcy && L.pfCcy !== B && ev.cpf) cashFx -= ev.cpf * rt(L.pfCcy, ev.idx, ev.date); /* caja: lo que entró o salió al TC del día */
       if (!ev.tk) return;
-      var same = ev.ccy === B || !(ev.fx > 0), loc = same ? ev.mxn : ev.mxn / ev.fx, o = mk(ev.tk, ev.ccy);
+      var hx = heldBy[ev.tk], ex = hx ? xo(hx) : null, loc;
+      /* importe en la moneda del activo. ev.fx (base por unidad local, ya rebasado) es exactamente 1 si no hay tipo de cambio propio;
+         con el del bróker (fxRate) trae su diferencia contra el de mercado, que así va a "cambio" y no se cuela en "precio".
+         Moneda exótica: ev.lfx = pesos por unidad local en esa fecha (incluye el tipo de cambio propio, si hubo) */
+      if (ex && ev.lfx > 0) loc = ev.mxn * mxnAt(B, ev.idx, ev.date) / ev.lfx;
+      else loc = ev.fx > 0 ? ev.mxn / ev.fx : ev.mxn;
+      var o = mk(ev.tk, ex || ev.ccy);
       if (ev.t === 'buy') { o.q += ev.qty; o.cl += loc; o.cb += ev.mxn; fees += ev.fee || 0; }
       else if (ev.t === 'sell') {
         var qs = Math.min(ev.qty, o.q), f = o.q > 0 ? qs / o.q : 0, cl = o.cl * f, cb = o.cb * f;
@@ -432,7 +458,7 @@
     Object.keys(st).forEach(function (tk) {
       var o = st[tk], h = heldBy[tk];
       if (o.q > 1e-9 && h) {
-        var mv = o.q * h.path[e] * rt(o.ccy, e), tot = mv - o.cb, pg = o.cl > 0 ? (o.q * h.path[e] - o.cl) * (o.cb / o.cl) : tot;
+        var lp = pxL(h, e), mv = o.q * lp * rt(o.ccy, e), tot = mv - o.cb, pg = o.cl > 0 ? (o.q * lp - o.cl) * (o.cb / o.cl) : tot;
         o.mv = mv; o.up = pg; o.uf = tot - pg; o.open = true;
       }
       o.price = o.rp + o.up; o.fx = o.rf + o.uf; o.total = o.price + o.fx + o.dv; o.cost = o.cb;
@@ -538,8 +564,7 @@
 
     /* libros reales */
     var plan = (boot0.user && boot0.user.plan) || 'Explorer';
-    ME = { plan: plan, admin: String((boot0.user && boot0.user.role) || '').toLowerCase() === 'admin', demo: false };
-    try { ME.demo = JSON.parse(localStorage.getItem('bp-extra-' + user.uid) || '{}').isDemo === true; } catch (e) { }
+    ME = { plan: plan, admin: String((boot0.user && boot0.user.role) || '').toLowerCase() === 'admin', demo: isDemoUser(user, boot0) };
     RAW = JSON.parse(JSON.stringify(pfs)); VER = boot0.portfolioVersion || 0;
     var specs = pfs.map(function (P, k) { return specOf(P, k, warnings); });
     /* moneda del consolidado (Inicio, lista y "Todos"): la del portafolio que más pesa; el usuario puede cambiarla */
@@ -599,14 +624,16 @@
       }
     };
     var catalog = tickers.map(function (tk) { var e = ctx.paths[tk]; return { ticker: tk, name: e.name, cls: e.cls, currency: e.ccy, price: e.price, d1: e.d1 }; });
+    /* la cuenta demo es de solo lectura en el servidor: la app lo sabe de antemano (sin ofrecer altas que acaban en 403) y lo dice */
     W.CAMPO_REAL = {
-      readonly: false, readonlyMsg: READONLY, plan: normPlan(plan), limit: limits(), write: WRITE,
+      readonly: ME.demo, readonlyMsg: ME.demo ? DEMO_RO : READONLY, demo: ME.demo, plan: normPlan(plan), limit: limits(), write: WRITE,
       portfolios: specs, paths: ctx.paths, catalog: catalog, grid: grid, fx: fxS, warnings: warnings, version: boot0.portfolioVersion || 0,
       mxnPer: mxnPer, mxnAt: mxnAt, rebase: rebase, attribute: attribute, foreignOf: foreignOf, defaultCcy: defaultCcy, currencies: currencies,
       extraMarkets: EXTRA.map(function (m) { var s = seriesFor(H[m.y], live[m.y], null), h = Array.prototype.slice.call(s.a); return { sym: m.sym, last: h[LAST], chg: h[LAST - 1] ? (h[LAST] / h[LAST - 1] - 1) * 100 : 0, spark: h.slice(-40).map(function (v) { return v / h[TOT - 40] * 100; }), stale: s.stale }; })
     };
     if (warnings.length && W.console) console.info('[Portify] avisos del adaptador:', warnings);
     doc.documentElement.classList.add('campo-real');
+    if (ME.demo) demoBar();
     return true;
   }
 
@@ -715,7 +742,8 @@
       var cash = num(P.cashBalance) || 0;
       if (u.t === 'dep' || u.t === 'wd') {
         var amt = num(u.amount); if (!(amt > 0)) return { error: 'Escribe un monto mayor a cero.' };
-        if (u.t === 'wd' && amt > cash + 1e-9) return { error: 'No puedes retirar más del efectivo disponible (' + money(cash, pfCcy) + ').' };
+        var availW = cashAvailAt(P, cash, iso, null);
+        if (u.t === 'wd' && amt > availW + 1e-9) return { error: 'No puedes retirar más del efectivo ' + (availW < cash - 0.005 ? 'que había en esa fecha' : 'disponible') + ' (' + money(availW, pfCcy) + ').' };
         P.cashBalance = u.t === 'dep' ? cash + amt : cash - amt;
         var txc = { id: genId(), date: iso, type: u.t === 'dep' ? 'DEPOSITO' : 'RETIRO', ticker: 'CASH', quantity: 1, price: amt, commissionPercent: 0, commCost: 0, net: amt, currency: pfCcy };
         P.transactions.unshift(txc);
@@ -737,7 +765,7 @@
         P.transactions.unshift(txd);
         return { ok: true, id: txd.id, t: 'div', tk: tk, qty: qd, amount: gPf, ccy: pfCcy, posCcy: posCur, cashBefore: cash, cashAfter: P.cashBalance };
       }
-      var qty = num(u.qty), px = num(u.px), comm = Math.max(0, num(u.comm) || 0), applyIva = !!u.iva && comm > 0, ivaRate = applyIva ? (num(u.ivaRate) || 16) : 0;
+      var qty = num(u.qty), px = num(u.px), comm = Math.max(0, num(u.comm) || 0), applyIva = !!u.iva && comm > 0, ivaRate = applyIva ? ivaRateOf(u) : 0;
       if (!(qty > 0)) return { error: 'Escribe una cantidad mayor a cero.' };
       if (!(px > 0)) return { error: 'Escribe un precio mayor a cero.' };
       var g2 = qty * px, commCost = g2 * comm / 100, ivaCost = commCost * ivaRate / 100, qBefore = pos ? num(pos.quantity) : 0, avgBefore = pos ? num(pos.avgPrice) : null;
@@ -754,7 +782,7 @@
           pos = { id: genId(), ticker: tk, avgPrice: px, quantity: qty, commissionPercent: comm, applyIva: applyIva, ivaRate: ivaRate, purchaseDate: d, currency: posCur };
           P.positions.push(pos);
         }
-        var costPf = (g2 + commCost + ivaCost) * conv, used = Math.min(Math.max(0, cash), costPf);
+        var costPf = (g2 + commCost + ivaCost) * conv, used = Math.min(cashAvailAt(P, cash, iso, null), costPf); /* con fecha vieja: el efectivo que había entonces */
         P.cashBalance = cash - used;
         var tx = { id: genId(), date: iso, type: 'COMPRA', ticker: tk, quantity: qty, price: px, commissionPercent: comm, commCost: commCost, net: g2 + commCost + ivaCost, currency: posCur };
         if (ivaCost > 0) { tx.applyIva = true; tx.ivaRate = ivaRate; tx.ivaCost = ivaCost; }
@@ -813,6 +841,20 @@
   }
   function idealCash(P, t) { var d = localDate(t.date) || todayLocal(); return ((t.type === 'COMPRA' || t.type === 'RETIRO') ? -1 : 1) * netOf(t) * convFor(P, t, d); }
   function cashEffect(P, t) { return fin(t.cashApplied) ? t.cashApplied : idealCash(P, t); } /* el registrado al crearlo; si es anterior a eso, el teórico */
+  /* Efectivo del que podía disponer un movimiento fechado en iso. Gastar en esa fecha baja TODOS los saldos posteriores, así que lo
+     disponible es el mínimo del saldo desde esa fecha hasta hoy, reconstruido hacia atrás desde el saldo actual (cash, ya sin el
+     movimiento que se edita: skip) con el efecto registrado de cada movimiento posterior. Antes se usaba el efectivo de HOY: editar o
+     registrar con fecha vieja una compra que se pagó con aportación externa vaciaba el efectivo actual. */
+  function cashAvailAt(P, cash, iso, skip) {
+    var ms = Date.parse(iso) || 0, later = [];
+    (P.transactions || []).forEach(function (t) { if (!t || t === skip) return; var m = Date.parse(t.date) || 0; if (m > ms) later.push({ m: m, e: cashEffect(P, t) }); });
+    later.sort(function (a, b) { return b.m - a.m; });
+    var bal = cash, lo = cash;
+    later.forEach(function (x) { bal -= x.e; if (bal < lo) lo = bal; });
+    return Math.max(0, lo);
+  }
+  /* tasa de IVA del formulario: respeta 0 u otra tasa escrita (frontera 8 %, EE. UU. 0 %); 16 solo si no viene ninguna */
+  function ivaRateOf(u) { var v = u && u.ivaRate != null && u.ivaRate !== '' ? num(u.ivaRate) : NaN; return fin(v) && v >= 0 ? v : 16; }
   function posOf(P, tk) { var r = null; (P.positions || []).forEach(function (x) { if (up(x.ticker) === tk) r = x; }); return r; }
   function txOrder(P, tk) { /* compras y ventas de la emisora en orden cronológico (las guardadas van de la más nueva a la más vieja) */
     var l = []; (P.transactions || []).forEach(function (t, i) { if (t && txKind(t) && up(t.ticker) === tk) l.push({ t: t, ms: Date.parse(t.date) || 0, i: i }); });
@@ -854,19 +896,24 @@
     var r = runPos(txOrder(P, tk), base); if (!r.bad) return null;
     return 'Con ese cambio, la venta de ' + tk + (r.bad.d ? ' del ' + r.bad.d.split('-').reverse().join('/') : '') + ' vendería más de lo que tenías. Ajusta o elimina primero esa venta.';
   }
-  function applyMutation(P, oldT, newT) {
+  /* keep: deshacer (restoreTx). El movimiento vuelve con el efectivo que REALMENTE usó (su cashApplied), no recalculado contra el
+     efectivo de hoy: borrar y deshacer una compra vieja pagada con aportación externa (cashApplied 0) ya no vacía el efectivo actual.
+     Si desde entonces ese efectivo se gastó, la compra usa a lo más lo disponible en su fecha y el resto cuenta como aportación. */
+  function applyMutation(P, oldT, newT, keep) {
     var pc = up(P.currency) || 'USD', aff = {}, base = {}, tks, i;
     [oldT, newT].forEach(function (t) { if (t && txKind(t)) aff[up(t.ticker)] = 1; });
     tks = Object.keys(aff); tks.forEach(function (k) { base[k] = baselineOf(P, k); });
     var cash = num(P.cashBalance) || 0;
     if (oldT) cash -= cashEffect(P, oldT);
     if (newT) {
-      var ideal = idealCash(P, newT);
-      if (newT.type === 'RETIRO' && -ideal > Math.max(0, cash) + 1e-9) return { error: 'No puedes retirar más del efectivo disponible (' + money(Math.max(0, cash), pc) + ').' };
-      var applied = ideal < 0 && newT.type !== 'RETIRO' ? -Math.min(-ideal, Math.max(0, cash)) : ideal; /* una compra solo gasta el efectivo que hay; el resto es aportación externa */
+      var ideal = idealCash(P, newT), avail = cashAvailAt(P, cash, newT.date, oldT), kept = keep && fin(newT.cashApplied) ? newT.cashApplied : null;
+      if (newT.type === 'RETIRO' && kept == null && -ideal > avail + 1e-9) return { error: 'No puedes retirar más del efectivo que había en esa fecha (' + money(avail, pc) + ').' };
+      var applied;
+      if (newT.type === 'RETIRO' || !(ideal < 0)) applied = kept != null ? kept : ideal;
+      else applied = -Math.min(kept != null ? -kept : -ideal, avail); /* una compra solo gasta el efectivo que había en su fecha; el resto es aportación externa */
       newT.cashApplied = applied; cash += applied;
     }
-    if (cash < -0.005) return { error: 'Sin ese movimiento tu efectivo quedaría en ' + money(cash, pc) + '. Cambia o elimina primero lo que gastó ese dinero.' };
+    if (cash < -0.005) return { error: (newT ? 'Con ese movimiento' : 'Sin ese movimiento') + ' tu efectivo quedaría en ' + money(cash, pc) + '. Cambia o elimina primero lo que gastó ese dinero.' };
     P.transactions = P.transactions || [];
     if (oldT) { var f = txFind(P, oldT.id); if (!f) return { error: 'No encontramos ese movimiento.' }; if (newT) P.transactions[f.i] = newT; else P.transactions.splice(f.i, 1); }
     else if (newT) P.transactions.unshift(newT);
@@ -882,7 +929,12 @@
     var iso = oldD === d ? oldT.date : (d === today ? new Date().toISOString() : new Date(d + 'T12:00:00').toISOString()), id = oldT ? oldT.id : genId();
     if (u.t === 'dep' || u.t === 'wd') {
       var amt = num(u.amount); if (!(amt > 0)) return { error: 'Escribe un monto mayor a cero.' };
-      return { tx: { id: id, date: iso, type: u.t === 'dep' ? 'DEPOSITO' : 'RETIRO', ticker: 'CASH', quantity: 1, price: amt, commissionPercent: 0, commCost: 0, net: amt, currency: pc } };
+      var dw = { id: id, date: iso, type: u.t === 'dep' ? 'DEPOSITO' : 'RETIRO', ticker: 'CASH', quantity: 1, price: amt, commissionPercent: 0, commCost: 0, net: amt, currency: pc };
+      /* aportación o retiro anterior a un cambio de moneda del portafolio: conserva su moneda y el tipo de cambio con el que se
+         convirtió el efectivo (txsheet lo muestra en esa moneda). Antes se reescribía con la moneda nueva y el monto viejo. */
+      var ocw = oldT && up(oldT.currency);
+      if (ocw && ocw !== pc) { dw.currency = ocw; if (fin(oldT.fxRate) && oldT.fxRate > 0) dw.fxRate = oldT.fxRate; }
+      return { tx: dw };
     }
     var tk = up(u.tk); if (!tk) return { error: 'Elige un activo.' };
     var pos = posOf(P, tk), path = CTX.paths[tk];
@@ -894,7 +946,7 @@
       var dv = { id: id, date: iso, type: 'DIVIDENDO', ticker: tk, quantity: qd, price: per, commissionPercent: 0, commCost: 0, net: per * qd, currency: cur };
       if (cfx.v) dv.fxRate = cfx.v; return { tx: dv };
     }
-    var qty = num(u.qty), px = num(u.px), comm = Math.max(0, num(u.comm) || 0), applyIva = !!u.iva && comm > 0, ivaRate = applyIva ? (num(u.ivaRate) || 16) : 0;
+    var qty = num(u.qty), px = num(u.px), comm = Math.max(0, num(u.comm) || 0), applyIva = !!u.iva && comm > 0, ivaRate = applyIva ? ivaRateOf(u) : 0;
     if (!(qty > 0)) return { error: 'Escribe una cantidad mayor a cero.' };
     if (!(px > 0)) return { error: 'Escribe un precio mayor a cero.' };
     var g = qty * px, commCost = g * comm / 100, ivaCost = commCost * ivaRate / 100, buy = u.t === 'buy';
@@ -944,7 +996,14 @@
           if (nc !== 'USD' && nc !== 'MXN' && !MX.cross[nc]) return { error: 'No pudimos obtener el tipo de cambio de ' + nc + '. La moneda no se cambió, para no redenominar tu efectivo.' };
           var rate = mxnPer(oc, LAST) / mxnPer(nc, LAST), cash = num(P.cashBalance) || 0;
           P.cashBalance = cash * rate;
-          (P.transactions || []).forEach(function (t) { if (fin(t.cashApplied)) t.cashApplied *= rate; if (fin(t.fxRate)) t.fxRate *= rate; });
+          /* Las aportaciones y retiros en la moneda vieja la conservan (el libro las lee con el tipo de cambio de su fecha, así la
+             historia no cambia) y guardan el tipo de cambio con el que se convirtió el efectivo: su efecto en caja sigue siendo
+             exactamente cashApplied y al editarlas ya no se lee el monto viejo como si fuera de la moneda nueva. */
+          (P.transactions || []).forEach(function (t) {
+            if (fin(t.cashApplied)) t.cashApplied *= rate;
+            if (fin(t.fxRate)) t.fxRate *= rate;
+            else if ((t.type === 'DEPOSITO' || t.type === 'RETIRO') && (up(t.currency) || oc) === oc) { t.currency = oc; t.fxRate = rate; }
+          });
           P.currency = nc; res.converted = { from: oc, to: nc, cash: cash, cashAfter: P.cashBalance };
         }
         return res;
@@ -983,7 +1042,7 @@
     restoreTx: function (pfId, tx) {
       return commit(function (arr) {
         var P = pfById(arr, pfId); if (!P || !tx) return { error: 'No encontramos ese portafolio.' };
-        var f = txFind(P, tx.id), r = applyMutation(P, f ? f.t : null, clone(tx)); if (r.error) return r;
+        var f = txFind(P, tx.id), r = applyMutation(P, f ? f.t : null, clone(tx), true); if (r.error) return r;
         return { ok: true, id: tx.id };
       });
     },

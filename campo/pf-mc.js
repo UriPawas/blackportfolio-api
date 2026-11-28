@@ -463,6 +463,9 @@
         var g = GL0.filter(function (x) { return x.id === b.dataset.g; })[0]; if (!g) return;
         clearGoal(); b.setAttribute('aria-pressed', 'true');
         P.goal = g.target; P.monthly = g.monthly; setYears(clamp(Math.round(g.years), 1, 40));
+        /* la meta se fijó en Metas en valor de hoy o nominal: la proyección usa la misma base (si no, la probabilidad no coincidía) */
+        var gr = window.CampoPfMetas && window.CampoPfMetas.realOf ? window.CampoPfMetas.realOf(pf) : null;
+        if (typeof gr === 'boolean' && gr !== P.real) { P.real = gr; sw.setAttribute('aria-checked', String(P.real)); }
         gl.value = P.goal; mn.value = P.monthly; ms.value = clamp(P.monthly, 0, 50000); fill();
         if (gnote) { gnote.hidden = !(g.share < 100); gnote.textContent = g.share < 100 ? 'En Metas, esta meta usa el ' + g.share + ' % del portafolio; aquí se proyecta todo el portafolio, así que la probabilidad puede ser mayor.' : ''; }
         queue();

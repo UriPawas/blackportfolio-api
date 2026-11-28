@@ -35,11 +35,13 @@
 .app-head.sh-on { position: relative; isolation: isolate; }
 .sh-apphead { z-index: -1; top: -40px; left: -48px; width: calc(100% + 96px); height: calc(100% + 72px);
   -webkit-mask-image: radial-gradient(70% 100% at 22% 40%, #000 25%, transparent 80%); mask-image: radial-gradient(70% 100% at 22% 40%, #000 25%, transparent 80%); }
-.cv-wrap.sh-on { isolation: isolate; }
-.cv-wrap .sh-grid { z-index: -1; inset: 0; width: 100%; height: 100%;
+/* retícula de puntos detrás de las gráficas: CSS puro (antes un contexto WebGL por gráfica) */
+#appChart .cv-wrap, .app-main .mkt-cv { isolation: isolate; }
+#appChart .cv-wrap::before, .app-main .mkt-cv::before { content: ""; position: absolute; z-index: -1; inset: 0; pointer-events: none;
+  background: radial-gradient(circle, color-mix(in srgb, var(--text-3) 40%, transparent) 0 1.1px, transparent 1.7px) 0 0 / 18px 18px;
   -webkit-mask-image: linear-gradient(90deg, transparent, #000 6%, #000 90%, transparent), linear-gradient(transparent, #000 8%, #000 88%, transparent);
   mask-image: linear-gradient(90deg, transparent, #000 6%, #000 90%, transparent), linear-gradient(transparent, #000 8%, #000 88%, transparent);
   -webkit-mask-composite: source-in; mask-composite: intersect; }
 
 /* En pantallas angostas el lienzo no puede salirse de la cabecera: ensanchaba la pagina. */
-@media (max-width: 760px) { .sh-apphead { left: 0; width: 100%; } }
+@media (max-width: 860px) { .sh-apphead { left: 0; width: 100%; } } /* hasta 860 (barra inferior): entre 761 y 860 sobresalía 36 px */

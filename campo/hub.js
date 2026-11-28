@@ -447,17 +447,25 @@
     $('.hp-x', p).addEventListener('click', function () { closeGallery(true); }); scrim.addEventListener('click', function () { closeGallery(true); });
     document.body.appendChild(scrim); document.body.appendChild(p); fillGallery();
     /* con telón (móvil) es una hoja modal: lo de atrás se inhabilita y Tab no se escapa; en escritorio es un panel lateral que deja seguir editando */
-    if (getComputedStyle(scrim).display !== 'none') {
-      gal.app = document.getElementById('view-app'); p.setAttribute('aria-modal', 'true'); if (gal.app) gal.app.inert = true;
+    /* el modo se vuelve a evaluar si cambia el viewport con la galería abierta (girar la tableta, ensanchar la ventana): si no,
+       #view-app se quedaba inerte con la galería ya en modo panel y no se podía usar nada */
+    gal.app = document.getElementById('view-app');
+    gal.mode = function () {
+      if (!gal) return; var modal = getComputedStyle(gal.scrim).display !== 'none';
+      if (modal) p.setAttribute('aria-modal', 'true'); else p.removeAttribute('aria-modal');
+      if (gal.app) gal.app.inert = modal;
+    };
+    gal.mode(); window.addEventListener('resize', gal.mode);
+    {
       p.addEventListener('keydown', function (ev) {
-        if (ev.key !== 'Tab') return; var f = Array.prototype.slice.call(p.querySelectorAll('button,input,select,textarea,[tabindex]:not([tabindex="-1"])')).filter(function (n) { return !n.disabled && n.getAttribute('aria-disabled') !== 'true' && n.offsetParent !== null; }); if (!f.length) return;
+        if (ev.key !== 'Tab' || p.getAttribute('aria-modal') !== 'true') return; var f = Array.prototype.slice.call(p.querySelectorAll('button,input,select,textarea,[tabindex]:not([tabindex="-1"])')).filter(function (n) { return !n.disabled && n.getAttribute('aria-disabled') !== 'true' && n.offsetParent !== null; }); if (!f.length) return;
         var a = document.activeElement; if (ev.shiftKey && (a === f[0] || !p.contains(a))) { ev.preventDefault(); f[f.length - 1].focus(); } else if (!ev.shiftKey && (a === f[f.length - 1] || !p.contains(a))) { ev.preventDefault(); f[0].focus(); }
       });
     }
     requestAnimationFrame(function () { scrim.classList.add('on'); p.classList.add('on'); }); setTimeout(function () { if (gal) gal.input.focus(); }, 60);
   }
   function closeGallery(refocus) {
-    if (!gal) return; var g = gal; gal = null; g.el.classList.remove('on'); g.scrim.classList.remove('on'); if (g.app) g.app.inert = false;
+    if (!gal) return; var g = gal; gal = null; window.removeEventListener('resize', g.mode); g.el.classList.remove('on'); g.scrim.classList.remove('on'); if (g.app) g.app.inert = false;
     setTimeout(function () { g.el.remove(); g.scrim.remove(); }, reduced() ? 0 : 260);
     if (refocus && g.trigger && g.trigger.isConnected) g.trigger.focus({ preventScroll: true });
   }

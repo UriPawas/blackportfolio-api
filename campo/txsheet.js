@@ -65,7 +65,10 @@
       }
       S.qty = E.quantity != null ? String(E.quantity) : ''; S.px = E.price != null ? String(E.price) : ''; S.pxEd = true;
       S.comm = String(E.commissionPercent != null ? E.commissionPercent : 0); S.iva = !!E.applyIva;
+      if (E.ivaRate != null && isFinite(E.ivaRate)) S.ivaRate = +E.ivaRate;   /* se respeta la tasa guardada (0 %, 8 %…), no se fuerza 16 */
       S.amount = S.type === 'dep' || S.type === 'wd' || S.type === 'div' ? String(E.price) : ''; S.fx = E.fxRate ? String(E.fxRate) : '';
+      /* aportación/retiro hecho antes de cambiar la moneda del portafolio: su monto está en SU moneda; se edita en esa moneda */
+      if ((S.type === 'dep' || S.type === 'wd') && E.currency) S.amtCcy = String(E.currency).toUpperCase();
     }
     var id = 'txs' + (++uid), root_ = doc.createElement('div'), lastPv = null, pvT = 0, nBox = {}, closing = false;
     var lastFocus = o.from || doc.activeElement;
@@ -147,13 +150,13 @@
         h += '<div class="txs-f"><span class="txs-lb-t">Posición que pagó</span>' + pickList() + '</div>';
         h += '<div class="txs-row">' + dateField() + field(RL ? '<span>Dividendo por acción' + (S.tk ? ' (' + ccyOf() + ')' : '') + '</span>' : '<span>Monto bruto (MXN)</span>', '<input data-in="amount" inputmode="decimal" autocomplete="off" placeholder="0.00" value="' + esc(S.amount) + '">') + '</div>';
       } else {
-        h += '<div class="txs-row">' + dateField() + field('<span>Monto (' + (RL ? PCC : 'MXN') + ')</span>', '<input data-in="amount" inputmode="decimal" autocomplete="off" placeholder="0.00" value="' + esc(S.amount) + '">') + '</div>';
+        h += '<div class="txs-row">' + dateField() + field('<span>Monto (' + (RL ? (S.amtCcy || PCC) : 'MXN') + ')</span>', '<input data-in="amount" inputmode="decimal" autocomplete="off" placeholder="0.00" value="' + esc(S.amount) + '">') + '</div>';
         h += field('<span>Nota <em>(opcional)</em></span>', '<input data-in="note" maxlength="80" autocomplete="off" placeholder="Ej. ahorro de noviembre" value="' + esc(S.note) + '">');
       }
       if (isSec()) {
         h += '<div class="txs-row">' + field('<span data-pxl>Precio por unidad</span>', '<input data-in="px" inputmode="decimal" autocomplete="off" placeholder="0.00" value="' + esc(S.px) + '">', '<p class="txs-h" data-pxh></p>') +
           (RL ? field('<span>Comisión (%)</span>', '<input data-in="comm" inputmode="decimal" autocomplete="off" placeholder="0.25" value="' + esc(S.comm) + '">',
-            '<label class="txs-chk txs-iva"><input type="checkbox" data-in="iva"' + (S.iva ? ' checked' : '') + '><span>Más IVA (16 %) sobre la comisión</span></label>')
+            '<label class="txs-chk txs-iva"><input type="checkbox" data-in="iva"' + (S.iva ? ' checked' : '') + '><span>Más IVA (' + nfQ.format(S.ivaRate != null ? S.ivaRate : 16) + ' %) sobre la comisión</span></label>')
           : field('<span>Comisión (MXN)</span>', '<input data-in="fee" inputmode="decimal" autocomplete="off" placeholder="0.00" value="' + esc(S.fee) + '">', '<p class="txs-h">0.25 % + IVA, editable</p>')) + '</div>';
         h += '<p class="txs-h txs-fxr" data-fxr hidden></p>';
       }
@@ -203,7 +206,8 @@
     function updateHints() {
       var ccy = ccyOf(), pa = priceInfo(), ph = $('[data-pxh]'), fxr = $('[data-fxr]'), pl = $('[data-pxl]'), hd = $('[data-held]');
       if (pl) pl.textContent = 'Precio por unidad' + (S.tk ? ' (' + ccy + ')' : '');
-      if (ph) ph.textContent = pa ? 'Cierre del ' + dShort(pa.date) + ': ' + cp(pa.currency, pa.px) : 'Elige un activo para ver su precio.';
+      /* solo hay cierres del último año: con una fecha más vieja se pide el precio en vez de decir que falta el activo */
+      if (ph) ph.textContent = pa ? 'Cierre del ' + dShort(pa.date) + ': ' + cp(pa.currency, pa.px) : S.tk ? 'Sin cierre de mercado para esa fecha (solo hay el último año). Escribe el precio que pagaste.' : 'Elige un activo para ver su precio.';
       if (fxr) { var show = RL ? (!!S.tk && ccy !== PCC) : (!!pa && pa.currency === 'USD'); fxr.hidden = !show; if (show) fxr.textContent = RL ? 'Se convierte a ' + PCC + ' con el tipo de cambio de esa fecha.' : 'Tipo de cambio del día: ' + nf2.format(pa.fx); }
       var fxw = $('[data-fxw]'); /* tipo de cambio propio: solo si el activo cotiza en otra moneda que el portafolio */
       if (fxw) {
@@ -294,7 +298,7 @@
         var q = num(S.qty), p = num(S.px);
         if (!S.tk || !(q > 0) || !(p > 0)) return null;
         u.tk = S.tk; u.qty = q; u.px = p; u.fee = num(S.fee) > 0 ? num(S.fee) : 0;
-        if (RL) { u.comm = num(S.comm) >= 0 ? num(S.comm) : 0; u.iva = !!S.iva; u.ivaRate = 16; u.name = S.name; u.ccy = ccyOf(); if (num(S.fx) > 0) u.fx = num(S.fx); }
+        if (RL) { u.comm = num(S.comm) >= 0 ? num(S.comm) : 0; u.iva = !!S.iva; u.ivaRate = S.ivaRate != null ? S.ivaRate : 16; u.name = S.name; u.ccy = ccyOf(); if (num(S.fx) > 0) u.fx = num(S.fx); }
       } else {
         var a = num(S.amount); if (!(a > 0)) return null;
         u.amount = a; if (t === 'div') { if (!S.tk) return null; u.tk = S.tk; if (RL) { u.px = a; if (num(S.fx) > 0) u.fx = num(S.fx); } } else u.note = S.note.trim();
@@ -360,17 +364,19 @@
     /* ---------- eventos ---------- */
     root_.addEventListener('click', function (e) {
       if (e.target.closest('[data-close]')) { askClose(); return; }
-      var ty = e.target.closest('[data-ty]'); if (ty) { if (ty.getAttribute('data-ty') !== S.type) { S.qty = ''; S.amount = ''; setType(ty.getAttribute('data-ty')); } return; }
+      /* elegir tipo, portafolio, posición, "Vender todo" u opción del buscador también es un cambio sin guardar (CampoGuard) */
+      var ty = e.target.closest('[data-ty]'); if (ty) { if (ty.getAttribute('data-ty') !== S.type) { markDirty(); S.qty = ''; S.amount = ''; setType(ty.getAttribute('data-ty')); } return; }
       var pfb = e.target.closest('[data-pf]');
-      if (pfb) { S.pfId = pfb.getAttribute('data-pf'); S.tk = ''; S.name = ''; setPcc(); buildPf(); setType(S.type); var nb = $('[data-pf="' + S.pfId + '"]'); if (nb) nb.focus(); return; }
+      if (pfb) { if (pfb.getAttribute('data-pf') !== S.pfId) markDirty(); S.pfId = pfb.getAttribute('data-pf'); S.tk = ''; S.name = ''; setPcc(); buildPf(); setType(S.type); var nb = $('[data-pf="' + S.pfId + '"]'); if (nb) nb.focus(); return; }
       var pk = e.target.closest('[data-pick]');
       if (pk) {
+        markDirty();
         S.tk = pk.getAttribute('data-pick'); var p = posOf(S.tk); S.name = p ? p.name : S.tk; S.px = ''; S.pxEd = false; S.feeEd = false;
         Array.prototype.forEach.call(fieldsEl.querySelectorAll('[data-pick]'), function (b) { var on = b === pk; b.classList.toggle('on', on); b.setAttribute('aria-checked', String(on)); b.tabIndex = on ? 0 : -1; });
         updateHints(); refreshPx(true); queuePreview(); return;
       }
-      if (e.target.closest('[data-all]')) { var hq = held(S.tk); if (hq > 0) { S.qty = String(hq); $('[data-in="qty"]').value = S.qty; refreshFee(); queuePreview(); } return; }
-      var li = e.target.closest('[role="option"]'); if (li) { cbPick(+li.getAttribute('data-i')); var qq = $('[data-in="qty"]'); if (qq) qq.focus(); return; }
+      if (e.target.closest('[data-all]')) { var hq = held(S.tk); if (hq > 0) { markDirty(); S.qty = String(hq); $('[data-in="qty"]').value = S.qty; refreshFee(); queuePreview(); } return; }
+      var li = e.target.closest('[role="option"]'); if (li) { markDirty(); cbPick(+li.getAttribute('data-i')); var qq = $('[data-in="qty"]'); if (qq) qq.focus(); return; }
       if (!e.target.closest('.txs-cbw')) cbClose();
     });
     root_.addEventListener('input', function (e) {
@@ -393,7 +399,7 @@
         var op = !cbEls().lb.hidden;
         if (e.key === 'ArrowDown') { e.preventDefault(); if (!op) cbRender(); else { cbIdx = Math.min(cbList.length - 1, cbIdx + 1); cbMark(); } }
         else if (e.key === 'ArrowUp' && op) { e.preventDefault(); cbIdx = Math.max(0, cbIdx - 1); cbMark(); }
-        else if (e.key === 'Enter' && op) { e.preventDefault(); if (cbIdx >= 0) { cbPick(cbIdx); } }
+        else if (e.key === 'Enter' && op) { e.preventDefault(); if (cbIdx >= 0) { markDirty(); cbPick(cbIdx); } }
         else if (e.key === 'Tab' && op) cbClose();
         return;
       }

@@ -287,7 +287,9 @@
       baseH = h;
     }
     function applyHeight() { measureBase(); if (baseH) host.style.height = (baseH + PANE_H * npNow()) + 'px'; }
-    function calcEff() { return pct ? 'line' : (type === 'candles' && n > (L.x1 - L.x0) / 2) ? 'line' : type; }
+    /* Velas ya no cae a línea por falta de ancho (1A en el móvil: ~250 sesiones en ~300 px dibujaba área con el botón Velas
+       encendido): paintCandles agrupa las sesiones en velas más anchas cuando no caben. */
+    function calcEff() { return pct ? 'line' : type; }
     function targetDomain() {
       if (!n) return { min: 0, max: 1 };
       var lo, hi;
@@ -363,13 +365,25 @@
       }
       strokeLine(vals, m, Yf, '--accent-ink', 1.75, a);
     }
+    /* más sesiones que espacio (< 3 px por vela): se agrupan de g en g (apertura de la primera, cierre de la última, máximo y
+       mínimo del grupo); cada vela agrupada se centra sobre las sesiones que cubre, así el cursor sigue cayendo en su sitio */
+    function candleGroups(bs, nn) {
+      var cap = Math.max(8, Math.floor((L.x1 - L.x0) / 3)), g = nn > cap ? Math.ceil(nn / cap) : 1, out = [];
+      if (g === 1) { for (var k = 0; k < nn; k++) out.push({ b: bs[k], i0: k, cnt: 1 }); return out; }
+      for (var i = 0; i < nn; i += g) {
+        var e = Math.min(nn, i + g), h = -Infinity, l = Infinity;
+        for (var j = i; j < e; j++) { if (bs[j].h > h) h = bs[j].h; if (bs[j].l < l) l = bs[j].l; }
+        out.push({ b: { o: bs[i].o, h: h, l: l, c: bs[e - 1].c }, i0: i, cnt: e - i });
+      }
+      return out;
+    }
     function paintCandles(bs, nn, Yf, a) {
-      var slot = (L.x1 - L.x0) / Math.max(nn, 1), bw = clamp(Math.round(slot * 0.7), 1, 24);
+      var slot = (L.x1 - L.x0) / Math.max(nn, 1), gs = candleGroups(bs, nn), bw = clamp(Math.round(slot * (gs.length ? gs[0].cnt : 1) * 0.7), 1, 24);
       for (var pass = 0; pass < 2; pass++) {
         ctx.beginPath();
-        for (var i = 0; i < nn; i++) {
-          var b = bs[i], up = b.c >= b.o; if (up !== (pass === 0)) continue;
-          var cx = L.x0 + (i + 0.5) * slot, yh = Math.round(Yf(b.h)), yl = Math.round(Yf(b.l));
+        for (var i = 0; i < gs.length; i++) {
+          var b = gs[i].b, up = b.c >= b.o; if (up !== (pass === 0)) continue;
+          var cx = L.x0 + (gs[i].i0 + gs[i].cnt / 2) * slot, yh = Math.round(Yf(b.h)), yl = Math.round(Yf(b.l));
           var yo = Yf(b.o), yc = Yf(b.c), top = Math.round(Math.min(yo, yc)), bh = Math.max(1, Math.round(Math.max(yo, yc)) - top);
           ctx.rect(Math.floor(cx), yh, 1, Math.max(1, yl - yh));
           ctx.rect(Math.round(cx - bw / 2), top, bw, bh);
@@ -463,6 +477,9 @@
       var off = 0;
       if (ls) { var lq = (now - ls.t0) / 300; if (lq >= 1) ls = null; else { off = ls.off * (1 - easeMorph(lq)); anim = true; } }
       var Yf = mkY(dmin, dmax), plotB = L.h - AXIS_H;
+      /* la altura de la píldora del último precio se calcula ANTES de rotular el eje: antes se tomaba del cuadro anterior y en el
+         primero (o en un dibujo estático, con movimiento reducido) la marca del eje quedaba debajo de la píldora */
+      if (!pct) lastY = Yf(bars[n - 1].c) + off;
 
       /* rejilla horizontal y eje de precio */
       var ticks = niceTicks(dmin, dmax, clamp(Math.round((L.y1 - L.y0) / 52), 4, 6));

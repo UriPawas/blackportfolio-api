@@ -364,6 +364,11 @@ a, button, input, select, summary, label, [role="button"], [role="tab"], [role="
 html { scroll-padding: 12px 0; }
 .side-foot .btn { justify-content: flex-start; }
 .app-main { padding: 20px 24px 96px; min-width: 0; display: grid; gap: 16px; align-content: start; }
+/* cuenta demo: aviso fijo de solo lectura (lo inserta campo/datos.js) */
+.demo-bar { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin: 0; padding: 10px 14px; border-radius: var(--r-md);
+  border: 1px solid color-mix(in oklab, var(--accent) 35%, var(--line)); background: color-mix(in oklab, var(--accent) 8%, var(--s1)); font-size: 13.5px; color: var(--text-2); }
+.demo-bar b { color: var(--text); font-weight: 600; }
+.demo-bar .lnk { margin-left: auto; font-weight: 600; }
 .app-head h1 { font-size: 24px; letter-spacing: -0.03em; }
 .asof { color: var(--text-3); font-size: 13px; margin-top: 2px; }
 .app-grid { display: grid; grid-template-columns: minmax(0, 1fr) 372px; gap: 16px; align-items: start; }
@@ -450,6 +455,9 @@ html { scroll-padding: 12px 0; }
   .app-main { padding: 16px 12px calc(var(--tabbar-h) + 28px + env(safe-area-inset-bottom)); }
   /* los avisos flotantes que iban a 20 px del borde quedarían bajo la barra */
   body[data-view="app"] :is(.txs-toast, .inf-toast, .pmt-toast, .hub-toast, .mk-toast, .st-undo, .toast) { bottom: calc(var(--tabbar-h) + 12px + env(safe-area-inset-bottom)); }
+  /* "¿Descartar lo que escribiste?" en un formulario EN LA PÁGINA (metas): pegado a bottom:0 quedaba debajo de la barra
+     inferior (z-index 45) y no se podía pulsar. Dentro de las hojas modales (agregadas a body) se queda donde estaba. */
+  .app-main .cg-bar { bottom: calc(var(--tabbar-h) + 8px + env(safe-area-inset-bottom)); z-index: 46; }
 }
 @media (max-width: 640px) {
   :root { --gutter: 16px; }

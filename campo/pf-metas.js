@@ -23,7 +23,19 @@
 
   /* ============================== estado y almacenamiento ============================== */
   function pfKey(pf) { return pf === 'todos' ? 'todos' : (pf && pf.id) || 'pf'; }
-  function seedFor(id) {
+  /* Metas de ejemplo: solo sin cuenta real (vista de muestra) o en la cuenta demo. En una cuenta real se sembraban metas
+     inventadas en escala de pesos (500 000, 7 000 000…) aun en un portafolio en dólares de 20 000: ahora empieza vacía.
+     En la demo se escalan al valor del portafolio, así tienen sentido en cualquier moneda. */
+  function seedFor(id, value) {
+    var R = window.CAMPO_REAL;
+    if (R && !R.demo) return [];
+    if (R && R.demo && value > 0) {
+      var nice = function (v) { var m = Math.pow(10, Math.max(2, Math.floor(Math.log10(v)) - 1)); return Math.round(v / m) * m; };
+      /* reparto 40 + 60 = 100 % (si suman más, Metas avisa que el mismo dinero cuenta dos veces); objetivos para ~50 % de probabilidad */
+      return [['Enganche de casa', 1.12, 5, 0.012, 40], ['Retiro', 4.6, 25, 0.012, 60]].map(function (g, i) {
+        return { id: 'g' + (i + 1), name: g[0], target: nice(value * g[1]), years: g[2], monthly: nice(value * g[3]), share: g[4] };
+      });
+    }
     var s = {
       /* calibradas con el motor (22-nov): probabilidades de 40–65 %, ni triviales ni desalentadoras */
       principal: [['Enganche de casa', 900000, 5, 8000, 40], ['Retiro', 7000000, 25, 9000, 60]],
@@ -38,13 +50,14 @@
     if (!n || !isFinite(t) || !isFinite(y) || !isFinite(m) || !isFinite(s)) return null;
     return { id: String(g.id || 'g' + (i + 1)), name: n, target: clamp(t, 1000, 1e9), years: clamp(y, 1, 40), monthly: clamp(m, 0, 1e6), share: clamp(s, 1, 100) };
   }
-  function load(id) {
+  function load(id, value) {
     try {
       var raw = window.localStorage && localStorage.getItem('campo.metas.' + id);
       if (raw) { var o = JSON.parse(raw), gs = (o.goals || []).map(clean).filter(Boolean); if (gs.length || (o.goals && !o.goals.length)) return { goals: gs, real: o.real !== false }; }
     } catch (e) { }
-    return { goals: seedFor(id), real: true };
+    return { goals: seedFor(id, value), real: true };
   }
+  function valueOf(pf) { try { var i = CM.inputs(pf); return i ? i.value : 0; } catch (e) { return 0; } }
   function save(id, st) { try { if (window.localStorage) localStorage.setItem('campo.metas.' + id, JSON.stringify({ goals: st.goals, real: st.real })); } catch (e) { } }
 
   /* motor: la distribución depende de (meta, plazo, parte, pesos de hoy) y `when` del aporte; pAt(c) sirve para cualquier aporte */
@@ -67,7 +80,7 @@
     var api = { destroy: destroy };
     var inp = null; try { inp = CM.inputs(pf); } catch (e) { inp = null; }
     if (!inp) { mount.innerHTML = '<div class="pmt"><div class="pmt-empty"><strong>Este portafolio aún no tiene historial</strong><p>Cuando agregues posiciones, aquí podrás fijar metas y ver qué tan probable es alcanzarlas.</p></div></div>'; return api; }
-    var id = 'pmt' + (++uid), key = pfKey(pf), B = baseDate(T), st = load(key), cards = {}, started = false, sheet = null, toastEl = null, toastT = 0;
+    var id = 'pmt' + (++uid), key = pfKey(pf), B = baseDate(T), st = load(key, inp.value), cards = {}, started = false, sheet = null, toastEl = null, toastT = 0;
     function nextGoalId() { var n = 1; st.goals.forEach(function (g) { var k = +String(g.id).replace(/\D/g, ''); if (k >= n) n = k + 1; }); return 'g' + n; }
     function when(years) { var m = B.m + Math.round(years * 12); return MES[((m % 12) + 12) % 12] + ' ' + (B.y + Math.floor(m / 12)); }
     function sumShare() { var s = 0; st.goals.forEach(function (g) { s += g.share; }); return s; }
@@ -406,7 +419,9 @@
 
   /* las metas guardadas del portafolio (las mismas que muestra la pestaña Metas), para que Monte Carlo pueda usarlas */
   function goalsOf(pf) {
-    try { return load(pfKey(pf)).goals.map(function (g) { return { id: g.id, name: g.name, target: g.target, years: g.years, monthly: g.monthly, share: g.share }; }); } catch (e) { return []; }
+    try { return load(pfKey(pf), valueOf(pf)).goals.map(function (g) { return { id: g.id, name: g.name, target: g.target, years: g.years, monthly: g.monthly, share: g.share }; }); } catch (e) { return []; }
   }
-  window.CampoPfMetas = { render: render, goalsOf: goalsOf };
+  /* si las metas de ese portafolio se miden en valor de hoy (true) o nominal (false) */
+  function realOf(pf) { try { return load(pfKey(pf), 0).real !== false; } catch (e) { return true; } }
+  window.CampoPfMetas = { render: render, goalsOf: goalsOf, realOf: realOf };
 })();

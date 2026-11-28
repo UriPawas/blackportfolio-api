@@ -228,8 +228,16 @@
     if (root.matches(NAMEABLE)) hardenOne(root);
     var list = root.querySelectorAll ? root.querySelectorAll(NAMEABLE) : []; for (var i = 0; i < list.length; i++) hardenOne(list[i]);
   }
+  /* Solo interesan los nodos que SON o CONTIENEN campos de formulario. Las cruces, etiquetas y tooltips de las gráficas añaden
+     nodos en cada movimiento del puntero: se descartan sin querySelectorAll (getElementsByTagName es una colección viva, barata). */
+  function mayHold(n) {
+    if (n.nodeType !== 1) return false;
+    var t = n.tagName; if (t === 'INPUT' || t === 'TEXTAREA' || t === 'SELECT') return true;
+    if (!n.firstElementChild || t === 'svg' || t === 'CANVAS') return false;
+    return n.getElementsByTagName('input').length + n.getElementsByTagName('textarea').length + n.getElementsByTagName('select').length > 0;
+  }
   new MutationObserver(function (recs) {
-    recs.forEach(function (r) { for (var i = 0; i < r.addedNodes.length; i++) if (r.addedNodes[i].nodeType === 1) pendingNodes.push(r.addedNodes[i]); });
+    recs.forEach(function (r) { for (var i = 0; i < r.addedNodes.length; i++) if (mayHold(r.addedNodes[i])) pendingNodes.push(r.addedNodes[i]); });
     if (pendingNodes.length && !hardenQ) hardenQ = setTimeout(function () { hardenQ = 0; var q = pendingNodes; pendingNodes = []; q.forEach(hardenTree); }, 16);
   }).observe(doc.body, { childList: true, subtree: true });
   hardenTree(doc.body);
