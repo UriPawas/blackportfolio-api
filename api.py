@@ -16,6 +16,7 @@ from persistence import (
     require_2fa_billing,
     UserAlert, UserNotification, AnalyticsEvent,
     current_ai_user, consume_ai_quota, ai_cache_get, ai_cache_put, ensure_writable_account,
+    is_demo_account,
 )
 import hashlib
 import requests
@@ -1375,6 +1376,9 @@ def account_profile(token: dict = Depends(verify_firebase_user), session=Depends
     data.setdefault("email", user.email)
     data["plan"] = normalize_plan(user.plan)
     data["selectedPlan"] = normalize_plan(user.plan)
+    # lo decide el servidor (por correo): el login lo usa para no abrir el alta obligatoria de 2FA, que a la
+    # cuenta demo le responde 403 (solo lectura) y la dejaba en bucle
+    data["isDemo"] = is_demo_account(token)
     return data
 
 @app.patch("/api/account/profile")

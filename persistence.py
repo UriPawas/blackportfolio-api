@@ -100,6 +100,128 @@ def ensure_writable_account(token: dict[str, Any]) -> None:
         )
 
 
+# ── Portafolios de ejemplo de la cuenta demo ──────────────────────────────────
+# La cuenta demo es de solo lectura y en Postgres no tiene portafolios: quien entraba
+# veía la app vacía. El bootstrap le sirve estos dos (sin guardarlos). Los precios de
+# compra salen del cierre real de Yahoo en la fecha de compra (se calculan una vez al
+# día y se cachean en memoria) para que la ganancia mostrada sea verosímil; si Yahoo no
+# responde se usan precios de respaldo. Las fechas son relativas a hoy para que caigan
+# dentro del año de historia que dibuja la app.
+_DEMO_SEED_CACHE: dict[str, Any] = {}
+_DEMO_FALLBACK_PX = {
+    "WALMEX.MX": 58.0, "GFNORTEO.MX": 165.0, "NAFTRAC.MX": 62.0, "AAPL": 210.0,
+    "VOO": 540.0, "MSFT": 470.0, "NVDA": 160.0, "BTC-USD": 95000.0, "MXN=X": 18.6,
+}
+# (portafolio, ticker, días atrás, cantidad, moneda del activo)
+_DEMO_LOTS = [
+    ("a", "WALMEX.MX", 320, 400, "MXN"), ("a", "GFNORTEO.MX", 250, 150, "MXN"),
+    ("a", "NAFTRAC.MX", 200, 500, "MXN"), ("a", "AAPL", 280, 20, "USD"),
+    ("b", "VOO", 330, 12, "USD"), ("b", "MSFT", 240, 10, "USD"),
+    ("b", "NVDA", 180, 25, "USD"), ("b", "BTC-USD", 150, 0.05, "USD"),
+]
+
+
+def _demo_closes(symbol: str) -> list[tuple[int, float]]:
+    """Cierres diarios de un año (timestamp, cierre). Lista vacía si falla o está desactivado."""
+    if os.environ.get("DEMO_SEED_FETCH", "1").strip() in ("0", "false", "no", "off"):
+        return []
+    try:
+        import requests
+        r = requests.get(
+            f"https://query1.finance.yahoo.com/v8/finance/chart/{quote(symbol, safe='')}?range=1y&interval=1d",
+            headers={"User-Agent": "Mozilla/5.0"}, timeout=4,
+        )
+        res = (r.json().get("chart") or {}).get("result") or []
+        if r.status_code != 200 or not res:
+            return []
+        ts = res[0].get("timestamp") or []
+        cl = (((res[0].get("indicators") or {}).get("quote") or [{}])[0].get("close")) or []
+        return [(int(t), float(c)) for t, c in zip(ts, cl) if c]
+    except Exception:
+        return []
+
+
+def _close_on(series: list[tuple[int, float]], when: datetime, fallback: float) -> float:
+    target = int(when.timestamp())
+    for t, c in series:
+        if t >= target:
+            return round(c, 4)
+    return round(series[-1][1], 4) if series else fallback
+
+
+def demo_seed_portfolios(today: datetime | None = None) -> list[dict[str, Any]]:
+    now = today or datetime.now(timezone.utc)
+    key = now.strftime("%Y-%m-%d")
+    if key in _DEMO_SEED_CACHE:
+        return json.loads(json.dumps(_DEMO_SEED_CACHE[key]))
+    from concurrent.futures import ThreadPoolExecutor
+    syms = sorted({lot[1] for lot in _DEMO_LOTS} | {"MXN=X"})
+    with ThreadPoolExecutor(max_workers=len(syms)) as ex:
+        hist = dict(zip(syms, ex.map(_demo_closes, syms)))
+    fetched = all(hist[s] for s in syms)
+
+    def day(n: int) -> datetime:
+        return (now - timedelta(days=n)).replace(hour=17, minute=0, second=0, microsecond=0)
+
+    pf = {
+        "a": {"id": "demo-patrimonial", "name": "Patrimonial México (ejemplo)", "currency": "MXN", "benchmark": "^MXX",
+              "description": "Portafolio de ejemplo de la cuenta demo: emisoras de la BMV, un ETF del IPC y una acción en dólares.",
+              "comm": 0.25, "cash": 25000.0},
+        "b": {"id": "demo-global", "name": "Global en dólares (ejemplo)", "currency": "USD", "benchmark": "^GSPC",
+              "description": "Portafolio de ejemplo de la cuenta demo: ETF del S&P 500, tecnológicas y algo de cripto.",
+              "comm": 0.0, "cash": 3000.0},
+    }
+    out = []
+    for k, meta in pf.items():
+        lots = [lot for lot in _DEMO_LOTS if lot[0] == k]
+        first = max(lot[2] for lot in lots) + 3
+        positions, buys, spent = [], [], 0.0
+        for _, tk, back, qty, ccy in lots:
+            when = day(back)
+            px = _close_on(hist[tk], when, _DEMO_FALLBACK_PX[tk])
+            gross = px * qty
+            comm = round(gross * meta["comm"] / 100, 4)
+            iva = round(comm * 0.16, 4)
+            net = round(gross + comm + iva, 4)
+            fx = 1.0
+            if ccy != meta["currency"]:   # acción en dólares dentro del portafolio en pesos
+                fx = _close_on(hist["MXN=X"], when, _DEMO_FALLBACK_PX["MXN=X"])
+            cost_pf = round(net * fx, 2)
+            spent += cost_pf
+            slug = tk.lower().replace(".", "-").replace("=", "")
+            positions.append({
+                "id": f"{meta['id']}-{slug}", "ticker": tk, "avgPrice": px, "quantity": qty,
+                "commissionPercent": meta["comm"], "applyIva": comm > 0, "ivaRate": 16 if comm > 0 else 0,
+                "purchaseDate": when.strftime("%Y-%m-%d"), "currency": ccy,
+            })
+            tx = {
+                "id": f"{meta['id']}-tx-{slug}", "date": when.strftime("%Y-%m-%dT%H:%M:%S.000Z"), "type": "COMPRA",
+                "ticker": tk, "quantity": qty, "price": px, "commissionPercent": meta["comm"], "commCost": comm,
+                "net": net, "currency": ccy, "cashApplied": -cost_pf,
+            }
+            if comm > 0:
+                tx.update({"applyIva": True, "ivaRate": 16, "ivaCost": iva})
+            if fx != 1.0:
+                tx["fxRate"] = fx
+            buys.append(tx)
+        deposit = round(spent + meta["cash"], 2)
+        dep = {
+            "id": f"{meta['id']}-tx-aportacion", "date": day(first).strftime("%Y-%m-%dT%H:%M:%S.000Z"), "type": "DEPOSITO",
+            "ticker": "CASH", "quantity": 1, "price": deposit, "commissionPercent": 0, "commCost": 0, "net": deposit,
+            "currency": meta["currency"], "cashApplied": deposit,
+        }
+        txs = sorted(buys + [dep], key=lambda t: t["date"], reverse=True)   # como las guarda la app: la más nueva primero
+        out.append({
+            "id": meta["id"], "name": meta["name"], "description": meta["description"], "benchmark": meta["benchmark"],
+            "currency": meta["currency"], "createdAt": day(first).strftime("%Y-%m-%dT%H:%M:%S.000Z"),
+            "positions": positions, "transactions": txs, "cashBalance": round(deposit - spent, 2),
+        })
+    if fetched:   # solo se cachea lo calculado con precios reales; el respaldo se reintenta en la siguiente petición
+        _DEMO_SEED_CACHE.clear()
+        _DEMO_SEED_CACHE[key] = out
+    return json.loads(json.dumps(out))
+
+
 class Base(DeclarativeBase):
     pass
 
@@ -1267,6 +1389,11 @@ def account_bootstrap(
     user = upsert_user(session, token)
     snapshot = session.get(PortfolioSnapshot, token["uid"])
     session.commit()
+    demo = is_demo_account(token)
+    portfolios = snapshot.data if snapshot else None
+    seeded = False
+    if demo and not portfolios:   # demo sin datos guardados: portafolios de ejemplo (no se guardan; la cuenta es de solo lectura)
+        portfolios, seeded = demo_seed_portfolios(), True
     return {
         "user": {
             "id": user.firebase_uid,
@@ -1275,11 +1402,14 @@ def account_bootstrap(
             "emailVerified": user.email_verified,
             "role": user.role,
             "plan": user.plan,
+            # el cliente ya no adivina si es la cuenta demo (antes dependía de un dato en localStorage que solo
+            # existía si ESTE navegador había creado la cuenta): solo lectura y sin alta obligatoria de 2FA
+            "isDemo": demo,
         },
-        "portfolios": snapshot.data if snapshot else None,
-        "portfolioChecksum": snapshot.checksum if snapshot else None,
-        "portfolioVersion": snapshot.version if snapshot else 0,
-        "portfolioSource": snapshot.source if snapshot else None,
+        "portfolios": portfolios,
+        "portfolioChecksum": None if seeded else (snapshot.checksum if snapshot else None),
+        "portfolioVersion": 0 if seeded else (snapshot.version if snapshot else 0),
+        "portfolioSource": "demo-seed" if seeded else (snapshot.source if snapshot else None),
     }
 
 

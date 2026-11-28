@@ -101,6 +101,11 @@
     password: "Black2026!",
     selectedPlan: "Advisor Pro"
   };
+  // La cuenta demo se reconoce por su correo (el servidor decide lo mismo: is_demo_account). Antes dependía de
+  // bp-extra-<uid>.isDemo, que solo existía en el navegador que la creó: en cualquier otro, ensureDemoUser
+  // recibía EMAIL_EXISTS, isDemo quedaba en false, el login abría el alta obligatoria de 2FA y el servidor la
+  // rechazaba con 403 (la demo es de solo lectura): bucle sin salida.
+  function isDemoEmail(email) { return String(email || "").trim().toLowerCase() === demoCredentials.email; }
 
   function getExtra(uid) {
     try { return JSON.parse(localStorage.getItem(EXTRA_KEY + uid)) ?? {}; }
@@ -158,7 +163,7 @@
       email: user.email,
       selectedPlan: normalizePlan(extra.selectedPlan),
       planSelectionCompleted: extra.planSelectionCompleted === true,
-      isDemo: extra.isDemo || false,
+      isDemo: extra.isDemo === true || isDemoEmail(user.email),
       checkoutReady: extra.checkoutReady || false,
       billingStatus: extra.billingStatus || null,
       billingCycle: extra.billingCycle || null,
@@ -632,6 +637,7 @@
     setSession: () => {},
     clearSession,
     ensureDemoUser,
+    isDemoEmail,
     createUser,
     authenticate,
     authenticateWithGoogle,

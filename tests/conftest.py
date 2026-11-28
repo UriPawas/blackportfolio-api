@@ -20,6 +20,8 @@ os.environ.setdefault("STRIPE_WEBHOOK_SECRET", "whsec_test_dummy_secret")
 # Por defecto la beta corre ABIERTA en las pruebas; el test del gate la cierra
 # explícitamente vía monkeypatch (persistence.BETA_CLOSED).
 os.environ.setdefault("BETA_CLOSED", "0")
+# La semilla de la cuenta demo no sale a Yahoo en las pruebas: usa sus precios de respaldo.
+os.environ.setdefault("DEMO_SEED_FETCH", "0")
 # Sin SENTRY_DSN / BACKUP_* / STRIPE_SECRET_KEY: todo eso queda en no-op.
 
 import pytest  # noqa: E402
