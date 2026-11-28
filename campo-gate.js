@@ -6,7 +6,10 @@
  *
  * API: window.CampoGate = { go(fromEl, href), reveal(), hold(), holding() }
  *   go(fromEl, href): cubre desde el rect de fromEl, deja la marca sessionStorage['portify-gate']='1' y navega a href.
- *                     Si algo falla, o con movimiento reducido, navega de inmediato. Nunca retiene la navegación > ~900 ms.
+ *                     Si algo falla, o con movimiento reducido, navega de inmediato. La cubierta corre acelerada (GO_T ≈ 190 ms)
+ *                     y nunca retiene la navegación más de GO_MAX (220 ms): antes eran 700-880 ms en cada "Crear cuenta" e
+ *                     "Iniciar sesión". En estas transiciones cortas no se dibuja el logo (ni aquí ni en la salida de la
+ *                     página siguiente); el logo y el nombre quedan para la pantalla de carga real de main.html (hold).
  *   reveal():         fase de salida. Se llama sola al cargar la página si existe la marca. Si está retenida (hold),
  *                     pasa del bucle de espera a la salida normal; sin cubierta ni marca no hace nada. Idempotente.
  *   hold():           modo retención: deja el tablero cubierto y en un bucle lento (onda diagonal, logo que respira,
@@ -21,7 +24,7 @@
   'use strict';
   var doc = document, root = doc.documentElement;
   var KEY = 'portify-gate', KEYO = 'portify-gate-o';
-  var COVER = 350, HOLD = 700, TOTAL = 1300, GO_MAX = 880;
+  var COVER = 350, HOLD = 700, TOTAL = 1300, GO_T = 190, GO_MAX = 220, GO_K = COVER / GO_T;
   var cur = null, raf = 0, tickT = 0, safety = 0, startT = 0, forceGL = true;
   var PERIOD = 2800, HOLD_MAX = 25000;
   var hold = { on: false, exiting: false, waiting: false, wt: 0, o: null, org: null, t0: 0, ph: 0, last: 0, safety: 0, rz: 0, bound: false };
@@ -276,7 +279,7 @@
         var kc = on ? Math.max(0, (tw - T0) / STG) : 0, ci = clamp(Math.floor(kc), 0, 6), cx = on ? x0 + (kc >= 7 ? bd[7] : bd[ci] + (bd[ci + 1] - bd[ci]) * clamp(kc - ci, 0, 1)) : 0;
         gl.uniform4f(U.uCaret, cx, caretH, on ? smooth(clamp((tw - T0) / 90, 0, 1)) * (1 - smooth(clamp((kc - 7) / 2.2, 0, 1))) : 0, 0);
         gl.uniform1f(U.uTc, T); gl.uniform1f(U.uTr, tr > 0 ? tr : -1);
-        gl.uniform1f(U.uLogoA, smooth(clamp((T - 340) / 80, 0, 1)) * (1 - smooth(clamp(tr / 140, 0, 1))));
+        gl.uniform1f(U.uLogoA, this.quiet ? 0 : smooth(clamp((T - 340) / 80, 0, 1)) * (1 - smooth(clamp(tr / 140, 0, 1))));
         gl.uniform1f(U.uStroke, easeOut(clamp((T - 340) / 300, 0, 1)));
         gl.uniform1f(U.uBig, spring((T - 400) / 1000, 16));
         gl.uniform1f(U.uSmall, spring((T - 420) / 1000, 22) * (1 + 0.14 * idle * (0.5 + 0.5 * Math.sin(6.2831853 * ph - 1))));
@@ -304,7 +307,7 @@
       draw: function (T) {
         var rv = T - HOLD;
         bg.style.opacity = (rv > 0 ? 1 - clamp(rv / 600, 0, 1) : clamp(T / COVER, 0, 1)).toFixed(3);
-        svg.style.opacity = (smooth(clamp((T - COVER) / 120, 0, 1)) * (rv > 0 ? 1 - smooth(clamp(rv / 140, 0, 1)) : 1)).toFixed(3);
+        svg.style.opacity = this.quiet ? '0' : (smooth(clamp((T - COVER) / 120, 0, 1)) * (rv > 0 ? 1 - smooth(clamp(rv / 140, 0, 1)) : 1)).toFixed(3);
       },
       destroy: function () { if (d.parentNode) d.parentNode.removeChild(d); }
     };
@@ -330,16 +333,18 @@
       if (cur || reduced() || !href) { nav(href); return; }
       var org = orgOf(fromEl), left = false;
       var o = mount(org), t0 = performance.now();
+      o.quiet = true;
       function leave() {
         if (left) return; left = true;
         try { sessionStorage.setItem(KEY, '1'); sessionStorage.setItem(KEYO, (org[0] / window.innerWidth).toFixed(4) + ',' + (org[1] / window.innerHeight).toFixed(4)); } catch (e) { /* nada */ }
         nav(href);
       }
+      /* misma línea de tiempo de la cubierta (0 -> COVER), acelerada GO_K veces: cubre en ~GO_T ms y navega */
       function adv(now) {
         if (left || cur !== o) return false;
-        var T = clamp(now - t0, 0, HOLD);
+        var T = clamp((now - t0) * GO_K, 0, COVER);
         try { o.draw(T); } catch (e) { leave(); return false; }
-        if (T >= HOLD) { leave(); return false; }
+        if (T >= COVER) { leave(); return false; }
         return true;
       }
       /* rAF no corre con la pestaña oculta: un temporizador avanza la misma línea de tiempo */
@@ -366,6 +371,7 @@
     try {
       if (cur || reduced()) return;
       var o = mount(org);
+      o.quiet = true;   /* la página anterior cubrió sin logo: la salida tampoco lo muestra (sin parpadeo de logo) */
       try { o.draw(HOLD); } catch (e) { finish(); return; }
       var t0 = 0, started = false;
       function adv(now) {

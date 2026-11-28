@@ -2,13 +2,19 @@
    Aditivo: monta un <canvas aria-hidden> detrás de cada contenedor (pointer-events:none) y no toca la lógica de los otros scripts.
    - Aurora de mercado (héroe y encabezado de la app): simplex con domain warping en capas, índigo → violeta → teal apagado,
      respira despacio y se deforma hacia el puntero. Familia: "Mesh Gradient" de Paper Shaders y "Shader Background" en 21st.dev.
-   - Rejilla viva (áreas de trazado): retícula de puntos que ondula y se enciende cerca del cursor. Familia: "dot shader background".
    - Seda (banda de Planes): pliegues lentos con grano. Familia: "Silk shader" (21st.dev, varios autores; original de React Bits).
    - Líneas de flujo (pie): isolíneas de un campo de ruido que deriva, resplandor índigo y grano fijo.
-   Además, sobre el gráfico del héroe: línea de luz de entrada, estela del cursor y sonar en el último precio (canvas 2D propio).
+   La retícula de puntos de las áreas de trazado ya NO es WebGL: es un radial-gradient en CSS (campo-motion.css y campo/motion.css).
+   Eran tres contextos más en la portada (siete con el tablero), cerca del tope de 8 de Safari iOS y Chrome Android.
+   Sobre el gráfico del héroe: línea de luz de entrada y estela del cursor (canvas 2D propio, solo corre mientras hay algo que pintar);
+   el sonar del último precio es una animación CSS de transform/opacity (.sh-sonar), sin bucle de JS.
    Robustez: sin WebGL queda el respaldo CSS; pérdida/restauración de contexto; DPR ≤ 2 y resolución interna reducida;
-   un solo bucle rAF, tope 30 fps (60 mientras el puntero interactúa); pausa fuera de pantalla y con la pestaña oculta;
-   si el intervalo medio de cuadro pasa de 24 ms baja la resolución y, si sigue, congela un cuadro. Móvil: menos octavas.
+   un solo bucle rAF, tope 30 fps (60 mientras el puntero interactúa); pausa fuera de pantalla y con la pestaña oculta.
+   Sin layout por cuadro: la caja de cada lienzo se mide en el ResizeObserver y, con el puntero activo, a lo más una vez por segundo;
+   entre medidas se corrige con el scroll que se lee en su propio evento pasivo.
+   Degradación: por lo que cuesta pintar (ms de hilo principal por cuadro) o por cuadros perdidos frente al ritmo de la propia
+   pantalla, no por el intervalo bruto (un panel de 30 Hz o el ahorro de energía dan 33 ms estables y no son lentos).
+   Primero baja la resolución y, si sigue, congela un cuadro. Móvil: menos octavas.
    prefers-reduced-motion: un cuadro estático por lienzo, sin bucle. */
 (function () {
   'use strict';
@@ -53,20 +59,6 @@
       'float k=smoothstep(-0.05,0.6,f+0.25*q.x);k*=0.6+0.4*band;k=k*k*(3.0-2.0*k);k+=infl*0.22;',
       'float a=clamp(k*O,0.0,1.0)+(hash(gl_FragCoord.xy)-0.5)/160.0;a=max(a,0.0);',
       'a=min(a,M);gl_FragColor=vec4(col*a,a);}'
-    ].join('\n'),
-    /* rejilla viva: G = paso en px del búfer; SW = (posición del barrido 0..1, intensidad) */
-    grid: [
-      'uniform float G;uniform vec2 SW;',
-      'void main(){vec2 fc=gl_FragCoord.xy;vec2 c=(floor(fc/G)+0.5)*G;vec2 f=fc-c;vec2 cu=c/R;',
-      'float n=sn(cu*vec2(2.6,1.8)+vec2(T*0.05,-T*0.035));',
-      'float wave=0.5+0.5*sin((cu.x*4.0+cu.y*2.2)*3.14159-T*0.6+n*1.8);wave*=wave;',
-      'vec2 dv=(c-P.xy)/R.y;float near=P.z*exp(-dot(dv,dv)*28.0);',
-      'float sw=0.0;if(SW.y>0.001){float dx=cu.x-SW.x;sw=SW.y*(exp(-dx*dx*700.0)+(dx<0.0?exp(dx*4.0)*0.32:0.0));}',
-      'float r=G*(0.07+0.035*wave+0.075*near+0.05*sw);float aa=max(0.6,G*0.03);',
-      'float dm=1.0-smoothstep(r-aa,r+aa,length(f));',
-      'float lum=0.32+0.5*wave+1.25*near+1.1*sw;',
-      'vec3 col=mix(C,A,clamp(0.2+0.35*wave+near+sw,0.0,1.0));',
-      'float a=clamp(dm*lum*O,0.0,1.0);a=min(a,M);gl_FragColor=vec4(col*a,a);}'
     ].join('\n'),
     /* seda: pliegues por senos anidados sobre coordenadas giradas, luz índigo y grano fijo */
     silk: [
@@ -120,10 +112,16 @@
   addEventListener('pointermove', function (e) { ptr.x = e.clientX; ptr.y = e.clientY; ptr.t = performance.now(); if (!running) kick(); }, { passive: true });
   doc.addEventListener('pointerleave', function () { ptr.x = ptr.y = -1e4; }, { passive: true });
   addEventListener('blur', function () { ptr.x = ptr.y = -1e4; });
+  /* desplazamiento leído en su evento (pasivo): las cajas cacheadas se corrigen con él sin pedir layout */
+  var SX = scrollX, SY = scrollY;
+  addEventListener('scroll', function () { SX = scrollX; SY = scrollY; }, { passive: true });
 
   /* ---------------- instancias ---------------- */
   var list = [], running = false, raf = 0, t0 = performance.now(), level = 0, frozen = false;
-  var stats = { frames: 0, deltas: [], level: 0, lost: 0, created: 0, failed: 0 };
+  var stats = { frames: 0, deltas: [], costs: [], level: 0, lost: 0, created: 0, failed: 0 };
+  /* caja de un elemento en coordenadas de viewport a partir de la última medida + el scroll desde entonces */
+  function box(b) { var dx = SX - b.sx, dy = SY - b.sy; return { left: b.x - dx, top: b.y - dy, right: b.x - dx + b.w, bottom: b.y - dy + b.h }; }
+  function measure(el, b, now) { var r = el.getBoundingClientRect(); b.x = r.left; b.y = r.top; b.w = r.width; b.h = r.height; b.sx = SX; b.sy = SY; b.t = now || performance.now(); return r; }
   var io = 'IntersectionObserver' in W ? new IntersectionObserver(function (es) {
     es.forEach(function (e) { var s = e.target._sh; if (!s) return; s.forEach(function (x) { x.vis = e.isIntersecting; if (x.vis) x.dirty = true; }); });
     kick();
@@ -144,7 +142,7 @@
     try { gl = (W.__shForceNoGL || /[?&]sh=0\b/.test(location.search)) ? null : (cv.getContext('webgl', attrs) || cv.getContext('experimental-webgl', attrs)); } catch (e) { gl = null; }
     if (!gl) { stats.failed++; return null; }
     var self = { host: host, cv: cv, gl: gl, o: o, vis: false, dirty: true, last: 0, lost: false, scale: o.scale, kind: 'gl',
-      p: { x: -1e4, y: -1e4, z: 0 }, act: 0, sw: [0, 0] };
+      p: { x: -1e4, y: -1e4, z: 0 }, act: 0, b: { x: 0, y: 0, w: 0, h: 0, sx: 0, sy: 0, t: 0 } };
     function build() {
       var der = gl.getExtension('OES_standard_derivatives');
       var pre = '#define OCT ' + (LOWQ || o.low ? 2 : (o.oct || 4)) + '\n' + (der ? '#extension GL_OES_standard_derivatives : enable\n#define DER\n' : '');
@@ -157,15 +155,16 @@
       var b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b);
       gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
       gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
-      self.u = {}; ['R', 'T', 'P', 'D', 'A', 'C', 'O', 'M', 'G', 'SW'].forEach(function (n) { self.u[n] = gl.getUniformLocation(pr, n); });
+      self.u = {}; ['R', 'T', 'P', 'D', 'A', 'C', 'O', 'M'].forEach(function (n) { self.u[n] = gl.getUniformLocation(pr, n); });
       gl.disable(gl.BLEND); gl.clearColor(0, 0, 0, 0);
       return true;
     }
     if (!build()) { stats.failed++; return null; }
     cv.addEventListener('webglcontextlost', function (e) { e.preventDefault(); self.lost = true; stats.lost++; host.classList.remove('sh-on'); });
     cv.addEventListener('webglcontextrestored', function () { self.lost = false; if (build()) { self.resize(); self.dirty = true; host.classList.add('sh-on'); kick(); } });
+    /* se llama desde el ResizeObserver (layout ya resuelto) y al crear el lienzo: también deja la caja cacheada */
     self.resize = function () {
-      var r = cv.getBoundingClientRect(), k = DPR * self.scale * (level >= 1 ? 0.65 : 1);
+      var r = measure(cv, self.b), k = DPR * self.scale * (level >= 1 ? 0.65 : 1);
       var w = Math.max(2, Math.round(r.width * k)), h = Math.max(2, Math.round(r.height * k));
       self.k = k; self.cw = r.width; self.ch = r.height;
       if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
@@ -173,14 +172,19 @@
     };
     self.render = function (now, dt) {
       if (self.lost || !self.cw) return;
-      var r = cv.getBoundingClientRect(), u = self.u, k = self.k;
-      /* puntero suavizado, en px del búfer con y hacia arriba */
-      var inside = ptr.x >= r.left - 40 && ptr.x <= r.right + 40 && ptr.y >= r.top - 40 && ptr.y <= r.bottom + 40 && now - ptr.t < 4000;
-      var tx = (ptr.x - r.left) * k, ty = (r.bottom - ptr.y) * k, tz = inside && !coarse ? 1 : 0;
-      var e = 1 - Math.exp(-dt / (o.kind === 'grid' ? 70 : 260));
+      var u = self.u, k = self.k, tx = self.p.x, ty = self.p.y, tz = 0;
+      /* puntero suavizado, en px del búfer con y hacia arriba. La caja sale de la caché: solo con el puntero activo y, como mucho,
+         se vuelve a medir una vez por segundo (por si algo de arriba cambió de alto sin redimensionar este lienzo) */
+      if (now - ptr.t < 4000) {
+        if (now - self.b.t > 1000) measure(cv, self.b, now);
+        var r = box(self.b);
+        var inside = ptr.x >= r.left - 40 && ptr.x <= r.right + 40 && ptr.y >= r.top - 40 && ptr.y <= r.bottom + 40;
+        tx = (ptr.x - r.left) * k; ty = (r.bottom - ptr.y) * k; tz = inside && !coarse ? 1 : 0;
+      }
+      var e = 1 - Math.exp(-dt / 260);
       if (self.p.z < 0.01 && tz) { self.p.x = tx; self.p.y = ty; }
       self.p.x += (tx - self.p.x) * e; self.p.y += (ty - self.p.y) * e; self.p.z += (tz - self.p.z) * e * 0.6;
-      self.act = inside && now - ptr.t < 600 ? now : self.act;
+      self.act = tz && now - ptr.t < 600 ? now : self.act;
       gl.viewport(0, 0, cv.width, cv.height);
       gl.uniform2f(u.R, cv.width, cv.height);
       gl.uniform1f(u.T, still() ? 14 : (now - t0) / 1000 + (o.t0 || 0));
@@ -189,8 +193,6 @@
       gl.uniform3f(u.A, theme.acc[0], theme.acc[1], theme.acc[2]);
       gl.uniform3f(u.C, theme.t3[0], theme.t3[1], theme.t3[2]);
       gl.uniform1f(u.O, o.op[theme.dark]); gl.uniform1f(u.M, (o.cap || [1, 1])[theme.dark]);
-      if (u.G) gl.uniform1f(u.G, (o.gap || 16) * k);
-      if (u.SW) gl.uniform2f(u.SW, self.sw[0], self.sw[1]);
       gl.clear(gl.COLOR_BUFFER_BIT); gl.drawArrays(gl.TRIANGLES, 0, 3);
       self.dirty = false;
     };
@@ -207,18 +209,34 @@
     return self;
   }
 
-  /* ---------------- capa 2D sobre el gráfico del héroe: barrido, estela y sonar ---------------- */
-  function HeroFx(plot, grid) {
+  /* ---------------- capa 2D sobre el gráfico del héroe: barrido y estela; sonar en CSS ---------------- */
+  function HeroFx(plot) {
     if (still()) return null;
     var cv = doc.createElement('canvas'); cv.className = 'sh-fx'; cv.setAttribute('aria-hidden', 'true');
     var ctx = cv.getContext('2d'); if (!ctx) return null;
     plot.appendChild(cv);
     var tag = doc.getElementById('tagLast'), trail = [], sweep = { t: 0, on: false, done: false };
-    var self = { host: plot, cv: cv, vis: false, dirty: true, last: 0, kind: '2d', act: 0 };
-    self.resize = function () { var r = plot.getBoundingClientRect(); self.w = r.width; self.h = r.height; cv.width = Math.round(r.width * DPR); cv.height = Math.round(r.height * DPR); self.dirty = true; };
+    var self = { host: plot, cv: cv, vis: false, dirty: true, last: 0, kind: '2d', act: 0, was: false, b: { x: 0, y: 0, w: 0, h: 0, sx: 0, sy: 0, t: 0 } };
+    var x1 = function (w) { return w - (w < 480 ? 66 : 78); };
+    /* sonar del último precio: un anillo CSS (transform + opacity, en el compositor) a la altura de la etiqueta del último precio.
+       Solo se reposiciona cuando campo-landing.js mueve o enciende esa etiqueta, nunca por cuadro. */
+    var sonar = null, sTop = '', sLeft = '';
+    function syncSonar() {
+      if (!sonar) return;
+      var ty = parseFloat(tag.style.top), l = self.w ? (x1(self.w) - 8) + 'px' : '', t = ty > 0 ? ty + 'px' : '';
+      if (l !== sLeft) { sLeft = l; sonar.style.left = l; }
+      if (t !== sTop) { sTop = t; sonar.style.top = t; }
+      sonar.hidden = !(l && t);
+      sonar.classList.toggle('on', tag.classList.contains('on'));
+    }
+    if (tag && W.MutationObserver) {
+      sonar = doc.createElement('i'); sonar.className = 'sh-sonar'; sonar.setAttribute('aria-hidden', 'true'); sonar.hidden = true; plot.appendChild(sonar);
+      new MutationObserver(syncSonar).observe(tag, { attributes: true, attributeFilter: ['style', 'class'] });
+    }
+    self.resize = function () { var r = measure(plot, self.b); self.w = r.width; self.h = r.height; cv.width = Math.round(r.width * DPR); cv.height = Math.round(r.height * DPR); self.dirty = true; syncSonar(); };
     var fine = matchMedia('(hover: hover) and (pointer: fine)').matches;
     plot.addEventListener('pointermove', function (e) {
-      if (!fine) return; var r = plot.getBoundingClientRect(), n = performance.now();
+      if (!fine || still()) return; var n = performance.now(), r = box(self.b);
       trail.push({ x: e.clientX - r.left, y: e.clientY - r.top, t: n }); if (trail.length > 40) trail.shift(); self.act = n; kick();
     }, { passive: true });
     self.startSweep = function () { if (sweep.on || sweep.done) return; sweep.on = true; sweep.t = performance.now() + 450; kick(); };
@@ -227,19 +245,18 @@
       var w = self.w, h = self.h; if (!w) return;
       ctx.setTransform(DPR, 0, 0, DPR, 0, 0); ctx.clearRect(0, 0, w, h);
       var acc = 'rgb(' + theme.acc.map(function (v) { return Math.round(v * 255); }).join(',') + ')';
-      var x0 = 4, x1 = w - (w < 480 ? 66 : 78), y0 = 10, y1 = h - 26;
-      /* 1. línea de luz de entrada: recorre el área de trazado una vez y enciende la rejilla a su paso */
+      var x0 = 4, xe = x1(w), y0 = 10, y1 = h - 26;
+      /* 1. línea de luz de entrada: recorre el área de trazado una vez */
       if (sweep.on) {
         var k = (now - sweep.t) / 1500;
         if (k >= 0) {
-          var e = k >= 1 ? 1 : k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2, sx = x0 + (x1 - x0) * e, fade = k < 1 ? 1 : Math.max(0, 1 - (k - 1) * 2.2);
+          var e = k >= 1 ? 1 : k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2, sx = x0 + (xe - x0) * e, fade = k < 1 ? 1 : Math.max(0, 1 - (k - 1) * 2.2);
           var g = ctx.createLinearGradient(sx - 70, 0, sx + 8, 0);
           g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(0.85, acc); g.addColorStop(1, 'rgba(0,0,0,0)');
           ctx.globalAlpha = 0.16 * fade; ctx.fillStyle = g; ctx.fillRect(sx - 70, y0, 78, y1 - y0);
           var gv = ctx.createLinearGradient(0, y0, 0, y1); gv.addColorStop(0, 'rgba(0,0,0,0)'); gv.addColorStop(0.5, acc); gv.addColorStop(1, 'rgba(0,0,0,0)');
           ctx.globalAlpha = 0.75 * fade; ctx.fillStyle = gv; ctx.fillRect(Math.round(sx), y0, 1.5, y1 - y0);
-          if (grid) { grid.sw[0] = (sx + 2) / w; grid.sw[1] = fade; grid.dirty = true; }
-          if (fade <= 0) { sweep.on = false; sweep.done = true; if (grid) grid.sw[1] = 0; }
+          if (fade <= 0) { sweep.on = false; sweep.done = true; }
         }
       }
       /* 2. estela del cursor: segmentos que se adelgazan y apagan en ~450 ms */
@@ -252,17 +269,14 @@
           ctx.globalAlpha = 0.55 * life; ctx.lineWidth = 1.4 * life + 0.4; ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
         }
       }
-      /* 3. sonar en el último precio: un anillo cada 2.6 s sobre el borde del eje, a la altura de la etiqueta */
-      var ty = tag && parseFloat(tag.style.top);
-      if (ty > 0) {
-        var ph = ((now - t0) % 2600) / 2600, on = tag.classList.contains('on');
-        ctx.globalAlpha = (on ? 0.55 : 0.32) * (1 - ph); ctx.strokeStyle = acc; ctx.lineWidth = 1.2;
-        ctx.beginPath(); ctx.arc(x1 - 8, ty, 3 + ph * 11, 0, 6.2832); ctx.stroke();
-        ctx.globalAlpha = on ? 0.95 : 0.6; ctx.fillStyle = acc; ctx.beginPath(); ctx.arc(x1 - 8, ty, 2.4, 0, 6.2832); ctx.fill();
-      }
       ctx.globalAlpha = 1; self.dirty = false;
     };
-    self.busy = function (now) { return sweep.on || trail.length > 0 || now - self.act < 500; };
+    /* ocupado mientras haya barrido o estela; al quedar libre pide un último cuadro para limpiar y el bucle 2D se detiene */
+    self.busy = function (now) {
+      var b = sweep.on || trail.length > 0 || now - self.act < 500;
+      if (b) self.was = true; else if (self.was) { self.was = false; self.dirty = true; }
+      return b;
+    };
     track(plot, self); self.resize();
     return self;
   }
@@ -275,7 +289,7 @@
     raf = 0;
     if (W.__shManual) { running = false; return; }   /* solo verificación: cuadros a mano */
     var dt = lastNow ? now - lastNow : 16; lastNow = now;
-    var any = false, renderedGL = false;
+    var any = false, renderedGL = false, cost = 0;
     for (var i = 0; i < list.length; i++) {
       var s = list[i];
       if (!s.host.isConnected) {   /* contenedor reemplazado (p. ej. la gráfica de Mercados al reconstruirse): se suelta su contexto */
@@ -285,18 +299,31 @@
       }
       if (!s.vis) continue;
       if (still() || frozen) { if (s.dirty) { s.render(now, 1000); } continue; }
-      var fast = s.kind === '2d' ? s.busy(now) : now - s.act < 800;
+      var fast;
+      if (s.kind === '2d') {
+        fast = s.busy(now);
+        if (!fast && !s.dirty) continue;   /* capa 2D en reposo: no mantiene vivo el bucle */
+      } else fast = now - s.act < 800;
       var iv = fast ? 15 : (LOWQ ? 40 : 32);
-      if (s.kind === '2d' && !fast && !s.dirty) { iv = 32; }
-      if (now - s.last >= iv) { s.render(now, Math.min(100, now - (s.last || now - 16))); s.last = now; if (s.kind === 'gl') renderedGL = true; }
+      if (now - s.last >= iv || (s.kind === '2d' && !fast)) {
+        var c0 = performance.now();
+        s.render(now, Math.min(100, now - (s.last || now - 16))); s.last = now;
+        cost += performance.now() - c0;
+        if (s.kind === 'gl') renderedGL = true;
+      }
       any = true;
     }
-    /* degradación: intervalo medio de rAF mientras hay WebGL corriendo */
+    /* degradación: coste de pintar por cuadro (hilo principal) y cuadros perdidos frente al ritmo propio de la pantalla.
+       base = percentil 10 del intervalo de rAF (≈ periodo de refresco). Un panel de 30 Hz da intervalos de 33 ms ESTABLES
+       (media ≈ base) y no se degrada; uno de 60 Hz que no llega da media muy por encima de su base. */
     if (renderedGL && !still() && !frozen) {
-      stats.frames++; if (stats.frames > 40) { stats.deltas.push(dt); }
+      stats.frames++; if (stats.frames > 40) { stats.deltas.push(dt); stats.costs.push(cost); }
       if (stats.deltas.length >= 90) {
-        var m = stats.deltas.reduce(function (a, b) { return a + b; }, 0) / stats.deltas.length; stats.mean = +m.toFixed(1); stats.deltas = [];
-        if (m > 24) {
+        var sum = function (a) { return a.reduce(function (x, y) { return x + y; }, 0); };
+        var ds = stats.deltas.slice().sort(function (a, b) { return a - b; }), base = ds[Math.floor(ds.length * 0.1)] || 16;
+        var m = sum(stats.deltas) / stats.deltas.length, c = sum(stats.costs) / stats.costs.length;
+        stats.mean = +m.toFixed(1); stats.base = +base.toFixed(1); stats.cost = +c.toFixed(2); stats.deltas = []; stats.costs = [];
+        if (c > 6 || (m > 24 && m > base * 1.6)) {
           level++; stats.level = level;
           if (level === 1) list.forEach(function (s) { if (s.kind === 'gl') s.resize(); });
           else { frozen = true; root.classList.add('sh-frozen'); list.forEach(function (s) { s.dirty = true; }); }
@@ -319,17 +346,14 @@
     /* portada */
     var hero = doc.querySelector('.hero');
     mount(hero, function (h) { return GL(h, { kind: 'aurora', cls: 'sh-hero', scale: LOWQ ? 0.35 : 0.45, op: [0.27, 0.5], cap: [0.19, 0.34], oct: 3 }); });
-    var plot = doc.getElementById('cdPlot'), g1 = null;
+    /* la retícula de puntos detrás de las gráficas (héroe, Mercados, comparativa, app) es CSS: aquí solo la capa 2D del héroe */
+    var plot = doc.getElementById('cdPlot');
     mount(plot, function (p) {
-      g1 = GL(p, { kind: 'grid', cls: 'sh-grid', scale: 1, op: [0.30, 0.34], cap: [0.22, 0.3], gap: 18, oct: 1 });
-      var fx = HeroFx(p, g1); if (fx) W.CampoShaders.heroFx = fx;
+      var fx = HeroFx(p); if (fx) W.CampoShaders.heroFx = fx;
       if (fx && 'IntersectionObserver' in W) {
         var o = new IntersectionObserver(function (es) { if (es[0].isIntersecting) { o.disconnect(); setTimeout(fx.startSweep, 350); } }, { threshold: 0.5 }); o.observe(p);
       }
-      return g1;
-    });
-    doc.querySelectorAll('.mkt-cv, #lpChart .cv-wrap').forEach(function (b) {
-      mount(b, function (x) { return GL(x, { kind: 'grid', cls: 'sh-grid', scale: 1, op: [0.26, 0.30], cap: [0.22, 0.3], gap: 18, oct: 1 }); });
+      return fx;
     });
     var plans = doc.getElementById('plans');
     mount(plans, function (p) { return GL(p, { kind: 'silk', cls: 'sh-band', scale: LOWQ ? 0.35 : 0.5, op: [0.27, 0.32], cap: [0.19, 0.3], oct: 1, t0: 40 }); });
@@ -338,8 +362,6 @@
     /* app */
     var head = doc.querySelector('.app-main > .app-head, .app-main > div:not([hidden]) > .app-head');
     mount(head, function (h) { return GL(h, { kind: 'aurora', cls: 'sh-apphead', scale: 0.4, op: [0.26, 0.42], cap: [0.15, 0.26], low: true, t0: 20 }); });
-    var ac = doc.querySelector('.app-main .cv-wrap');
-    mount(ac, function (x) { return GL(x, { kind: 'grid', cls: 'sh-grid', scale: 1, op: [0.24, 0.28], cap: [0.22, 0.3], gap: 18, oct: 1 }); });
     kick();
   }
   var sq = 0;
@@ -348,11 +370,15 @@
   W.CampoShaders = { list: list, stats: stats, sample: function (i) { return list[i] && list[i].sample ? list[i].sample() : null; }, scan: scan,
     level: function () { return level; }, frozen: function () { return frozen; } };
 
+  /* Antes se observaba todo document.body (subárbol): cada onda, cada OHLC y cada cruz de la gráfica disparaba un scan.
+     Lo único que aparece después de la carga es el encabezado de la sección activa de la app (hijo directo de .app-main);
+     Mercados además llama a CampoShaders.scan() al reconstruirse. En la portada todo existe ya al arrancar. */
   function start() {
     scan();
-    if (W.MutationObserver) new MutationObserver(function (ms) {
+    var am = doc.querySelector('.app-main');
+    if (am && W.MutationObserver) new MutationObserver(function (ms) {
       for (var i = 0; i < ms.length; i++) if (ms[i].addedNodes.length) { queue(); return; }
-    }).observe(doc.body, { childList: true, subtree: true });
+    }).observe(am, { childList: true });
   }
   /* tras el primer pintado: no compite con el LCP */
   function idle() { if (W.requestIdleCallback) requestIdleCallback(start, { timeout: 1200 }); else setTimeout(start, 200); }

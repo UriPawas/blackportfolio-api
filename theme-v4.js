@@ -18,12 +18,21 @@
     try { localStorage.setItem('bp-theme', theme); } catch (e) { /* almacenamiento bloqueado */ }
   }
 
+  /* interruptor: aria-pressed = tema oscuro activo, con una etiqueta fija que dice qué significa "pulsado"
+     (antes quedaba aria-pressed="false" y "Cambiar a tema oscuro" para siempre, aunque el tema ya fuera oscuro) */
+  function syncBtn() {
+    if (!btn) return;
+    btn.setAttribute('aria-pressed', String((root.getAttribute('data-theme') || 'dark') === 'dark'));
+    btn.setAttribute('aria-label', 'Tema oscuro');
+  }
   if (btn && !btn.dataset.themeWired) {
     btn.dataset.themeWired = '1';
     btn.addEventListener('click', function () {
       var current = root.getAttribute('data-theme') || 'dark';
       apply(current === 'dark' ? 'light' : 'dark');
     });
+    syncBtn();
+    if (window.MutationObserver) new MutationObserver(syncBtn).observe(root, { attributes: true, attributeFilter: ['data-theme'] });
   }
 
   // Segmentado opcional del pie (Claro/Oscuro), presente sólo en algunas láminas.

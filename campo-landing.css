@@ -267,13 +267,16 @@ body.intro .hero-copy > * { animation: rise 720ms var(--ease-expo) backwards; an
 .sf-g ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 0; }
 .sf-g li { display: block; }
 
+/* subrayado que se dibuja: una línea de 1 px en ::after que escala en X (compositor), en vez de animar background-size (repinta) */
 .site-foot .sf-a {
-  display: inline-block; padding: 11px 0; color: var(--text-2); text-decoration: none; font-size: 14px; line-height: 1.4;
-  background: linear-gradient(currentColor, currentColor) 100% 100% / 0 1px no-repeat;
-  transition: background-size 280ms var(--sf-ease), color 200ms ease;
+  display: inline-block; position: relative; padding: 11px 0; color: var(--text-2); text-decoration: none; font-size: 14px; line-height: 1.4;
+  transition: color 200ms ease;
 }
-.sf-a:focus-visible { background-position: 0 100%; background-size: 100% 1px; color: var(--text); outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 4px; }
-@media (hover: hover) and (pointer: fine) { .sf-a:hover { background-position: 0 100%; background-size: 100% 1px; color: var(--text); } }
+.site-foot .sf-a::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 1px; background: currentColor; pointer-events: none;
+  transform: scaleX(0); transform-origin: 100% 50%; transition: transform 280ms var(--sf-ease); }
+.sf-a:focus-visible { color: var(--text); outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 4px; }
+.site-foot .sf-a:focus-visible::after { transform: scaleX(1); transform-origin: 0 50%; }
+@media (hover: hover) and (pointer: fine) { .sf-a:hover { color: var(--text); } .site-foot .sf-a:hover::after { transform: scaleX(1); transform-origin: 0 50%; } }
 
 .sf-disc { border-top: 1px solid var(--line); padding-top: 28px; }
 .sf-disc p { margin: 0; max-width: 72ch; font-size: 13px; line-height: 1.6; color: var(--text-3); }
@@ -391,7 +394,7 @@ body.intro .hero-copy > * { animation: rise 720ms var(--ease-expo) backwards; an
   .plan { transition: none; }
   .plan:hover { transform: none; }
   .sr-prog { display: none; }
-  .site-foot *, .site-foot *::before { transition-duration: 0.01ms !important; transition-delay: 0s !important; animation: none !important; }
+  .site-foot *, .site-foot *::before, .site-foot *::after { transition-duration: 0.01ms !important; transition-delay: 0s !important; animation: none !important; }
   .site-foot[data-js] .sf-brand, .site-foot[data-js] .sf-g, .site-foot[data-js] .sf-word span { opacity: 1; transform: none; }
   .sf-top-btn { transform: none; }
   .sf-a { transition: color 120ms !important; }

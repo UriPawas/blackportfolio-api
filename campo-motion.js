@@ -25,13 +25,15 @@
   }, { threshold: [0, 0.2] }) : null;
   function watch(el, f) { if (!el) return; if (!io) { f({ isIntersecting: true, intersectionRatio: 1, target: el }); return; } fns.set(el, f); io.observe(el); }
   function unwatch(el) { fns.delete(el); if (io) io.unobserve(el); }
-  /* una sola vez, cuando entra de verdad (20 % o 80 px visibles) */
-  function once(el, f) {
+  /* una sola vez, cuando entra de verdad (20 % o 80 px visibles). early = en cuanto asoma: para las apariciones con opacidad,
+     que si arrancan tarde dejan la sección a medio aparecer al hacer scroll rápido */
+  function once(el, f, early) {
     watch(el, function (e) {
-      if (!e.isIntersecting || (e.intersectionRatio < 0.2 && e.intersectionRect && e.intersectionRect.height < 80)) return;
+      if (!e.isIntersecting || (!early && e.intersectionRatio < 0.2 && e.intersectionRect && e.intersectionRect.height < 80)) return;
       unwatch(el); f(el);
     });
   }
+  function onRm(f) { if (rm.addEventListener) rm.addEventListener('change', f); else if (rm.addListener) rm.addListener(f); }
   /* bucles: clase .mo-off mientras no se ve */
   function loop(el) { watch(el, function (e) { el.classList.toggle('mo-off', !e.isIntersecting); }); }
   function below(el) { var r = el.getBoundingClientRect(); return r.top > innerHeight * 0.9; }
@@ -142,7 +144,7 @@
       else once(c, function () { tick(b, 0, 420); });
     });
     var band = $('.mkt-band', mkt);
-    if (band && !band._moS) { band._moS = true; if (below(band)) once(band, function () { rise($$('.mkc', band), 50, 380); }); }
+    if (band && !band._moS) { band._moS = true; if (below(band)) once(band, function () { rise($$('.mkc', band), 50, 380); }, true); }
   }
   if (mkt) { mo(mkt, function () { requestAnimationFrame(marketCards); }); marketCards(); }
 
@@ -167,7 +169,7 @@
   /* ---------- 7. aparición escalonada de lo que el revelado existente no cubre; 8. motion graphics de capacidades ---------- */
   $$('.mo-fig').forEach(function (f) { if (still()) return; if (below(f)) once(f, function () { f.classList.add('mo-play'); }); else f.classList.add('mo-play'); });
   [['.spec-wide', ':scope > div'], ['.plan-notes', ':scope > p'], ['.sec-panel', ':scope > .boundary']].forEach(function (p) {
-    var host = $(p[0]); if (host && below(host)) once(host, function () { rise($$(p[1], host)); });
+    var host = $(p[0]); if (host && below(host)) once(host, function () { rise($$(p[1], host)); }, true);
   });
   /* =====================================================================================================================
      Tercera pasada: animaciones a medida. Mismas reglas: aditivas, idempotentes, sin estado oculto sin JS, quietas con
@@ -230,10 +232,14 @@
 
   /* ---------- 11. tarjetas de mercado: inclinación 3D + paralaje interno; indicador que se estira entre tarjetas ---------- */
   if (mkt) {
-    if (fine && !still()) {
+    /* se escucha siempre con puntero fino y se consulta prefers-reduced-motion en cada evento: si cambia con la página abierta,
+       la inclinación se apaga (o se enciende) sin recargar */
+    if (fine) {
       var tc = null, tp = null, tr = 0;
       var untilt = function (c) { if (!c) return; c.classList.remove('mo-tilt'); ['--rx', '--ry', '--px', '--py'].forEach(function (k) { c.style.removeProperty(k); }); };
+      onRm(function () { if (still()) { untilt(tc); tc = null; } });
       mkt.addEventListener('pointermove', function (e) {
+        if (still()) return;
         tp = e; if (tr) return;
         tr = requestAnimationFrame(function () {
           tr = 0; var c = tp.target.closest && tp.target.closest('.mkc');
@@ -332,15 +338,19 @@
   })();
 
   /* ---------- 14. CTA: halo magnético (escritorio) y onda al hacer clic ---------- */
+  var mags = [];
   $$('.btn-primary, .btn-lg').forEach(function (b) {
-    if (fine && !still()) {
-      b.classList.add('mo-mag');
-      b.addEventListener('pointermove', function (e) {
-        var r = b.getBoundingClientRect(), dx = e.clientX - (r.left + r.width / 2), dy = e.clientY - (r.top + r.height / 2);
-        b.style.setProperty('--mx', clamp(dx * 0.2, -6, 6).toFixed(1) + 'px'); b.style.setProperty('--my', clamp(dy * 0.3, -4, 4).toFixed(1) + 'px'); b.classList.add('mo-near');
-      }, { passive: true });
-      b.addEventListener('pointerleave', function () { b.style.setProperty('--mx', '0px'); b.style.setProperty('--my', '0px'); b.classList.remove('mo-near'); });
-    }
+    if (!fine) return;
+    mags.push(b); b.classList.toggle('mo-mag', !still());
+    b.addEventListener('pointermove', function (e) {
+      if (still()) return;
+      var r = b.getBoundingClientRect(), dx = e.clientX - (r.left + r.width / 2), dy = e.clientY - (r.top + r.height / 2);
+      b.style.setProperty('--mx', clamp(dx * 0.2, -6, 6).toFixed(1) + 'px'); b.style.setProperty('--my', clamp(dy * 0.3, -4, 4).toFixed(1) + 'px'); b.classList.add('mo-near');
+    }, { passive: true });
+    b.addEventListener('pointerleave', function () { b.style.setProperty('--mx', '0px'); b.style.setProperty('--my', '0px'); b.classList.remove('mo-near'); });
+  });
+  onRm(function () {
+    mags.forEach(function (b) { var s = still(); b.classList.toggle('mo-mag', !s); if (s) { b.style.setProperty('--mx', '0px'); b.style.setProperty('--my', '0px'); b.classList.remove('mo-near'); } });
   });
   doc.addEventListener('pointerdown', function (e) {
     if (still() || e.button) return;
@@ -354,7 +364,7 @@
   /* ---------- 15. capacidades: un punto recorre el rendimiento, el histograma muestrea, la dona responde al cursor ---------- */
   (function capsLoops() {
     var trio = $('.mf-trio'), NS = 'http://www.w3.org/2000/svg';
-    if (trio && !still()) {
+    if (trio) {
       var sv = $$('svg', trio), ln = $('.mf-ln', sv[0]);
       if (ln && sv[0].pauseAnimations) {
         var d = ln.getAttribute('d');
@@ -367,16 +377,25 @@
         });
       }
       $$('.mf-h', sv[2]).forEach(function (r, i) { r.style.setProperty('--j', i); });
-      var started = false, go = function () {
-        if (started) return; started = true;
-        setTimeout(function () {
-          trio.classList.add('mo-loop');
-          $$('circle', sv[0]).forEach(function (ci) { ci.setAttribute('opacity', 1); var am = $('animateMotion', ci); if (am && am.beginElement) am.beginElement(); });
-        }, 1400);
+      /* el lazo (punto que recorre la línea + histograma que muestrea) se apaga y se reanuda si prefers-reduced-motion cambia
+         con la página abierta; antes solo se miraba al cargar */
+      var started = false, onScreen = true, dots = function () { return $$('circle', sv[0]); };
+      var play = function () {
+        if (still()) return;
+        trio.classList.add('mo-loop');
+        dots().forEach(function (ci) { ci.setAttribute('opacity', 1); var am = $('animateMotion', ci); if (am && am.beginElement) am.beginElement(); });
+        if (sv[0].unpauseAnimations && onScreen && !doc.hidden) sv[0].unpauseAnimations();
       };
-      if (trio.classList.contains('mo-play')) go(); else once(trio, go);
-      watch(trio, function (e) { trio.classList.toggle('mo-off', !e.isIntersecting); if (sv[0].pauseAnimations) { if (e.isIntersecting && !doc.hidden) sv[0].unpauseAnimations(); else sv[0].pauseAnimations(); } });
-      doc.addEventListener('visibilitychange', function () { if (sv[0].pauseAnimations) { if (doc.hidden) sv[0].pauseAnimations(); else sv[0].unpauseAnimations(); } });
+      var halt = function () {
+        trio.classList.remove('mo-loop');
+        dots().forEach(function (ci) { ci.setAttribute('opacity', 0); });
+        if (sv[0].pauseAnimations) sv[0].pauseAnimations();
+      };
+      var go = function () { if (started) return; started = true; setTimeout(play, 1400); };
+      if (!still()) { if (trio.classList.contains('mo-play')) go(); else once(trio, go); }
+      onRm(function () { if (still()) halt(); else if (started) play(); else go(); });
+      watch(trio, function (e) { onScreen = e.isIntersecting; trio.classList.toggle('mo-off', !e.isIntersecting); if (sv[0].pauseAnimations && !still()) { if (e.isIntersecting && !doc.hidden) sv[0].unpauseAnimations(); else sv[0].pauseAnimations(); } });
+      doc.addEventListener('visibilitychange', function () { if (sv[0].pauseAnimations && !still()) { if (doc.hidden || !onScreen) sv[0].pauseAnimations(); else sv[0].unpauseAnimations(); } });
     }
     var donut = $('.mf.mo-fig:not(.mf-trio)');
     if (donut && fine) {

@@ -40,7 +40,7 @@
   <a class="brand brand-live" href="index.html" aria-label="Portify, volver al inicio"><svg class="logo" viewBox="0 0 24 24" aria-hidden="true"><rect class="lg-frame" x="1" y="1" width="22" height="22" rx="6" fill="none" stroke="currentColor" stroke-width="1.6"/><circle class="lg-big" cx="9" cy="9.5" r="3.2" fill="currentColor"/><circle class="lg-dot" cx="16" cy="15.5" r="2.2" fill="var(--accent)"/></svg><span>Portify</span></a>
   <div class="acc-top__end">
     <a class="btn btn-ghost" href="login.html" data-gate>Ya tengo cuenta</a>
-    <button class="icon-btn" id="themeToggle" type="button" aria-pressed="false" aria-label="Cambiar a tema oscuro">
+    <button class="icon-btn" id="themeToggle" type="button" aria-pressed="false" aria-label="Tema oscuro">
       <svg class="ic t-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.6v2.2M12 19.2v2.2M2.6 12h2.2M19.2 12h2.2M5.4 5.4l1.6 1.6M17 17l1.6 1.6M18.6 5.4 17 7M7 17l-1.6 1.6"/></svg>
       <svg class="ic t-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.5 14.5A8.6 8.6 0 0 1 9.5 3.5a8.6 8.6 0 1 0 11 11z"/></svg>
     </button>
@@ -96,7 +96,7 @@
 
       <div class="auth-divider" id="signupDivider"><span>o con tu correo</span></div>
 
-      <form id="signupForm" class="signup-form" novalidate>
+      <form id="signupForm" class="signup-form" tabindex="-1" novalidate>
         <div class="form-row">
           <label for="fullName">Nombre completo</label>
           <input id="fullName" name="fullName" type="text" placeholder="Tu nombre" autocomplete="name" required>
@@ -112,7 +112,7 @@
           <div class="pw-input-wrap">
             <input id="password" name="password" type="password" placeholder="Mínimo 8 caracteres"
                    minlength="8" required autocomplete="new-password">
-            <button type="button" class="pw-toggle" id="pwToggle" aria-label="Mostrar contraseña">
+            <button type="button" class="pw-toggle" id="pwToggle" aria-label="Mostrar contraseña" aria-pressed="false" aria-controls="password">
               <svg id="eyeIcon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>
               <svg id="eyeOffIcon" class="hidden" viewBox="0 0 24 24" aria-hidden="true"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><path d="M1 1l22 22"/></svg>
             </button>
@@ -175,7 +175,7 @@
         </fieldset>
         <input type="hidden" id="selectedPlan" name="selectedPlan" value="Explorer">
 
-        <button type="button" class="forgot-pw-btn" id="signupBetaToggle">
+        <button type="button" class="forgot-pw-btn" id="signupBetaToggle" aria-expanded="false" aria-controls="betaCodeRow">
           ¿Tienes un código de invitación?
         </button>
 
@@ -261,7 +261,7 @@
 
     <div id="totpSetupContent" class="hidden">
       <div class="totp-qr-wrap">
-        <img id="totpQrImg" src="" alt="Código QR para Google Authenticator">
+        <img id="totpQrImg" width="176" height="176" alt="Código QR para Google Authenticator">
       </div>
 
       <ol class="totp-steps">
@@ -275,14 +275,14 @@
       <div class="totp-manual-key" id="totpManualKey">—</div>
 
       <div class="totp-setup-otp-grid" id="totpSetupOtpGrid">
-        <input class="otp-box" type="text" inputmode="numeric" maxlength="1" autocomplete="off" aria-label="Dígito 1">
+        <input class="otp-box" type="text" inputmode="numeric" maxlength="1" autocomplete="one-time-code" aria-label="Dígito 1">
         <input class="otp-box" type="text" inputmode="numeric" maxlength="1" autocomplete="off" aria-label="Dígito 2">
         <input class="otp-box" type="text" inputmode="numeric" maxlength="1" autocomplete="off" aria-label="Dígito 3">
         <input class="otp-box" type="text" inputmode="numeric" maxlength="1" autocomplete="off" aria-label="Dígito 4">
         <input class="otp-box" type="text" inputmode="numeric" maxlength="1" autocomplete="off" aria-label="Dígito 5">
         <input class="otp-box" type="text" inputmode="numeric" maxlength="1" autocomplete="off" aria-label="Dígito 6">
       </div>
-      <p class="totp-setup-msg" id="totpSetupMsg"></p>
+      <p class="totp-setup-msg" id="totpSetupMsg" aria-live="polite"></p>
 
       <div class="totp-setup-actions">
         <button id="totpSetupVerifyBtn" class="btn btn-primary" type="button" disabled>Activar 2FA y acceder al dashboard</button>
@@ -298,7 +298,7 @@
 <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore-compat.js"></script>
 <script src="assets/qrcode.min.js"></script>
 <script src="assets/qr-shim.js"></script>
-<script src="auth.js?v=11"></script>
+<script src="auth.js?v=12"></script>
 <script src="plan-picker.js?v=2"></script>
 <script src="registro.js"></script>
 <script src="campo-acceso.js"></script>

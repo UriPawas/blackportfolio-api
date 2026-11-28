@@ -152,7 +152,18 @@
       });
       tagLast.style.left = tagY.style.left = (L.x1 + 4) + 'px'; tagLast.style.top = Y(last.c).toFixed(1) + 'px';
       tagLast.textContent = mxn0(last.c); tagLast.style.minWidth = tagY.style.minWidth = (w - L.x1 - 8) + 'px';
+      /* tipografía y relleno de la etiqueta de fecha: se leen aquí (ResizeObserver, layout ya resuelto) para medir su ancho
+         con measureText en el puntero, sin leer offsetWidth justo después de escribir su texto (layout forzado por movimiento) */
+      var cs = getComputedStyle(tagX);
+      L.xFont = cs.fontWeight + ' ' + cs.fontSize + ' ' + cs.fontFamily;
+      L.xPad = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0) + (parseFloat(cs.borderLeftWidth) || 0) + (parseFloat(cs.borderRightWidth) || 0);
+      xw = {};
       return true;
+    }
+    var xw = {};
+    function tagXWidth(txt) {
+      if (xw[txt] == null) { ctx.save(); ctx.font = L.xFont || '600 12px sans-serif'; xw[txt] = ctx.measureText(txt).width + (L.xPad || 16); ctx.restore(); }
+      return xw[txt];
     }
 
     var anim = function (i, now) { if (now <= AT[i]) return A0[i]; return A0[i] + (A1[i] - A0[i]) * easeOut(clamp((now - AT[i]) / AD[i], 0, 1)); };
@@ -211,8 +222,8 @@
         showStrip(cross.idx);
         var w = W[cross.idx], hy = clamp(cross.y, L.y0, L.y1);
         tagY.textContent = mxn0(inv(hy)); tagY.style.top = hy.toFixed(1) + 'px'; tagY.classList.add('on');
-        tagX.textContent = dlabel(w); tagX.classList.add('on');
-        var hw = tagX.offsetWidth / 2; tagX.style.left = clamp(X(cross.idx), hw + 2, L.w - hw - 2).toFixed(1) + 'px'; tagX.style.top = (L.y1 + 6) + 'px';
+        var xt = dlabel(w); tagX.textContent = xt; tagX.classList.add('on');
+        var hw = tagXWidth(xt) / 2; tagX.style.left = clamp(X(cross.idx), hw + 2, L.w - hw - 2).toFixed(1) + 'px'; tagX.style.top = (L.y1 + 6) + 'px';
       } else {
         tagY.classList.remove('on'); tagX.classList.remove('on'); showStrip(N - 1);
       }
@@ -716,7 +727,10 @@
   function countTo(el, to, fmt, instant) {
     var from = el._v == null ? to : el._v; el._v = to;
     if (el._stop) el._stop();
-    if (instant || reduce() || from === to) { el.textContent = fmt(to); return; }
+    /* con el odómetro de campo-motion.js este texto queda oculto (solo para lectores de pantalla): se escribe el valor final
+       de una vez en lugar de animar 320 ms algo que nadie ve mientras el odómetro hace la animación visible */
+    var odo = el.parentNode && el.parentNode.classList && el.parentNode.classList.contains('mo-odo-on');
+    if (instant || odo || reduce() || from === to) { el.textContent = fmt(to); return; }
     el._stop = tween(320, easeOut, function (e) { el.textContent = fmt(lerp(from, to, e)); }, function () { el.textContent = fmt(to); });
   }
   function paintPlans(instant) {
@@ -756,7 +770,7 @@
     var fns = new WeakMap();
     var io = new IntersectionObserver(function (es) {
       es.forEach(function (e) { if (!e.isIntersecting) return; io.unobserve(e.target); if (!reduce()) fns.get(e.target)(e.target); });
-    }, { rootMargin: '0px 0px -12% 0px', threshold: 0 });
+    }, { rootMargin: '0px 0px 6% 0px', threshold: 0 });   /* umbral temprano: arranca justo antes de entrar, no al 12 % ya visible */
     function on(el, fn) {
       if (!el) return;
       var r = el.getBoundingClientRect();
@@ -846,7 +860,9 @@
       }
       mkt.dataset.open = open; mktTxt.textContent = txt;
     }
-    tick(); setInterval(tick, 30000);
+    /* con la pestaña oculta no se actualiza; al volver se pone al día de inmediato */
+    tick(); setInterval(function () { if (!doc.hidden) tick(); }, 30000);
+    doc.addEventListener('visibilitychange', function () { if (!doc.hidden) tick(); });
 
     /* tema: Claro / Oscuro / Sistema (Sistema = sin clave bp-theme) */
     var sg = $('#sfSeg'), btns = $$('button', sg), sys = !storedTheme();
@@ -886,22 +902,14 @@
     function syncG() { gs.forEach(function (g) { g.open = wide.matches; }); }
     syncG(); wide.addEventListener('change', syncG);
     gs.forEach(function (g) { $('summary', g).addEventListener('click', function (e) { if (wide.matches) e.preventDefault(); }); });
-    if (!(window.CSS && CSS.supports && CSS.supports('interpolate-size', 'allow-keywords')) && !reduce()) {
+    /* sin interpolate-size (Safari, Firefox): ya no se anima height (layout en cada cuadro). Abre en su sitio y el contenido
+       entra con opacity + transform; cerrar es inmediato. */
+    if (!(window.CSS && CSS.supports && CSS.supports('interpolate-size', 'allow-keywords')) && Element.prototype.animate) {
       gs.forEach(function (g) {
-        var body = $('.sf-gb', g), s = $('summary', g);
-        s.addEventListener('click', function (e) {
-          if (wide.matches) return;
-          e.preventDefault();
-          if (g.open) {
-            body.style.overflow = 'hidden'; body.style.height = body.offsetHeight + 'px'; body.style.transition = 'height 260ms cubic-bezier(0.23,1,0.32,1)';
-            requestAnimationFrame(function () { body.style.height = '0px'; });
-            setTimeout(function () { g.open = false; body.style.cssText = ''; }, 270);
-          } else {
-            g.open = true; var h = body.offsetHeight;
-            body.style.overflow = 'hidden'; body.style.height = '0px'; body.style.transition = 'height 260ms cubic-bezier(0.23,1,0.32,1)';
-            requestAnimationFrame(function () { body.style.height = h + 'px'; });
-            setTimeout(function () { body.style.cssText = ''; }, 270);
-          }
+        var body = $('.sf-gb', g);
+        g.addEventListener('toggle', function () {
+          if (wide.matches || !g.open || reduce() || !body) return;
+          body.animate([{ opacity: 0, transform: 'translateY(-6px)' }, { opacity: 1, transform: 'none' }], { duration: 220, easing: 'cubic-bezier(0.23,1,0.32,1)' });
         });
       });
     }

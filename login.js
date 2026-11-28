@@ -20,8 +20,12 @@ const betaToggle = document.getElementById("loginBetaToggle");
 const betaRow    = document.getElementById("loginBetaRow");
 const betaInput  = document.getElementById("loginBetaCode");
 
+function syncBetaToggle() {
+  betaToggle?.setAttribute("aria-expanded", String(!!betaRow && !betaRow.classList.contains("hidden")));
+}
 betaToggle?.addEventListener("click", () => {
   betaRow.classList.toggle("hidden");
+  syncBetaToggle();
   if (!betaRow.classList.contains("hidden")) betaInput.focus();
 });
 betaInput?.addEventListener("input", () => {
@@ -40,6 +44,7 @@ betaInput?.addEventListener("input", () => {
     betaInput.value = code;
     betaRow.classList.remove("hidden");
   }
+  syncBetaToggle();
 })();
 
 // Canjea el código (del campo o pendiente) tras autenticarse. Devuelve sin
@@ -69,6 +74,29 @@ if (new URLSearchParams(window.location.search).get("beta") === "closed") {
     "error"
   );
   betaRow?.classList.remove("hidden");
+  syncBetaToggle();
+}
+
+// ── Diálogos 2FA: foco atrapado dentro y escuchas que se limpian al reabrir ───
+// Cada apertura crea un AbortController y aborta el de la apertura anterior: antes cada
+// intento de login volvía a añadir los listeners de las casillas y botones, y un código
+// tecleado se verificaba dos o tres veces.
+const _dialogCtl = {};
+function dialogSignal(id) {
+  if (_dialogCtl[id]) _dialogCtl[id].abort();
+  _dialogCtl[id] = new AbortController();
+  return _dialogCtl[id].signal;
+}
+function trapFocus(overlay, signal) {
+  overlay.addEventListener("keydown", e => {
+    if (e.key !== "Tab") return;
+    const items = Array.from(overlay.querySelectorAll('button, input, select, textarea, a[href], [tabindex]:not([tabindex="-1"])'))
+      .filter(el => !el.disabled && el.offsetParent !== null);
+    if (!items.length) { e.preventDefault(); return; }
+    const first = items[0], last = items[items.length - 1];
+    if (e.shiftKey && (document.activeElement === first || !overlay.contains(document.activeElement))) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+  }, { signal });
 }
 
 // ── Trusted device: el código 2FA se pide una vez cada 7 días por dispositivo ──
@@ -134,7 +162,7 @@ window.BlackPortfolioAuth.firebaseAuth.onAuthStateChanged(async user => {
   }
   // Demo user bypasses 2FA
   const extra = JSON.parse(localStorage.getItem("bp-extra-" + user.uid) || "{}");
-  if (extra.isDemo) {
+  if (extra.isDemo || window.BlackPortfolioAuth.isDemoEmail?.(user.email)) {
     sessionStorage.setItem("totp_verified", user.uid);
     window.location.href = "main.html";
     return;
@@ -310,11 +338,14 @@ loginForm.addEventListener("submit", async (event) => {
   const eyeOff = document.getElementById("loginEyeOffIcon");
   if (!toggle || !input) return;
 
+  // aria-pressed = contraseña visible; la etiqueta fija dice qué significa "pulsado"
   toggle.addEventListener("click", () => {
     const isPassword = input.type === "password";
     input.type = isPassword ? "text" : "password";
     eyeOn.classList.toggle("hidden",  isPassword);
     eyeOff.classList.toggle("hidden", !isPassword);
+    toggle.setAttribute("aria-pressed", String(isPassword));
+    toggle.setAttribute("aria-label", "Mostrar contraseña");
   });
 })();
 
@@ -331,19 +362,26 @@ loginForm.addEventListener("submit", async (event) => {
     const row = input.closest(".form-row");
     if (!row) return;
 
+    const errId = id + "Err";
     function showError() {
       if (input.validity.valid) return;
       row.classList.add("has-error");
+      input.setAttribute("aria-invalid", "true");
       if (!row.querySelector(".field-error-msg")) {
         const p = document.createElement("p");
         p.className = "field-error-msg";
+        p.id = errId;
+        p.setAttribute("aria-live", "polite");
         p.textContent = msg;
         row.appendChild(p);
       }
+      input.setAttribute("aria-describedby", errId);
     }
 
     function clearError() {
       row.classList.remove("has-error");
+      input.removeAttribute("aria-invalid");
+      input.removeAttribute("aria-describedby");
       row.querySelector(".field-error-msg")?.remove();
     }
 
@@ -395,8 +433,11 @@ function showOtpOverlay(uid) {
   const fallbackBtn = document.getElementById("otpEmailFallbackBtn");
   const fallbackMsg = document.getElementById("otpFallbackMsg");
   const boxes     = Array.from(grid.querySelectorAll(".otp-box"));
+  const signal    = dialogSignal("otp");
 
   overlay.classList.remove("hidden");
+  trapFocus(overlay, signal);
+  boxes.forEach(b => { b.value = ""; b.disabled = false; b.classList.remove("otp-box--complete", "otp-box--error"); });
   boxes[0].focus();
 
   function getCode() { return boxes.map(b => b.value).join(""); }
@@ -452,13 +493,13 @@ function showOtpOverlay(uid) {
       clearError();
       if (box.value && i < 5) boxes[i + 1].focus();
       submitCode();
-    });
+    }, { signal });
 
     box.addEventListener("keydown", e => {
       if (e.key === "Backspace" && !box.value && i > 0) boxes[i - 1].focus();
       else if (e.key === "ArrowLeft"  && i > 0) boxes[i - 1].focus();
       else if (e.key === "ArrowRight" && i < 5) boxes[i + 1].focus();
-    });
+    }, { signal });
 
     box.addEventListener("paste", e => {
       e.preventDefault();
@@ -468,7 +509,7 @@ function showOtpOverlay(uid) {
       const nextEmpty = boxes.findIndex(b => !b.value);
       (nextEmpty === -1 ? boxes[5] : boxes[nextEmpty]).focus();
       submitCode();
-    });
+    }, { signal });
   });
 
   // ── Fallback: acceso por enlace mágico al correo ──────────────────────────
@@ -488,7 +529,7 @@ function showOtpOverlay(uid) {
     }
 
     fallbackMsg.textContent = `Te enviamos un enlace de acceso a ${res.email}. Ábrelo desde este dispositivo para entrar (revisa también spam).`;
-  });
+  }, { signal });
 
   // ── Fallback: código de respaldo de un solo uso ───────────────────────────
   const backupToggle  = document.getElementById("otpBackupToggle");
@@ -498,8 +539,10 @@ function showOtpOverlay(uid) {
 
   backupToggle?.addEventListener("click", () => {
     backupWrap.classList.toggle("hidden");
-    if (!backupWrap.classList.contains("hidden")) backupInput.focus();
-  });
+    const open = !backupWrap.classList.contains("hidden");
+    backupToggle.setAttribute("aria-expanded", String(open));
+    if (open) backupInput.focus();
+  }, { signal });
 
   backupVerify?.addEventListener("click", async () => {
     const code = (backupInput.value || "").trim();
@@ -528,7 +571,7 @@ function showOtpOverlay(uid) {
     backupVerify.textContent = "Entrar con código de respaldo";
     backupVerify.disabled = false;
     backupInput.focus();
-  });
+  }, { signal });
 }
 
 // ── Mandatory 2FA Setup Overlay (when user has no 2FA yet) ────────────────────
@@ -550,6 +593,8 @@ function showSetupOverlay(uid) {
   verifyBtn.disabled = true;
   verifyBtn.textContent = "Activar y continuar";
   overlay.classList.remove("hidden");
+  const signal = dialogSignal("setup");
+  trapFocus(overlay, signal);
 
   const spinner    = document.getElementById("totpSetupSpinner");
   const loadingMsg = document.getElementById("totpSetupLoadingMsg");
@@ -564,6 +609,7 @@ function showSetupOverlay(uid) {
     loadingMsg.textContent = text;
     loadingMsg.style.color = "#ff8f8f";
     retryWrap.classList.remove("hidden");
+    retryBtn.focus({ preventScroll: true });
   }
 
   // Genera (o regenera) el secreto y el QR. Cualquier fallo — red caída o el
@@ -585,13 +631,15 @@ function showSetupOverlay(uid) {
       content.classList.remove("hidden");
       if (typeof QRCode !== "undefined") {
         QRCode.toDataURL(result.otpauthUri, { width: 200, margin: 2 }, function(err, url) {
-          qrImg.src = err ? "" : url;
+          // sin src="" (pediría la propia página): sin QR se quita el atributo y se oculta
+          if (err) qrImg.removeAttribute("src"); else qrImg.src = url;
           qrImg.style.display = err ? "none" : "";
         });
       } else {
         qrImg.style.display = "none";
       }
       manualKey.textContent = result.manualKey;
+      boxes[0].focus({ preventScroll: true });   // el foco entra al diálogo (antes se quedaba en el formulario de atrás)
     }).catch(() => {
       showSetupError("No se pudo generar el código. Revisa tu conexión y reintenta.");
     });
@@ -624,12 +672,12 @@ function showSetupOverlay(uid) {
       if (box.value && i < 5) boxes[i + 1].focus();
       syncBtn();
       maybeAutoVerify();
-    });
+    }, { signal });
     box.addEventListener("keydown", e => {
       if (e.key === "Backspace" && !box.value && i > 0) boxes[i - 1].focus();
       else if (e.key === "ArrowLeft"  && i > 0) boxes[i - 1].focus();
       else if (e.key === "ArrowRight" && i < 5) boxes[i + 1].focus();
-    });
+    }, { signal });
     box.addEventListener("paste", e => {
       e.preventDefault();
       const digits = e.clipboardData.getData("text").replace(/\D/g, "").slice(0, 6);
@@ -639,7 +687,7 @@ function showSetupOverlay(uid) {
       const nextEmpty = boxes.findIndex(b => !b.value);
       (nextEmpty === -1 ? boxes[5] : boxes[nextEmpty]).focus();
       maybeAutoVerify();
-    });
+    }, { signal });
   });
 
   verifyBtn.onclick = async () => {

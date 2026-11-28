@@ -42,8 +42,9 @@ function applyTheme(theme, animate) {
 
   const dark = theme === 'dark';
   if (themeBtn) {
+    // interruptor: aria-pressed = tema oscuro; etiqueta fija (con aria-pressed la etiqueta no debe cambiar de sentido)
     themeBtn.setAttribute('aria-pressed', String(dark));
-    themeBtn.setAttribute('aria-label', dark ? 'Cambiar a tema claro' : 'Cambiar a tema oscuro');
+    themeBtn.setAttribute('aria-label', 'Tema oscuro');
   }
   if (themeSeg) {
     themeSeg.querySelectorAll('button').forEach((b) => {
@@ -89,7 +90,8 @@ if (pwToggle && pwInput) {
     pwInput.type = show ? 'text' : 'password';
     eyeIcon.classList.toggle('hidden', show);
     eyeOffIcon.classList.toggle('hidden', !show);
-    pwToggle.setAttribute('aria-label', show ? 'Ocultar contraseña' : 'Mostrar contraseña');
+    pwToggle.setAttribute('aria-pressed', String(show));
+    pwToggle.setAttribute('aria-label', 'Mostrar contraseña');
   });
 }
 
@@ -141,6 +143,7 @@ if (betaToggle && betaRow) {
   betaToggle.addEventListener('click', () => {
     const open = betaRow.classList.toggle('hidden') === false;
     betaToggle.textContent = open ? 'No usar código de invitación' : '¿Tienes un código de invitación?';
+    betaToggle.setAttribute('aria-expanded', String(open));
     if (open && betaInput) betaInput.focus();
   });
 }
@@ -163,6 +166,7 @@ if (betaInput) {
     betaInput.value = code;
     betaRow.classList.remove('hidden');
     betaToggle.textContent = 'No usar código de invitación';
+    betaToggle.setAttribute('aria-expanded', 'true');
     if (betaHint) betaHint.textContent = '✓ Código de invitación detectado: se aplicará automáticamente al crear tu cuenta.';
   }
 })();
@@ -242,8 +246,26 @@ async function proceedAfterAuth() {
   }
 }
 
+// ── Diálogo 2FA: foco atrapado y escuchas que se limpian al reabrir ─────
+// Cada apertura aborta las escuchas de la anterior (antes se acumulaban y el código se verificaba dos veces).
+let _totpCtl = null;
+function trapFocus(overlay, signal) {
+  overlay.addEventListener('keydown', (e) => {
+    if (e.key !== 'Tab') return;
+    const items = Array.from(overlay.querySelectorAll('button, input, select, textarea, a[href], [tabindex]:not([tabindex="-1"])'))
+      .filter(el => !el.disabled && el.offsetParent !== null);
+    if (!items.length) { e.preventDefault(); return; }
+    const first = items[0], last = items[items.length - 1];
+    if (e.shiftKey && (document.activeElement === first || !overlay.contains(document.activeElement))) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+  }, { signal });
+}
+
 // ── Alta de 2FA obligatoria tras crear cuenta ───────────────────────────
 function openTotpSetupModal(uid) {
+  if (_totpCtl) _totpCtl.abort();
+  _totpCtl = new AbortController();
+  const signal = _totpCtl.signal;
   const modal      = document.getElementById('totpSetupModal');
   const loading    = document.getElementById('totpSetupLoading');
   const content    = document.getElementById('totpSetupContent');
@@ -256,6 +278,7 @@ function openTotpSetupModal(uid) {
   const boxes      = Array.from(grid.querySelectorAll('.otp-box'));
 
   modal.classList.remove('hidden');
+  trapFocus(modal, signal);
   loading.classList.remove('hidden');
   content.classList.add('hidden');
 
@@ -270,13 +293,14 @@ function openTotpSetupModal(uid) {
     }
     if (typeof QRCode !== 'undefined') {
       QRCode.toDataURL(result.otpauthUri, { width: 200, margin: 2 }, function (err, url) {
-        qrImg.src = err ? '' : url;
+        if (err) qrImg.removeAttribute('src'); else qrImg.src = url;   // nunca src="" (pediría la propia página)
       });
     } else {
       qrImg.style.display = 'none';
     }
     manualKey.textContent = result.manualKey;
     content.classList.remove('hidden');
+    boxes[0].focus({ preventScroll: true });
   });
 
   function getCode() { return boxes.map(b => b.value).join(''); }
@@ -297,12 +321,12 @@ function openTotpSetupModal(uid) {
       if (box.value && i < 5) boxes[i + 1].focus();
       syncBtn();
       maybeAutoVerify();
-    });
+    }, { signal });
     box.addEventListener('keydown', e => {
       if (e.key === 'Backspace' && !box.value && i > 0) boxes[i - 1].focus();
       else if (e.key === 'ArrowLeft' && i > 0) boxes[i - 1].focus();
       else if (e.key === 'ArrowRight' && i < 5) boxes[i + 1].focus();
-    });
+    }, { signal });
     box.addEventListener('paste', e => {
       e.preventDefault();
       const digits = e.clipboardData.getData('text').replace(/\D/g, '').slice(0, 6);
@@ -312,7 +336,7 @@ function openTotpSetupModal(uid) {
       const next = boxes.findIndex(b => !b.value);
       (next === -1 ? boxes[5] : boxes[next]).focus();
       maybeAutoVerify();
-    });
+    }, { signal });
   });
 
   verifyBtn.addEventListener('click', async () => {
@@ -338,13 +362,13 @@ function openTotpSetupModal(uid) {
     verifyBtn.textContent = 'Activar 2FA y acceder al dashboard';
     verifyBtn.disabled = true;
     boxes[0].focus();
-  });
+  }, { signal });
 
   skipBtn.addEventListener('click', () => {
     sessionStorage.setItem('totp_verified', uid);
     modal.classList.add('hidden');
     proceedAfterAuth();
-  });
+  }, { signal });
 }
 
 // ── Envío del formulario ─────────────────────────────────────────────────

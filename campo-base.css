@@ -97,6 +97,8 @@ h1, h2, h3 { font-family: var(--font); font-variant-numeric: normal; font-weight
 .serif, .hero h1, .sec-head h2, .step h1, .app-head h1 { font-family: var(--display); font-weight: 400; letter-spacing: -0.015em; font-variant-numeric: normal; }
 button, input { font: inherit; color: inherit; }
 button { cursor: pointer; }
+/* sin el retardo de doble toque (zoom) en controles; las gráficas conservan su propio touch-action (pan-y) */
+button, a.btn, summary { touch-action: manipulation; }
 a { color: inherit; }
 .num, .tbl, .ledger, .ro, .seg, .delta, .cd-y, .cd-x, .asof, .mono { font-variant-numeric: tabular-nums; }
 .mono { font-family: var(--mono); }

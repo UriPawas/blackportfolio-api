@@ -27,14 +27,11 @@
 .mo-tk { display: inline-block; text-align: inherit; }
 
 @media (prefers-reduced-motion: no-preference) {
-  /* ---------- Blur Fade / Text Animate (magicui): h1 palabra por palabra; h2 por renglón sobre el revelado existente ---------- */
+  /* ---------- Text Animate (magicui): h1 palabra por palabra. Solo opacity + transform: el filter: blur() de antes dejaba
+     titulares borrosos a medio camino al hacer scroll rápido y costaba caro en GPUs móviles ---------- */
   body.intro .hero-copy > h1.mo-words { animation: none; }
   .mo-words .mo-w { display: inline-block; animation: mo-blur 420ms var(--ease-out) backwards; animation-delay: calc(80ms + var(--w) * 55ms); }
-  @keyframes mo-blur { from { opacity: 0; filter: blur(8px); transform: translateY(8px); } }
-  .js-motion .sr-i { animation: mo-unblur 560ms var(--ease-out) backwards; }
-  .js-motion .sr-m:nth-child(2) .sr-i { animation-delay: 90ms; }
-  .js-motion .sr-m:nth-child(3) .sr-i { animation-delay: 180ms; }
-  @keyframes mo-unblur { from { filter: blur(6px); } }
+  @keyframes mo-blur { from { opacity: 0; transform: translateY(8px); } }
 
   /* ---------- Shiny Button (magicui/shiny-button): un barrido al entrar y otro al apuntar; sin bucle ---------- */
   .mo-shiny { overflow: hidden; isolation: isolate; }
@@ -150,15 +147,31 @@
 .hero.sh-on .hero-stage { background: color-mix(in srgb, var(--s1) 84%, transparent); -webkit-backdrop-filter: blur(20px) saturate(1.1); backdrop-filter: blur(20px) saturate(1.1); }
 :root[data-theme="dark"] .hero.sh-on .hero-stage { background: color-mix(in srgb, var(--s1) 80%, transparent); }
 
-/* rejilla viva dentro de las áreas de trazado: debajo de las series (z-index -1 dentro de un contexto aislado) */
-.cd-plot.sh-on, .mkt-cv.sh-on, .cv-wrap.sh-on { isolation: isolate; }
-.sh-grid { z-index: -1; inset: 0; width: 100%; height: 100%;
+/* retícula de puntos dentro de las áreas de trazado: CSS puro (0 contextos de GPU; antes era un WebGL por gráfica).
+   Debajo de las series: z-index -1 dentro de un contexto aislado. Funciona sin JS y sin WebGL. */
+.cd-plot, .mkt-cv, #lpChart .cv-wrap { isolation: isolate; }
+.cd-plot::before, .mkt-cv::before, #lpChart .cv-wrap::before { content: ""; position: absolute; z-index: -1; inset: 0; pointer-events: none;
+  background: radial-gradient(circle, color-mix(in srgb, var(--text-3) 42%, transparent) 0 1.1px, transparent 1.7px) 0 0 / 18px 18px;
   -webkit-mask-image: linear-gradient(90deg, transparent, #000 6%, #000 90%, transparent), linear-gradient(transparent, #000 8%, #000 88%, transparent);
   mask-image: linear-gradient(90deg, transparent, #000 6%, #000 90%, transparent), linear-gradient(transparent, #000 8%, #000 88%, transparent);
   -webkit-mask-composite: source-in; mask-composite: intersect; }
-.cd-plot .sh-grid { -webkit-mask-image: linear-gradient(90deg, transparent, #000 5%, #000 calc(100% - 100px), transparent calc(100% - 70px)), linear-gradient(transparent, #000 6%, #000 calc(100% - 34px), transparent calc(100% - 24px));
+:root[data-theme="dark"] :is(.cd-plot, .mkt-cv, #lpChart .cv-wrap)::before { background-image: radial-gradient(circle, color-mix(in srgb, var(--text-3) 50%, transparent) 0 1.1px, transparent 1.7px); }
+.cd-plot::before { -webkit-mask-image: linear-gradient(90deg, transparent, #000 5%, #000 calc(100% - 100px), transparent calc(100% - 70px)), linear-gradient(transparent, #000 6%, #000 calc(100% - 34px), transparent calc(100% - 24px));
   mask-image: linear-gradient(90deg, transparent, #000 5%, #000 calc(100% - 100px), transparent calc(100% - 70px)), linear-gradient(transparent, #000 6%, #000 calc(100% - 34px), transparent calc(100% - 24px)); }
 .cd-plot .sh-fx { z-index: 1; pointer-events: none; }
+
+/* sonar del último precio (lo coloca campo-shaders.js a la altura de la etiqueta): anillo en transform + opacity, sin JS por cuadro */
+.sh-sonar { position: absolute; z-index: 1; width: 0; height: 0; pointer-events: none; }
+.sh-sonar::before, .sh-sonar::after { content: ""; position: absolute; border-radius: 50%; }
+.sh-sonar::before { left: -2.4px; top: -2.4px; width: 4.8px; height: 4.8px; background: var(--accent); opacity: 0.6; }
+.sh-sonar::after { left: -14px; top: -14px; width: 28px; height: 28px; box-sizing: border-box; border: 1.2px solid var(--accent); opacity: 0; --sa: 0.32; }
+.sh-sonar.on::before { opacity: 0.95; }
+.sh-sonar.on::after { --sa: 0.55; }
+@media (prefers-reduced-motion: no-preference) {
+  .sh-sonar::after { animation: sh-sonar 2.6s linear infinite; }
+  .hero.mo-off .sh-sonar::after, .mo-hidden .sh-sonar::after { animation-play-state: paused; }
+  @keyframes sh-sonar { from { transform: scale(0.214); opacity: var(--sa); } to { transform: scale(1); opacity: 0; } }
+}
 
 /* banda de Planes: seda a todo lo ancho, desvanecida arriba y abajo */
 #plans.sh-on { position: relative; isolation: isolate; }
@@ -202,8 +215,6 @@
 .mo-odo .od-s i { display: block; height: 1.12em; text-align: center; }
 @media (prefers-reduced-motion: no-preference) {
   .mo-odo .od-s { transition: transform 760ms var(--ease-expo); transition-delay: calc(var(--i, 0) * 70ms); }
-  .mo-odo.mo-flip .od { animation: mo-blurroll 760ms var(--ease-out); animation-delay: calc(var(--i, 0) * 70ms); }
-  @keyframes mo-blurroll { 30% { filter: blur(1.2px); } }
 }
 
 /* ---------- plan destacado: respira y el haz del borde gana presencia ---------- */
@@ -220,8 +231,9 @@
   @keyframes mo-breathe { 0%, 100% { opacity: 0.4; } 50% { opacity: 1; } }
   .js-motion .mo-glow::before { animation: mo-beam 9s linear infinite; }
   .mo-off .mo-halo, .mo-off .mo-glow::before, .mo-hidden .mo-halo, .mo-hidden .mo-glow::before { animation-play-state: paused; }
+  /* pulso al alternar Mensual/Anual: opacity + transform sobre la capa del halo (antes animaba box-shadow, que repinta en cada cuadro) */
   .plan.mo-pulse .mo-halo { animation: mo-pulse 900ms var(--ease-out); }
-  @keyframes mo-pulse { 0% { opacity: 0.5; } 35% { opacity: 1; box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent), 0 22px 70px -10px color-mix(in srgb, var(--accent) 60%, transparent); } 100% { opacity: 0.55; } }
+  @keyframes mo-pulse { 0% { opacity: 0.5; } 35% { opacity: 1; transform: scale(1.012); } 100% { opacity: 0.55; transform: none; } }
 }
 
 /* ---------- escenas ligadas al scroll (scroll-driven animations; respaldo con IntersectionObserver en JS) ---------- */
@@ -262,8 +274,7 @@
     @keyframes mo-par-bg { to { transform: translateY(90px); } }
     .js-motion .mo-rail.mo-tl { animation: mo-rail linear both; animation-timeline: view(); animation-range: entry 30% cover 60%; }
     @keyframes mo-rail { from { transform: scaleY(0); } }
-    .js-motion #compare .crow:not(.hd) { animation: mo-row linear both; animation-timeline: view(); animation-range: entry 10% entry 90%; }
-    @keyframes mo-row { from { opacity: 0.25; transform: translateX(-8px); } }
+    /* las filas de #compare ya se revelan una vez con WAAPI (campo-landing.js); aquí no se duplica con view() */
     .js-motion .mo-shield.mo-tl .sp { animation: var(--sa) linear both; animation-timeline: view(); animation-range: entry 20% cover 42%; }
     .mo-shield .s-out { --sa: mo-s-out; } .mo-shield .s-in { --sa: mo-s-in; } .mo-shield .s-body { --sa: mo-s-body; } .mo-shield .s-shackle { --sa: mo-s-sh; } .mo-shield .s-key { --sa: mo-s-key; }
     @keyframes mo-s-out { from { opacity: 0; transform: scale(0.86); } }
