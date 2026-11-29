@@ -419,7 +419,7 @@
       infl: ref ? ref[2] : 0.02, inflName: ref ? ref[3] + ' (referencia)' : 'referencia de 2 %', inflLive: false, hist: null };
     /* el "fallback" del backend (9 % fijo de cuando Banxico no responde) no es un dato: se queda la referencia rotulada */
     if (live && live.rf != null && isFinite(live.rf) && live.rfSrc !== 'fallback') { o.rf = live.rf; o.rfName = live.rfName || o.rfName; o.rfLive = live.rfSrc === 'banxico' || live.rfSrc === 'yahoo'; }
-    if (live && live.infl != null && isFinite(live.infl)) { o.infl = live.infl; o.inflName = live.inflName || o.inflName; o.inflLive = live.inflSrc === 'banxico' || live.inflSrc === 'fred'; }
+    if (live && live.infl != null && isFinite(live.infl)) { o.infl = live.infl; o.inflName = live.inflName || o.inflName; o.inflLive = live.inflSrc === 'banxico' || live.inflSrc === 'treasury' || live.inflSrc === 'fred'; }
     var H = live && live.hist && live.hist.length ? live.hist : null;
     o.hist = H;
     o.rfAt = function (t) { /* tasa vigente en la sesión t: la última publicada a esa fecha (antes de la primera, la primera) */

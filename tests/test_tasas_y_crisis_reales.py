@@ -29,9 +29,10 @@ def red(monkeypatch):
     estado = SimpleNamespace(rutas=[], llamadas=[])
 
     def get(url, params=None, headers=None, timeout=None):
-        estado.llamadas.append(url)
+        clave = url + "?" + "&".join(f"{k}={v}" for k, v in (params or {}).items())
+        estado.llamadas.append(clave)
         for frag, resp in estado.rutas:
-            if frag in url:
+            if frag in clave:
                 if isinstance(resp, int):
                     return SimpleNamespace(status_code=resp, json=lambda: {}, text="")
                 if isinstance(resp, str):
@@ -40,7 +41,7 @@ def red(monkeypatch):
         return SimpleNamespace(status_code=500, json=lambda: {}, text="")
 
     monkeypatch.setattr(api._HTTP_SESSION, "get", get)
-    for c in (api._RFR_CACHE, api._INFL_CACHE, api._REPLAY_CACHE, api._TIIE_CACHE_V2):
+    for c in (api._RFR_CACHE, api._RFR_FAIL_CACHE, api._INFL_CACHE, api._INFL_FAIL_CACHE, api._REPLAY_CACHE, api._TIIE_CACHE_V2):
         c._store.clear()
     return estado
 
@@ -88,6 +89,25 @@ def test_inflacion_usd_breakeven_fred(client, red):
     red.rutas = [("fredgraph", "observation_date,T10YIE\n2026-11-25,2.12\n2026-11-26,\n2026-11-27,2.15\n")]
     j = client.get("/api/inflation?currency=USD").json()
     assert j["rate"] == 2.15 and "T10YIE" in j["label"]
+
+
+def test_inflacion_usd_del_tesoro_nominal_menos_real(client, red):
+    red.rutas = [("type=daily_treasury_real_yield_curve", 'Date,"5 YR","7 YR","10 YR","20 YR","30 YR"\n11/27/2026,2.58,2.68,2.79,3.05,3.19\n11/25/2026,2.52,2.61,2.73,2.98,3.13\n'),
+                 ("type=daily_treasury_yield_curve", 'Date,"1 Mo","10 Yr","30 Yr"\n11/27/2026,4.27,4.94,5.33\n11/25/2026,4.25,4.90,5.30\n'),
+                 ("fredgraph", "observation_date,T10YIE\n2026-11-27,9.99\n")]
+    j = client.get("/api/inflation?currency=USD").json()
+    assert j["rate"] == 2.15 and j["source"] == "treasury" and j["date"] == "2026-11-27"
+    assert not any("fredgraph" in u for u in red.llamadas)  # con el Tesoro no hace falta FRED
+
+
+def test_fuentes_caidas_se_recuerdan_una_hora(client, red):
+    red.rutas = []  # todo responde 500
+    assert client.get("/api/inflation?currency=USD").json()["source"] == "fallback"
+    assert client.get("/api/risk-free-rate?currency=MXN").json()["source"] == "fallback"
+    antes = len(red.llamadas)
+    assert client.get("/api/inflation?currency=USD").json()["source"] == "fallback"
+    assert client.get("/api/risk-free-rate?currency=MXN").json()["source"] == "fallback"
+    assert len(red.llamadas) == antes  # la segunda vez no salió a la red
 
 
 def test_inflacion_otras_monedas_es_referencia(client, red):

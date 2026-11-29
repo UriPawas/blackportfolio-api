@@ -2299,7 +2299,8 @@ _RFR_STATIC = {
     "BRL": (14.75, "CDI (referencia)"),
 }
 _RFR_CACHE = _TTLCache(maxsize=20, ttl=21600)  # 6 h — tasas por divisa (y su historia)
-_ALL_CACHES.append(_RFR_CACHE)
+_RFR_FAIL_CACHE = _TTLCache(maxsize=20, ttl=3600)  # 1 h — fuente caída
+_ALL_CACHES.extend([_RFR_CACHE, _RFR_FAIL_CACHE])
 
 
 def _banxico(serie: str, start: str = None, end: str = None):
@@ -2413,14 +2414,13 @@ def risk_free_rate(currency: Optional[str] = None, history: int = 0):
         return _rfr_mxn()
     cur = (currency or "MXN").strip().upper()[:3]
     key = cur + ("|h" if history else "")
-    cached = _RFR_CACHE.get(key)
+    cached = _RFR_CACHE.get(key) or _RFR_FAIL_CACHE.get(key)
     if cached is not None:
         return cached
     if history:
         out = dict(risk_free_rate(cur, 0))
-        out["history"] = _rfr_history(cur)
-        if out.get("source") != "fallback":
-            _RFR_CACHE.set(key, out)
+        out["history"] = _rfr_history(cur) if out.get("source") != "fallback" else []
+        (_RFR_CACHE if out.get("source") != "fallback" else _RFR_FAIL_CACHE).set(key, out)
         return out
     if cur == "MXN":
         out = _rfr_cetes()
@@ -2435,8 +2435,8 @@ def risk_free_rate(currency: Optional[str] = None, history: int = 0):
         # la de otro país, que es justo el error que este cambio corrige.
         out = {"rate": 0.0, "label": f"Sin tasa de referencia para {cur}", "date": None,
                "source": "none", "currency": cur}
-    if out.get("source") != "fallback":  # un fallo de la fuente no se fija 6 horas
-        _RFR_CACHE.set(cur, out)
+    # un fallo de la fuente no se fija 6 horas, pero sí 1 h: sin eso cada carga de la app esperaba los timeouts de Banxico
+    (_RFR_CACHE if out.get("source") != "fallback" else _RFR_FAIL_CACHE).set(cur, out)
     return out
 
 
@@ -2456,7 +2456,8 @@ _INFL_STATIC = {
     "BRL": (3.0, "Meta del Banco Central de Brasil (referencia)"),
 }
 _INFL_CACHE = _TTLCache(maxsize=20, ttl=43200)  # 12 h
-_ALL_CACHES.append(_INFL_CACHE)
+_INFL_FAIL_CACHE = _TTLCache(maxsize=20, ttl=3600)  # 1 h — fuente caída: no esperar sus timeouts en cada carga
+_ALL_CACHES.extend([_INFL_CACHE, _INFL_FAIL_CACHE])
 
 
 def _infl_env(cur: str, default: float) -> float:
@@ -2482,13 +2483,54 @@ def _infl_mxn():
     return {"rate": 3.0, "label": "Meta de Banxico (referencia)", "date": None, "source": "fallback", "currency": "MXN"}
 
 
+_TREASURY_CSV = "https://home.treasury.gov/resource-center/data-chart-center/interest-rates/daily-treasury-rates.csv/{y}/all"
+
+
+def _treasury_10y(kind: str) -> dict:
+    """{fecha ISO: rendimiento a 10 años} de la curva diaria del Tesoro (kind: daily_treasury_yield_curve, nominal, o
+    daily_treasury_real_yield_curve, real), del año en curso o, a principios de enero, del anterior."""
+    year = int(_time_module.strftime("%Y", _time_module.gmtime()))
+    for y in (year, year - 1):
+        try:
+            res = _HTTP_SESSION.get(_TREASURY_CSV.format(y=y), params={"type": kind, "field_tdr_date_value": y, "page": "", "_format": "csv"},
+                                    headers={"User-Agent": "rates-client/1.0"}, timeout=(3, 6))
+            if res.status_code != 200:
+                return {}
+            lines = res.text.strip().splitlines()
+            head = [h.strip().strip('"').upper() for h in lines[0].split(",")]
+            k = head.index("10 YR")
+            out = {}
+            for ln in lines[1:]:
+                f = ln.split(",")
+                try:
+                    mm, dd, yy = f[0].split("/")
+                    out[f"{yy}-{mm}-{dd}"] = float(f[k])
+                except (ValueError, IndexError):
+                    continue
+            if out:
+                return out
+        except Exception:
+            return {}
+    return {}
+
+
 def _infl_usd():
+    # 1) Tesoro de EE. UU.: inflación implícita a 10 años = rendimiento nominal − real del mismo día. FRED publica la misma
+    #    cifra (T10YIE), pero no responde a las peticiones que salen de Railway: aquí queda de respaldo.
+    nom = _treasury_10y("daily_treasury_yield_curve")
+    real = _treasury_10y("daily_treasury_real_yield_curve") if nom else {}
+    comunes = sorted(set(nom) & set(real))
+    if comunes:
+        d = comunes[-1]
+        rate = round(nom[d] - real[d], 2)
+        if -2 < rate < 15:
+            return {"rate": rate, "label": "Inflación implícita a 10 años (Tesoro de EE. UU.)", "date": d, "source": "treasury", "currency": "USD"}
     try:
         # solo los últimos ~40 días (el CSV completo trae desde 2003 y FRED tarda en mandarlo)
         desde = _time_module.strftime("%Y-%m-%d", _time_module.gmtime(_time_module.time() - 40 * 86400))
         # FRED deja colgada la petición que se presenta como navegador ("Mozilla/5.0", el agente de la sesión): agente de cliente genérico
         res = _HTTP_SESSION.get("https://fred.stlouisfed.org/graph/fredgraph.csv", params={"id": "T10YIE", "cosd": desde},
-                                headers={"User-Agent": "rates-client/1.0"}, timeout=(3, 8))
+                                headers={"User-Agent": "rates-client/1.0"}, timeout=(3, 5))
         if res.status_code == 200:
             filas = [ln.split(",") for ln in res.text.strip().splitlines()[1:]]
             vals = [(f[0], float(f[1])) for f in filas if len(f) == 2 and f[1].strip() not in ("", ".")]
@@ -2503,7 +2545,7 @@ def _infl_usd():
 def inflation(currency: str = "MXN"):
     """Inflación anual esperada, en porcentaje, para la divisa pedida."""
     cur = (currency or "MXN").strip().upper()[:3]
-    cached = _INFL_CACHE.get(cur)
+    cached = _INFL_CACHE.get(cur) or _INFL_FAIL_CACHE.get(cur)
     if cached is not None:
         return cached
     if cur == "MXN":
@@ -2517,6 +2559,8 @@ def inflation(currency: str = "MXN"):
         out = {"rate": 2.0, "label": f"Sin dato para {cur}: 2 % de referencia", "date": None, "source": "none", "currency": cur}
     if out.get("source") != "fallback":
         _INFL_CACHE.set(cur, out)
+    else:
+        _INFL_FAIL_CACHE.set(cur, out)  # el fallo se recuerda 1 h: sin eso cada carga de la app esperaba los timeouts
     return out
 
 
