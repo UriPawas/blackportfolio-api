@@ -112,17 +112,29 @@
     for (var y = 0; y < 2000; y++) for (var x = 0; x + w <= C; x++) { var c = { x: x, y: y, w: w, h: h }; if (!hit(c, placed)) return c; }
     return { x: 0, y: 0, w: w, h: h };
   }
+  /* cuenta sin posiciones: los widgets que quedaron en su estado vacío (solo un .w1-empty: "Todavía no tienes posiciones",
+     "Sin posiciones para medir"…) bajan a LEAN_H filas y los demás suben. Antes eran ~4 tarjetas vacías de 300–500 px.
+     Se mira lo que pintó el widget, no su tipo: Dividendos con cobros de posiciones ya vendidas no está vacío.
+     Solo es la vista: lo guardado no cambia y en edición se ve el tamaño real. */
+  var LEAN_H = 3;
+  function noPos() { var D = window.PORTIFY_DEMO; return !!D && !(D.positions && D.positions.length); }
+  function bare(w) { var e = inst[w.id]; return !!(e && e.el.querySelector('.hw-body > :only-child > .w1-empty:only-child')); }
   function derive() {
-    var out = {}, list;
-    if (cols === COLS) { state.widgets.forEach(function (w) { out[w.id] = { x: w.x, y: w.y, w: w.w, h: w.h }; }); return out; }
+    var out = {}, list, lean = !editing && noPos(), H = function (w) { return lean && bare(w) ? Math.min(w.h, LEAN_H) : w.h; };
+    if (cols === COLS) {
+      if (!lean) { state.widgets.forEach(function (w) { out[w.id] = { x: w.x, y: w.y, w: w.w, h: w.h }; }); return out; }
+      var cp = state.widgets.map(function (w) { return { id: w.id, x: w.x, y: w.y, w: w.w, h: H(w) }; }); compact(cp, null);
+      cp.forEach(function (c) { out[c.id] = c; }); return out;
+    }
     list = state.widgets.slice().sort(byYX);
-    if (cols === 1) { var y = 0; list.forEach(function (w) { out[w.id] = { x: 0, y: y, w: 1, h: w.h }; y += w.h; }); return out; }
-    var placed = []; list.forEach(function (w) { var p = firstHole(placed, w.size === 'S' ? 3 : 6, w.h, 6); placed.push(p); out[w.id] = p; }); return out;
+    if (cols === 1) { var y = 0; list.forEach(function (w) { out[w.id] = { x: 0, y: y, w: 1, h: H(w) }; y += H(w); }); return out; }
+    var placed = []; list.forEach(function (w) { var p = firstHole(placed, w.size === 'S' ? 3 : 6, H(w), 6); placed.push(p); out[w.id] = p; }); return out;
   }
   function place(el, p) { el.style.gridColumn = (p.x + 1) + ' / span ' + p.w; el.style.gridRow = (p.y + 1) + ' / span ' + p.h; }
   function applyLayout() {
     if (!grid) return; var L = derive(); grid.style.setProperty('--cols', cols); hubEl.dataset.cols = cols;
-    state.widgets.forEach(function (w) { var e = inst[w.id]; if (e) place(e.el, L[w.id]); });
+    var lean = !editing && noPos();
+    state.widgets.forEach(function (w) { var e = inst[w.id]; if (!e) return; place(e.el, L[w.id]); e.el.toggleAttribute('data-lean', lean && bare(w)); syncGo(w, e); });
     if (drag && drag.ghost) place(drag.ghost, { x: drag.w.x, y: drag.w.y, w: drag.w.w, h: drag.w.h });
     emptyEl.hidden = state.widgets.length > 0; grid.hidden = !state.widgets.length;
   }
@@ -184,18 +196,20 @@
       '<h2 class="hw-title"></h2><span class="hw-meta"></span><span class="hw-sp"></span><div class="hw-headslot"></div>' +
       '<button type="button" class="hw-more" aria-haspopup="menu" aria-expanded="false">' + I.more + '</button><button type="button" class="hw-x">' + I.x + '</button></header>' +
       '<div class="hw-body"></div><button type="button" class="hw-rs" tabindex="-1" aria-hidden="true">' + I.rs + '</button>';
-    var e = { el: el, ins: null, ctx: null, themeCbs: [] };
+    var e = { el: el, ins: null, ctx: null, themeCbs: [], go: null };
     var titleEl = $('.hw-title', el), metaEl = $('.hw-meta', el), body = $('.hw-body', el), head = $('.hw-headslot', el);
+    if (d.detail) { e.go = mk('a', 'hw-go', 'Ver detalle<span aria-hidden="true">→</span>'); e.go.hidden = true; $('.hw-head', el).insertBefore(e.go, $('.hw-more', el)); }
     e.setTitle = function (t, noSave) { titleEl.textContent = t; if (!noSave) { w.title = t === d.label ? '' : t; save(); } labels(t); };
     function labels(t) {
       var set = function (s, k, v) { var b = $(s, el); b.setAttribute('aria-label', v); b.title = v; }; set('.hw-grip', 0, 'Mover ' + t + '. Enter para agarrar y flechas para mover');
       set('.hw-up', 0, 'Subir ' + t); set('.hw-dn', 0, 'Bajar ' + t); set('.hw-more', 0, 'Opciones de ' + t); set('.hw-x', 0, 'Quitar ' + t);
+      if (e.go) e.go.setAttribute('aria-label', 'Ver detalle de ' + t + ' en Portafolios');
     }
     titleEl.textContent = ttl; labels(ttl);
     var ctx = {
       id: w.id, type: w.type, D: window.PORTIFY_DEMO, fmt: window.PORTIFY_DEMO && window.PORTIFY_DEMO.fmt, head: head,
       setTitle: function (t) { e.setTitle(t); }, setMeta: function (t) { metaEl.textContent = t || ''; metaEl.title = t || ''; },
-      save: function (patch) { Object.assign(w.config, patch); save(); if (e.ins && e.ins.update) { try { e.ins.update(cfgOf(w)); } catch (x) { console.error(x); } } },
+      save: function (patch) { Object.assign(w.config, patch); save(); syncGo(w, e); if (e.ins && e.ins.update) { try { e.ins.update(cfgOf(w)); } catch (x) { console.error(x); } } },
       onTheme: function (cb) { e.themeCbs.push(cb); themeCbs.push(cb); }, reduced: reduced,
       openPosition: function (t) { document.dispatchEvent(new CustomEvent('campo:open-position', { detail: { ticker: t } })); }
     };
@@ -205,6 +219,15 @@
     try { e.ins = d.render(body, ctx) || {}; } catch (x) { console.error(x); body.innerHTML = '<p class="hw-err">No se pudo cargar este widget.</p>'; e.ins = {}; }
     wire(w, e); return e;
   }
+  /* "Ver detalle →": el widget resume, la pestaña equivalente de Portafolios analiza. def.detail = hash (o función(config) → hash);
+     {pf} es el único portafolio o el consolidado ("todos"). Sin portafolios no hay a dónde ir y el enlace no aparece. */
+  function detailOf(w) {
+    var d = defs[w.type], h = d && d.detail; if (typeof h === 'function') h = h(cfgOf(w)); if (!h) return null;
+    var ps = (window.CampoTracker && window.CampoTracker.portfolios) || [];
+    if (h.indexOf('{pf}') >= 0) { if (!ps.length) return null; h = h.replace('{pf}', ps.length === 1 ? encodeURIComponent(ps[0].id) : 'todos'); }
+    return h;
+  }
+  function syncGo(w, e) { if (!e || !e.go) return; var h = detailOf(w); e.go.hidden = !h; if (h) e.go.setAttribute('href', h); }
   function unmount(id) {
     var e = inst[id]; if (!e) return;
     try { if (e.ins && e.ins.destroy) e.ins.destroy(); } catch (x) { }
@@ -491,6 +514,7 @@
   function edit(on) {
     on = !!on; if (on === editing) return; if (on && !rendered) return;
     editing = on; if (on) hubEl.setAttribute('data-edit', ''); else hubEl.removeAttribute('data-edit');
+    if (noPos()) { applyLayout(); afterFlip(); }   /* sin posiciones: en edición se ven los tamaños reales, fuera de ella los compactos */
     if (editBtn) editBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
     if (on) { bar.hidden = false; requestAnimationFrame(function () { bar.classList.add('on'); }); announce('Modo edición activado.'); }
     else { bar.classList.remove('on'); setTimeout(function () { if (!editing) bar.hidden = true; }, reduced() ? 0 : 180); if (grab) endGrab(true); if (drag) finishDrag(true); closeMenu(false); closeGallery(false); announce('Modo edición desactivado.'); }
@@ -522,7 +546,7 @@
     var stored = loadStored(); state.widgets = stored ? normalize(stored) : buildPreset(presetName());
     state.widgets.forEach(function (w) { mount(w, false); }); applyLayout(); syncDom();
     state.widgets.forEach(function (w) { var e = inst[w.id]; e.el.classList.add('hw-loading'); var sk = mk('div', 'hw-skel'); sk.setAttribute('aria-hidden', 'true'); sk.innerHTML = '<i style="width:38%"></i><i></i><i style="width:82%"></i><i style="width:64%"></i>'; $('.hw-body', e.el).appendChild(sk); });
-    setTimeout(function () { state.widgets.forEach(function (w) { var e = inst[w.id]; if (!e) return; e.el.classList.remove('hw-loading'); e.el.classList.add('hw-reveal'); var sk = $('.hw-skel', e.el); if (sk) sk.remove(); }); resizeAll(); }, 350);
+    setTimeout(function () { state.widgets.forEach(function (w) { var e = inst[w.id]; if (!e) return; e.el.classList.remove('hw-loading'); e.el.classList.add('hw-reveal'); var sk = $('.hw-skel', e.el); if (sk) sk.remove(); }); if (noPos()) applyLayout(); resizeAll(); }, 350);   /* sin el esqueleto ya se sabe qué widgets quedaron vacíos */
     if (!stored) save();
     if (editBtn) editBtn.addEventListener('click', function () { edit(!editing); });
     new ResizeObserver(function () {
@@ -562,6 +586,8 @@
       var body = $('.hw-body', e.el); body.innerHTML = '';
       try { e.ins = d.render(body, e.ctx) || {}; } catch (x) { console.error(x); body.innerHTML = '<p class="hw-err">No se pudo cargar este widget.</p>'; e.ins = {}; }
     });
+    /* llegó (o se fue) la primera posición: los widgets vacíos recuperan su alto y el enlace a Portafolios aparece */
+    applyLayout(); afterFlip();
   }
   window.CampoHub = {
     register: register, widgets: copy, edit: edit, add: addWidget, reset: function (p) { if (!rendered) return; resetTo(p); }, refresh: refreshAll

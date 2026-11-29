@@ -56,6 +56,10 @@ button.who:active { transform: scale(0.97); }
 /* ---------- tarjetas ---------- */
 .st-card { background: var(--s1); border: 1px solid var(--line); border-radius: var(--r-lg); box-shadow: var(--sh-1), var(--inset); padding: 20px; min-width: 0; }
 .st-card-h { margin-bottom: 12px; }
+.st-card-h:last-child { margin-bottom: 0; } /* tarjetas que solo explican (sin filas) */
+/* el único enlace a la versión anterior: al pie de la categoría abierta */
+.st-old { margin: 20px 0 0; font-size: 13.5px; color: var(--text-3); max-width: 60ch; text-wrap: pretty; }
+.st-old .lnk { display: inline-block; padding-block: 12px; margin-block: -12px; } /* blanco táctil de 44 px sin mover el texto */
 .st-card-h h3 { font-size: 16px; letter-spacing: -0.01em; }
 .st-card-h p { color: var(--text-2); font-size: 14px; margin-top: 2px; }
 .st-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 16px; padding: 14px 0; border-top: 1px solid var(--line); min-width: 0; }

@@ -25,7 +25,7 @@ html.tkl-lock { overflow: hidden; scrollbar-gutter: stable; }
 .tkl-grip { width: 24px; height: 44px; display: grid; place-items: center; border: 0; background: none; color: var(--text-3); border-radius: 6px; cursor: grab; touch-action: none; position: relative; z-index: 3; opacity: 0.6; transition: opacity 180ms var(--ease-out), color 180ms var(--ease-out); }
 .tkl-grip:disabled { opacity: 0.2; cursor: default; }
 .tkl-grip .tkl-ic { width: 16px; height: 16px; }
-.tkl-grip:focus-visible, .tkl-more:focus-visible, .tkl-open:focus-visible, .tkl-add button:focus-visible { outline: 2px solid var(--accent-ink); outline-offset: 2px; }
+.tkl-grip:focus-visible, .tkl-more:focus-visible, .tkl-open:focus-visible { outline: 2px solid var(--accent-ink); outline-offset: 2px; }
 .tkl-sw { width: 10px; height: 34px; border-radius: 5px; background: var(--pc); transition: box-shadow 180ms var(--ease-out); }
 
 .tkl-nm { display: grid; gap: 2px; min-width: 0; }
@@ -62,14 +62,6 @@ html.tkl-lock { overflow: hidden; scrollbar-gutter: stable; }
 /* una sola fila: destacada, sin barras de parte */
 .tkl[data-single] .tkl-row[data-id] { background: var(--s2); box-shadow: inset 3px 0 0 var(--accent); }
 
-/* fila punteada */
-.tkl-add { display: flex; flex-wrap: wrap; gap: 8px; padding: 10px 12px; }
-.tkl-add button { all: unset; box-sizing: border-box; flex: 1 1 220px; min-height: 52px; display: flex; align-items: center; justify-content: center; gap: 10px; padding: 0 16px; border: 1.5px dashed var(--line); border-radius: var(--r-md); color: var(--text-2); font-size: 15px; font-weight: 500; cursor: pointer; transition: background-color 180ms var(--ease-out), color 180ms var(--ease-out), border-color 180ms var(--ease-out), transform 120ms var(--ease-out); }
-.tkl-add button:active { transform: scale(0.98); }
-.tkl-chipplan { font-size: 12.5px; font-weight: 500; padding: 3px 9px; border-radius: 999px; background: var(--s3); color: var(--text-2); }
-.tkl-chipplan.is-lim { color: var(--text); border: 1px solid var(--line); }
-.tkl[data-n="0"] .tkl-add { padding: 16px; }
-
 /* arrastre */
 .tkl[data-drag] { user-select: none; -webkit-user-select: none; }
 .tkl[data-drag] .tkl-row { transition: none; }
@@ -90,7 +82,6 @@ html.tkl-lock { overflow: hidden; scrollbar-gutter: stable; }
   .tkl-row:hover .tkl-chev { transform: translateX(3px); color: var(--text); }
   .tkl-row:hover .tkl-grip { opacity: 1; color: var(--text-2); }
   .tkl-more:hover { background: var(--s3); color: var(--text); }
-  .tkl-add button:hover { background: var(--s2); color: var(--text); border-color: var(--text-3); }
   .tkl-pop button:hover { background: var(--s2); }
 }
 
@@ -234,7 +225,7 @@ html.tkl-lock { overflow: hidden; scrollbar-gutter: stable; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .tkl-row, .tkl-chev, .tkl-more, .tkl-add button, .tkl-grip { transition: none; }
+  .tkl-row, .tkl-chev, .tkl-more, .tkl-grip { transition: none; }
   .tkl[data-enter] .tkl-bar i, .tkl[data-enter] .tkl-spl, .tkl[data-enter] .tkl-spd { animation: none; }
   .tkl-mpanel, .tkl-modal[data-open] .tkl-mpanel { transform: none !important; transition: opacity 120ms linear !important; }
   .tkl-modal[data-open] .tkl-mpanel { opacity: 1; }

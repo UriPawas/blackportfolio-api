@@ -132,7 +132,7 @@
     }
     function build() {
       var sz = size(); root.dataset.size = sz; strip(root); rowMap = {}; rowsHost = null;
-      if (!D.positions.length || !(D.total > 0)) { root.appendChild(el('p', 'w1-empty', 'Todavía no tienes posiciones.')); return; }
+      if (!D.positions.length || !(D.total > 0)) { root.appendChild(startEl()); return; }
       cls = classes();
       var dc = D.dayChange || 0, dcp = D.dayChangePct || 0; /* el Tracker los sincroniza con efecto cambiario */
       var sum = el('div', 'w1-sum');
@@ -190,10 +190,21 @@
       destroy: function () { if (root.parentNode) root.parentNode.removeChild(root); }
     };
   }
+  /* primer paso desde un Inicio vacío: crear el portafolio o registrar la primera compra (lo mismo que la cabecera de Portafolios) */
+  function startEl() {
+    var T = window.CampoTracker, box = el('div', 'w1-empty w1-start'); box.appendChild(el('p', null, 'Todavía no tienes posiciones.'));
+    if (T && !T.readonly) {
+      var ps = T.portfolios || [], b = el('button', 'btn btn-primary btn-sm', ps.length ? 'Registrar una compra' : 'Crear portafolio'); b.type = 'button';
+      if (ps.length) b.addEventListener('click', function () { if (window.CampoTxSheet) window.CampoTxSheet.open({ pfId: ps.length === 1 ? ps[0].id : null, type: 'buy', from: b }); });
+      else b.setAttribute('data-create', '');
+      box.appendChild(b);
+    }
+    return box;
+  }
   reg('portfolio', {
     label: 'Resumen de cartera', desc: '¿Cuánto vale tu cartera y cómo se reparte?', group: 'Portafolio',
     icon: '<svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4" width="15" height="12" rx="2.5"/><path d="M2.5 8.5h15M7 12.5h6"/></svg>',
-    sizes: ['S', 'M', 'L'], size: 'L', defaults: {},
+    sizes: ['S', 'M', 'L'], size: 'L', defaults: {}, detail: '#tracker/{pf}',
     thumb: function (e) { thumbSvg(e, '<rect x="8" y="10" width="104" height="9" rx="2" stroke="none" fill="currentColor" opacity=".55"/><rect x="8" y="10" width="40" height="9" rx="2" stroke="none" fill="var(--accent)"/><path d="M8 32h104M8 44h104M8 56h104" opacity=".35"/><path d="M12 32v0M12 44v0" /><circle cx="14" cy="38" r="3" opacity=".5"/><circle cx="14" cy="50" r="3" opacity=".5"/>'); },
     render: portfolioRender
   });
@@ -421,6 +432,8 @@
     label: 'Gráfica de precio', desc: '¿Cómo ha rendido tu cartera frente al mercado?', group: 'Mercado',
     icon: '<svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 3.5v13h15"/><path d="M5.5 12.5l3.5-4 3 2.5 4-5.5"/></svg>',
     sizes: ['M', 'L', 'XL'], size: 'L', duplicable: true, defaults: { symbol: 'Tu portafolio', bench: true, range: '1A', mode: 'line' },
+    /* con un símbolo de mercado no hay pestaña equivalente en Portafolios */
+    detail: function (c) { return (c.symbol || 'Tu portafolio') === 'Tu portafolio' ? '#tracker/{pf}/desempeno' : null; },
     thumb: function (e) { thumbSvg(e, '<path d="M8 60h104M8 40h104M8 20h104" opacity=".18"/><path d="M8 54l14-6 12 4 16-14 14 6 14-18 14 8 16-6" stroke="var(--accent)" stroke-width="2"/><path d="M8 56l14-3 12 2 16-8 14 3 14-8 14 4 16-3" opacity=".5"/>'); },
     render: chartRender, settings: chartSettings
   });
@@ -615,7 +628,7 @@
   reg('risk', {
     label: 'Riesgo de cartera', desc: '¿Qué tan expuesta está tu cartera?', group: 'Portafolio',
     icon: '<svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10 2.5l6.5 2.5v4.5c0 4-2.7 6.7-6.5 8-3.8-1.3-6.5-4-6.5-8V5L10 2.5z"/><path d="M7.5 10l1.8 1.8L13 8"/></svg>',
-    sizes: ['S', 'M'], size: 'M', defaults: {},
+    sizes: ['S', 'M'], size: 'M', defaults: {}, detail: '#tracker/{pf}/correlacion',
     thumb: function (e) { thumbSvg(e, '<path d="M10 22h100" stroke-width="6" opacity=".25" stroke-linecap="round"/><path d="M92 14v16" stroke-width="3" stroke="currentColor"/><path d="M10 44h60M10 54h42M10 64h30" stroke-width="4" opacity=".5"/>'); },
     render: riskRender
   });
@@ -690,7 +703,7 @@
   reg('dividends', {
     label: 'Dividendos y flujo', desc: '¿Cuánto has recibido en dividendos?', group: 'Ingresos',
     icon: '<svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 16.5h14"/><path d="M5 16.5V11M9 16.5V7M13 16.5V9.5M17 16.5V5"/></svg>',
-    sizes: ['M', 'L'], size: 'M', defaults: {},
+    sizes: ['M', 'L'], size: 'M', defaults: {}, detail: '#tracker/{pf}/dividendos',
     thumb: function (e) { thumbSvg(e, '<path d="M8 62h104" opacity=".4"/><g stroke="none" fill="currentColor" opacity=".55"><rect x="12" y="36" width="9" height="26" rx="1.5"/><rect x="30" y="50" width="9" height="12" rx="1.5"/><rect x="48" y="26" width="9" height="36" rx="1.5"/><rect x="66" y="48" width="9" height="14" rx="1.5"/><rect x="84" y="20" width="9" height="42" rx="1.5"/></g><rect x="102" y="40" width="9" height="22" rx="1.5" stroke="none" fill="var(--accent)"/>'); },
     render: divRender
   });

@@ -93,8 +93,8 @@
       '<section class="panel pftx-s pftx-ch" aria-labelledby="' + id + 'h1"><div class="pftx-top"><h2 id="' + id + 'h1">Flujo neto por mes</h2><span class="muted">Aportaciones menos retiros · todo el libro</span></div>' +
         '<div class="pftx-cw" data-cw></div><div class="pftx-ax" aria-hidden="true"><span data-ax0></span><span data-ax1></span></div></section>' +
       '<section class="panel pftx-s pftx-list" aria-labelledby="' + id + 'h2">' +
-        '<div class="pftx-top"><h2 id="' + id + 'h2">Movimientos</h2><div class="pftx-acts"><button type="button" class="btn btn-secondary btn-sm" data-csv>Exportar CSV</button>' +
-        (window.CampoTxSheet && !(window.CampoTracker && window.CampoTracker.readonly) ? '<button type="button" class="btn btn-primary btn-sm" data-reg>Registrar movimiento</button>' : '') + '</div></div>' +
+        /* "Registrar movimiento" ya está en la cabecera del portafolio (siempre a la vista) y en el estado vacío de esta pestaña */
+        '<div class="pftx-top"><h2 id="' + id + 'h2">Movimientos</h2><div class="pftx-acts"><button type="button" class="btn btn-secondary btn-sm" data-csv>Exportar CSV</button></div></div>' +
         '<div class="pftx-tools"><div class="pftx-chips" role="group" aria-label="Filtrar por tipo">' + chipsHTML + '</div>' +
         '<label class="pftx-search"><span class="pftx-sr">Buscar por ticker o nombre</span><input type="search" data-q placeholder="Buscar ticker o nombre…" autocomplete="off"></label></div>' +
         '<p class="pftx-st" data-st aria-live="polite"></p>' +

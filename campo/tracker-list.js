@@ -102,14 +102,14 @@
     if (drag || editing) { pending = true; return; }
     pending = false; renderN++;
     var snap = pendSnap || (firstDone ? snapshot() : null); pendSnap = null;
-    var list = pfs(), n = list.length, single = n === 1, empty = n === 0, lim = limitInfo(), maxC = 0;
+    var list = pfs(), n = list.length, single = n === 1, empty = n === 0, maxC = 0;
     list.forEach(function (p) { maxC = Math.max(maxC, Math.abs(p.contrib || 0)); });
     var rows = list.map(function (p, i) { return rowHTML(p, i, n, maxC, single); }).join('');
-    var chip = (n && isFinite(lim.max) && lim.max < 99) ? '<span class="tkl-chipplan' + (atLimit() ? ' is-lim' : '') + '">' + (atLimit() ? 'Límite del plan ' + lim.plan : n + ' de ' + lim.max) + '</span>' : '';
-    var add = empty ? '' : '<li class="tkl-add"><button type="button" data-act="new">' + ic('plus') + '<span>Nuevo portafolio</span>' + chip + '</button>' + (empty ? '<button type="button" data-act="imp">' + ic('up') + '<span>Importar CSV</span></button>' : '') + '</li>';
+    /* sin fila punteada de "Nuevo portafolio" al pie: repetía el botón de la cabecera (que ya lleva "n de máx." del plan);
+       con la lista vacía manda el estado vacío de tracker.js */
     listEl.innerHTML = '<div class="tkl" data-n="' + n + '"' + (single ? ' data-single' : '') + '>' +
       (empty ? '' : '<div class="tkl-cols" aria-hidden="true"><span></span><span></span><span>Portafolio</span><span class="r">Valor</span><span' + (single ? ' style="visibility:hidden"' : '') + '>Parte del total</span><span class="r">Hoy</span><span>Aporte de hoy</span><span class="r">Rentab.</span><span>3 meses</span><span></span><span></span></div>') +
-      '<ul class="tkl-list" role="list" aria-label="Portafolios">' + rows + add + '</ul></div>';
+      '<ul class="tkl-list" role="list" aria-label="Portafolios">' + rows + '</ul></div>';
     // valores: ruedan desde el valor anterior (o desde 0 la primera vez)
     $$('.tkl-row', listEl).forEach(function (r) {
       var id = r.dataset.id, p = getP(id), v = $('.tkl-val', r), from = lastVals[id] == null ? 0 : lastVals[id];

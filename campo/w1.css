@@ -120,6 +120,8 @@ button.w1-wmain { cursor: pointer; }
 @media (hover: none) { .w1-rm { opacity: 1; } }
 @media (hover: hover) { .w1-rm:hover { background: var(--s3); color: var(--text); } }
 .w1-empty { margin: 0; padding: 16px 8px; color: var(--text-3); font-size: 14px; }
+.w1-start { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding-block: 10px; } /* cabe en el alto compacto de un Inicio sin posiciones */
+.w1-start p { margin: 0; }
 .w1-wl[data-size="S"] .w1-whead { display: none; }
 .w1-wl[data-size="S"] .w1-wmain { grid-template-columns: minmax(0, 1fr) 80px; }
 .w1-wl[data-size="S"] .w1-wl-last { display: none; }

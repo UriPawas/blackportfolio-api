@@ -444,7 +444,7 @@
   var Pi = 1, SAMPLES = 120;
   sec.innerHTML =
     '<header class="app-head tk-head"><div><h1 tabindex="-1">Portafolios</h1><p class="asof" id="tkSub"></p></div>' +
-    '<div class="tk-acts"><div class="tk-ccy" id="tkCcy"></div><a class="btn btn-secondary btn-sm tk-old" href="main-clasico.html">Editar en la versión anterior</a><button class="btn btn-secondary btn-sm" type="button" data-tk="import">Importar CSV</button>' +
+    '<div class="tk-acts"><div class="tk-ccy" id="tkCcy"></div><button class="btn btn-secondary btn-sm" type="button" data-tk="import">Importar CSV</button>' +
     '<button class="btn btn-primary btn-sm" type="button" data-tk="create">Nuevo portafolio<span class="tk-chip" id="tkChip" title=""></span></button></div></header>' +
     '<section class="tk-hero panel" id="tkHero" data-mode="multi" aria-label="Patrimonio consolidado"><div class="tk-in">' +
     '<div class="tk-fig"><p class="tk-k" id="tkK">Patrimonio total</p><p class="tk-v num" id="tkV">' + SYM() + '0</p><p class="tk-when" id="tkWhen"></p>' +
@@ -457,7 +457,7 @@
     '<div class="tk-stage" id="tkStage" tabindex="0" role="group" aria-label="Patrimonio por portafolio. Con las flechas izquierda y derecha lees cada día."><canvas id="tkCanvas" aria-hidden="true"></canvas></div>' +
     '<ul class="tk-leg" id="tkLeg" aria-label="Portafolios"></ul><p class="tk-sr" id="tkSr" aria-live="polite"></p></div></div>' +
     '<div class="tk-empty"><h2>Aún no tienes portafolios</h2><p>' + (T.readonly ? 'Por ahora los portafolios se crean en la versión anterior de la app; aquí aparecen en cuanto existen.' : 'Crea uno desde cero o importa tus posiciones desde un archivo CSV para ver tu patrimonio consolidado.') + '</p>' +
-    '<div class="tk-acts"><a class="btn btn-secondary btn-sm tk-old" href="main-clasico.html">Editar en la versión anterior</a><button class="btn btn-primary btn-sm" type="button" data-tk="create">Nuevo portafolio</button><button class="btn btn-secondary btn-sm" type="button" data-tk="import">Importar CSV</button></div></div></section>' +
+    '<div class="tk-acts"><button class="btn btn-primary btn-sm" type="button" data-tk="create">Nuevo portafolio</button><button class="btn btn-secondary btn-sm" type="button" data-tk="import">Importar CSV</button></div></div></section>' +
     '<section id="tkList" aria-label="Lista de portafolios"></section><section id="tkDetail" hidden></section>';
 
   var $ = function (s) { return sec.querySelector(s); };

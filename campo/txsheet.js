@@ -208,13 +208,14 @@
       if (pl) pl.textContent = 'Precio por unidad' + (S.tk ? ' (' + ccy + ')' : '');
       /* solo hay cierres del último año: con una fecha más vieja se pide el precio en vez de decir que falta el activo */
       if (ph) ph.textContent = pa ? 'Cierre del ' + dShort(pa.date) + ': ' + cp(pa.currency, pa.px) : S.tk ? 'Sin cierre de mercado para esa fecha (solo hay el último año). Escribe el precio que pagaste.' : 'Elige un activo para ver su precio.';
-      if (fxr) { var show = RL ? (!!S.tk && ccy !== PCC) : (!!pa && pa.currency === 'USD'); fxr.hidden = !show; if (show) fxr.textContent = RL ? 'Se convierte a ' + PCC + ' con el tipo de cambio de esa fecha.' : 'Tipo de cambio del día: ' + nf2.format(pa.fx); }
+      /* con datos reales la conversión se explica UNA vez, bajo el campo de tipo de cambio (antes dos líneas decían lo mismo) */
+      if (fxr) { var show = !RL && !!pa && pa.currency === 'USD'; fxr.hidden = !show; if (show) fxr.textContent = 'Tipo de cambio del día: ' + nf2.format(pa.fx); }
       var fxw = $('[data-fxw]'); /* tipo de cambio propio: solo si el activo cotiza en otra moneda que el portafolio */
       if (fxw) {
         var fshow = !!S.tk && ccy !== PCC; fxw.hidden = !fshow;
         if (fshow) {
           var mk = pa ? T.rate(ccy, pa.idx) / T.rate(PCC, pa.idx) : 0, fh = $('[data-fxh]');
-          if (fh) fh.textContent = 'Déjalo vacío para usar el de mercado de esa fecha' + (mk > 0 ? ' (≈ ' + mk.toFixed(mk < 1 ? 4 : 2) + ')' : '') + '. Escríbelo si tu bróker aplicó otro: ' + PCC + ' por 1 ' + ccy + '.';
+          if (fh) fh.textContent = 'Se convierte a ' + PCC + ' con el de mercado de esa fecha' + (mk > 0 ? ' (≈ ' + mk.toFixed(mk < 1 ? 4 : 2) + ')' : '') + '. Si tu bróker aplicó otro, escríbelo: ' + PCC + ' por 1 ' + ccy + '.';
         }
       }
       if (hd) {

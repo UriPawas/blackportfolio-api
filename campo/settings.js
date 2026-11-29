@@ -1,7 +1,8 @@
 /* Campo · Ajustes (sección de la app, producción). Se carga después de datos.js y shell.js.
    Fase de solo lectura: presenta tu cuenta, plan y límites reales (D.user, D.plans, CampoTracker) y no simula ninguna acción.
    Lo que cambia datos sensibles (contraseña, verificación en dos pasos, facturación, exportar o eliminar datos) se hace en la versión anterior (main-clasico.html).
-   Preferencias reales y locales: tema (window.__campo.setTheme; clave campo-theme-pref), color del avatar (campo-tint) y restablecer el Inicio (window.__hub.reset).
+   Preferencias reales y locales: tema (window.__campo.setTheme; clave campo-theme-pref), color del avatar (campo-tint), moneda del consolidado
+   (el mismo selector del Inicio) y un acceso al modo edición del Inicio (CampoHub.edit). Un solo enlace a la versión anterior, al pie.
    Router de secciones (#inicio, #tracker, #mercados[/<símbolo>], #informes, #ajustes/<cat>) intacto; expone window.CampoSections y window.__settings = { open(cat), cats() }. */
 (function () {
   'use strict';
@@ -130,7 +131,7 @@
   function backBtn() { return '<button class="btn btn-ghost btn-sm st-back" type="button" data-act="stBack">' + ic('back') + 'Ajustes</button>'; }
   function ini() { return (S.name || EMAIL.split('@')[0] || '').trim().split(/\s+/).slice(0, 2).map(function (w) { return w.charAt(0); }).join('').toUpperCase() || '?'; }
   function cbtn(act, label, cls, extra) { return '<button type="button" class="btn ' + cls + '" data-act="' + act + '"' + (extra || '') + '><span class="lbl">' + label + '</span><i class="st-sp"></i></button>'; }
-  function classicLink(label, cls) { return '<a class="btn ' + (cls || 'btn-secondary') + '" href="' + CLASSIC + '">' + label + '</a>'; }
+  function classicLink(label) { return '<a class="lnk" href="' + CLASSIC + '">' + label + '</a>'; }
 
   function use(l, n, max) {
     var lim = parseInt(max, 10);
@@ -141,30 +142,27 @@
 
   function bCuenta() {
     var t = TINTS.map(function (x, i) { return '<button type="button" role="radio" class="st-tint" data-act="tint" data-i="' + i + '" aria-checked="' + (i === S.tint) + '" aria-label="' + x[0] + '" style="--t:' + x[1] + '"></button>'; }).join('');
-    var P = planOf(U.plan), us = usage();
     return backBtn() + ct('Cuenta') +
       card('stH-perfil', 'Perfil', 'Así apareces dentro de Portify.',
         '<div class="st-prof"><div class="st-av-w"><button type="button" class="st-av" id="stAv" data-act="av" aria-haspopup="true" aria-expanded="false" aria-label="Cambiar el color del avatar" style="--t:' + TINTS[S.tint][1] + '"><span data-b="ini">' + esc(ini()) + '</span>' + (U.photo ? '<img src="' + esc(U.photo) + '" alt="" width="64" height="64" referrerpolicy="no-referrer" decoding="async">' : '') + '</button>' +
         '<div class="st-pop" id="stPop" role="radiogroup" aria-label="Color del avatar" hidden>' + t + '</div></div>' +
         '<div class="st-prof-f"><div class="st-fld"><span class="st-lab">Nombre</span><div class="st-mail"><span class="st-mailv">' + (S.name ? esc(S.name) : 'Sin nombre') + '</span></div></div>' +
         '<div class="st-fld"><span class="st-lab">Correo</span><div class="st-mail"><span class="st-mailv">' + esc(EMAIL) + '</span></div></div></div></div>') +
-      card('stH-plan0', 'Plan y uso', 'Lo que tienes ahora frente a los límites de tu plan.',
-        row('Plan actual', P ? 'Hasta ' + esc(String(P.portfolios)) + ' portafolios y ' + esc(String(P.positions)) + ' posiciones por portafolio.' : null, '<span class="st-chip" data-k="acc">' + esc(U.plan || 'Sin dato') + '</span>') +
-        (P ? use('Portafolios', us.portfolios, P.portfolios) + use('Posiciones en tu portafolio más grande', us.positions, P.positions) : '')) +
-      card('stH-acc', 'Contraseña y datos de la cuenta', 'Por ahora se cambian en la versión anterior de la app.',
-        '<div class="st-actions">' + classicLink('Cambiar contraseña o datos de la cuenta') + '</div>');
+      /* el uso frente a los límites vive en Plan y facturación (antes estaba repetido aquí); aquí solo el plan y un enlace */
+      card('stH-plan0', 'Plan', null,
+        row('Plan actual', 'El uso frente a los límites está en Plan y facturación.', '<span class="st-chip" data-k="acc">' + esc(U.plan || 'Sin dato') + '</span>' + cbtn('goPlan', 'Ver plan y uso', 'btn-ghost btn-sm'))) +
+      card('stH-acc', 'Contraseña y datos de la cuenta', 'Por ahora se cambian en la versión anterior de la app (enlace al pie).', '');
   }
 
   function bSeguridad() {
     return backBtn() + ct('Seguridad') +
       card('stH-2fa', 'Verificación en dos pasos', 'Códigos de respaldo y dispositivos de confianza.',
-        '<p class="st-note">La verificación en dos pasos, los códigos de respaldo y los dispositivos de confianza se administran por ahora en la versión anterior de la app.</p>' +
-        '<div class="st-actions">' + classicLink('Abrir en la versión anterior') + '</div>') +
+        '<p class="st-note">La verificación en dos pasos, los códigos de respaldo y los dispositivos de confianza se administran por ahora en la versión anterior de la app (enlace al pie).</p>') +
       card('stH-ses', 'Sesión', null, row('Este dispositivo', 'Cierra tu sesión aquí. Tendrás que volver a entrar.', cbtn('logout', 'Cerrar sesión en este dispositivo', 'btn-secondary btn-sm')));
   }
 
   function bPlan() {
-    var P = planOf(U.plan);
+    var P = planOf(U.plan), us = usage();
     var cols = (D.plans || []).map(function (p) {
       var cur = P && p.name === P.name;
       return '<div class="st-pl"' + (cur ? ' data-cur' : '') + '><h3>' + esc(p.name) + (cur ? ' <span class="st-chip" data-k="acc">Tu plan</span>' : '') + '</h3><div class="st-pl-p num">' + (p.usd ? '$' + p.usd + ' <small>USD/mes</small>' : 'Gratis') + '</div>' +
@@ -174,26 +172,28 @@
     return backBtn() + ct('Plan y facturación') +
       card('stH-plan', 'Tu plan', null,
         '<div class="st-plan"><div><div class="st-plan-n">' + esc(U.plan || 'Sin dato') + ' <span class="st-chip" data-k="acc">Plan actual</span></div>' +
-        (P ? '<p class="st-sub">' + (isFinite(+P.portfolios) && isFinite(+P.positions) ? 'Hasta ' + esc(String(P.portfolios)) + ' portafolios y ' + esc(String(P.positions)) + ' posiciones por portafolio.' : 'Portafolios y posiciones ilimitados.') + '</p>' : '') + '</div>' +
-        '<div class="st-actions">' + classicLink('Administrar suscripción', 'btn-primary') + '</div></div>' +
-        '<p class="st-note">El método de pago, las facturas y los cambios de plan se administran en la versión anterior de la app.</p>') +
+        (P ? '<p class="st-sub">' + (isFinite(+P.portfolios) && isFinite(+P.positions) ? 'Hasta ' + esc(String(P.portfolios)) + ' portafolios y ' + esc(String(P.positions)) + ' posiciones por portafolio.' : 'Portafolios y posiciones ilimitados.') + '</p>' : '') + '</div></div>' +
+        (P ? use('Portafolios', us.portfolios, P.portfolios) + use('Posiciones en tu portafolio más grande', us.positions, P.positions) : '') +
+        '<p class="st-note">El método de pago, las facturas y los cambios de plan se administran por ahora en la versión anterior de la app (enlace al pie).</p>') +
       card('stH-tabla', 'Planes', 'Comparación de límites. Solo lectura.', '<div class="st-plans-w"><div class="st-plans">' + cols + '</div></div>');
   }
 
   function bPrefs() {
     return backBtn() + ct('Preferencias') +
       card('stH-tema', 'Tema', 'Se aplica al instante y se guarda en este navegador.', row('Apariencia', 'Sistema sigue el modo claro u oscuro de tu dispositivo.', '<div class="st-seg" id="stThemeSeg" role="group" aria-label="Tema"></div>')) +
-      card('stH-ccy', 'Moneda base', null, row('Moneda base', 'Los totales aparecen en pesos mexicanos.', '<span class="st-chip">MXN (pesos)</span>')) +
+      /* la moneda REAL del consolidado (la misma que el selector del Inicio y de Portafolios); antes era un texto fijo "MXN (pesos)" */
+      card('stH-ccy', 'Moneda de los totales', null, row('Inicio y lista de portafolios', 'Los totales consolidados se muestran en <span data-base>' + esc(ccyNow()) + '</span>. Cada portafolio conserva la suya.', '<div id="stCcy"></div>')) +
+      /* restablecer vive en el modo de edición del Inicio (donde se ve el resultado); aquí solo se llega a él */
       card('stH-inicio', 'Inicio', null,
-        row('Restablecer el Inicio', 'Vuelve a la disposición original de los widgets. Solo afecta a este navegador.', '<div id="stReset">' + cbtn('homeReset', 'Restablecer el Inicio', 'btn-secondary btn-sm') + '</div>'));
+        row('Widgets del Inicio', 'Muévelos, quítalos o vuelve a un preajuste desde «Editar inicio».', cbtn('homeEdit', 'Editar el Inicio', 'btn-secondary btn-sm')));
   }
 
   function bDatos() {
     return backBtn() + ct('Datos y privacidad') +
       card('stH-leg', 'Documentos', null, '<div class="st-links"><a href="privacy.html" target="_blank" rel="noopener">Aviso de privacidad</a><a href="terms.html" target="_blank" rel="noopener">Términos del servicio</a></div>') +
-      card('stH-mis', 'Tus datos', 'Exportar o eliminar tus datos se hace por ahora en la versión anterior.',
-        '<div class="st-actions">' + classicLink('Exportar o eliminar tus datos: en la versión anterior') + '</div>');
+      card('stH-mis', 'Tus datos', 'Exportar o eliminar tus datos se hace por ahora en la versión anterior de la app (enlace al pie).', '');
   }
+  function ccyNow() { var T = window.CampoTracker; return T && T.consolidatedCcy ? T.consolidatedCcy() : (D.base || 'MXN'); }
 
   var BUILD = { cuenta: bCuenta, seguridad: bSeguridad, plan: bPlan, preferencias: bPrefs, datos: bDatos };
 
@@ -201,9 +201,12 @@
   set.innerHTML = '<header class="st-head"><h1 tabindex="-1">Ajustes</h1><p class="asof">Cuenta, seguridad, plan y preferencias</p></header>' +
     '<div class="st-shell"><nav class="st-nav" aria-label="Categorías de ajustes"><i class="st-ind" aria-hidden="true"></i>' +
     CATS.map(function (c) { return '<button type="button" data-cat="' + c.id + '" aria-current="false">' + ic(c.icon) + '<span class="st-nav-t"><span>' + c.label + '</span><small>' + c.sub + '</small></span><span class="st-nav-ch">' + ic('chev') + '</span></button>'; }).join('') + '</nav>' +
-    '<div class="st-content">' + CATS.map(function (c) { return '<section class="st-cat" data-cat="' + c.id + '" aria-label="' + c.label + '" hidden>' + BUILD[c.id]() + '</section>'; }).join('') + '</div></div>';
+    '<div class="st-content">' + CATS.map(function (c) { return '<section class="st-cat" data-cat="' + c.id + '" aria-label="' + c.label + '" hidden>' + BUILD[c.id]() + '</section>'; }).join('') +
+    /* UN solo enlace a la versión anterior (antes uno por tarjeta, más el del menú lateral), al pie de cualquier categoría */
+    '<p class="st-old">Contraseña, verificación en dos pasos, suscripción y exportar tus datos siguen, por ahora, en la ' + classicLink('versión anterior de la app') + '.</p></div></div>';
   var nav = $('.st-nav', set), ind = $('.st-ind', set), navBtns = $$('.st-nav button', set), panels = {};
   $$('.st-cat', set).forEach(function (p) { panels[p.dataset.cat] = p; });
+  if (CP && CP.ccySeg) CP.ccySeg($('#stCcy'), 'todos');
   var themeSeg = mkSeg($('#stThemeSeg'), [{ v: 'light', l: 'Claro' }, { v: 'dark', l: 'Oscuro' }, { v: 'system', l: 'Sistema' }], 'dark', function (v) { applyPref(v); });
 
   /* ---- tema: claro / oscuro / sistema (Sistema sigue prefers-color-scheme en vivo) ---- */
@@ -397,17 +400,13 @@
   /* sesión */
   A.logout = function () { var l = doc.getElementById('logout'); if (l) l.click(); };
 
-  /* inicio: solo reinicia la disposición local de widgets */
-  A.homeReset = function () {
-    var h = $('#stReset'); h.innerHTML = '<div class="st-confirm" role="group" aria-label="Confirmar"><span>Se reemplaza la disposición actual del Inicio.</span><div class="st-actions">' + cbtn('homeResetNo', 'Cancelar', 'btn-ghost btn-sm') + cbtn('homeResetOk', 'Restablecer', 'btn-primary btn-sm') + '</div></div>'; fadeIn(h, 0); $('[data-act="homeResetNo"]', h).focus();
+  /* inicio: lleva al Inicio en modo edición, donde están Restablecer (con sus preajustes) y Deshacer */
+  A.homeEdit = function () {
+    navigate('', false, { st: 1 });
+    setTimeout(function () { try { if (window.CampoHub && window.CampoHub.edit) window.CampoHub.edit(true); } catch (e) { } }, reduce() ? 0 : 260);
   };
-  A.homeResetNo = function () { var h = $('#stReset'); h.innerHTML = cbtn('homeReset', 'Restablecer el Inicio', 'btn-secondary btn-sm'); $('[data-act="homeReset"]', h).focus(); };
-  A.homeResetOk = function () {
-    var ok = false;
-    try { if (window.__hub && window.__hub.reset) { window.__hub.reset('Inversor'); ok = true; } } catch (e) { }
-    A.homeResetNo();
-    if (ok) { toast('Inicio restablecido'); live('Inicio restablecido.'); } else toast('El Inicio todavía no está disponible.');
-  };
+  /* cuenta → plan y uso */
+  A.goPlan = function () { navigate('#ajustes/plan', mode() === 'split', { st: 1, stCat: mode() === 'stack' ? 1 : 0 }); };
 
   set.addEventListener('click', function (e) { var a = e.target.closest('[data-act]'); if (a && set.contains(a) && A[a.dataset.act]) A[a.dataset.act](a, e); });
 

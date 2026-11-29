@@ -31,6 +31,16 @@
 @media (hover: hover) { .hw-head > button:hover, .hw-mv > button:hover { background: var(--s2); color: var(--text); } }
 .hw-head > button:focus-visible, .hw-mv > button:focus-visible { outline: 2px solid var(--accent-ink); outline-offset: -2px; }
 .hw-head .hw-more { margin-right: 0; }
+/* "Ver detalle →": de la vista rápida a la pestaña equivalente de Portafolios */
+.hw-go { flex: none; display: inline-flex; align-items: center; gap: 4px; min-height: 44px; padding: 0 8px; border-radius: var(--r-sm); color: var(--accent-ink); font-size: 13px; font-weight: 600; text-decoration: none; white-space: nowrap; transition: background-color 150ms var(--ease-out); }
+.hw-go span { display: inline-block; transition: transform 150ms var(--ease-out); }
+@media (hover: hover) { .hw-go:hover { background: var(--s2); } .hw-go:hover span { transform: translateX(2px); } }
+.hw-go:focus-visible { outline: 2px solid var(--accent-ink); outline-offset: -2px; }
+.hw-go[hidden], .hub[data-edit] .hw-go { display: none; }
+@container (max-width: 330px) { .hw-go { width: 44px; justify-content: center; padding: 0; font-size: 0; } .hw-go span { font-size: 16px; } } /* angosto: solo la flecha (el nombre va en aria-label) */
+@media (prefers-reduced-motion: reduce) { .hw-go span { transition: none; } }
+/* widget en su estado vacío con alto compacto (cuenta sin posiciones): sin el alto mínimo de su gráfica */
+.hw[data-lean] .hw-body > * { min-height: 0; height: auto; }
 .hw .hw-grip, .hw .hw-x, .hw .hw-mv, .hw .hw-rs { display: none; } /* (0,2,0): le gana a `.hw-head button` (0,1,1) */
 .hub[data-edit] .hw-grip, .hub[data-edit] .hw-x { display: grid; }
 .hub[data-edit][data-cols="12"] .hw-rs { display: grid; }
