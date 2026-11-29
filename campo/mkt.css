@@ -28,7 +28,9 @@
 
 /* ---------- mercados de la landing ---------- */
 .mkt { min-width: 0; }
-.mkt-band { display: flex; gap: 8px; overflow-x: auto; padding: 4px 4px 10px; margin: 0 -4px; scroll-snap-type: x proximity; scrollbar-width: thin; overscroll-behavior-x: contain; }
+/* position: relative hace a la tira bloque contenedor de los .sr absolutos de cada precio; sin ella escapan del recorte del
+   desplazamiento y en móvil ensanchan la página entera (#mercados medía 1502 px a 375) */
+.mkt-band { position: relative; display: flex; gap: 8px; overflow-x: auto; padding: 4px 4px 10px; margin: 0 -4px; scroll-snap-type: x proximity; scrollbar-width: thin; overscroll-behavior-x: contain; }
 .mkc {
   flex: 1 0 160px; scroll-snap-align: start; scroll-margin-inline: 8px; display: grid; gap: 4px; justify-items: start; align-content: start; text-align: left;
   padding: 12px; min-height: 44px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--s1); color: var(--text);
