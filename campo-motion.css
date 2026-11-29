@@ -6,11 +6,12 @@
 @property --mo-a { syntax: '<angle>'; inherits: false; initial-value: 0deg; }
 
 /* ---------- Marquee (magicui/marquee): cinta de cotizaciones bajo el héroe. Espacio reservado aunque no haya JS ---------- */
-.tape { max-width: var(--maxw); margin: var(--s-6) auto 0; padding: 0 var(--gutter); height: 44px; display: flex; align-items: center; gap: 12px; }
+.tape { max-width: var(--maxw); margin: var(--s-6) auto 0; padding: 0 var(--pad-r, var(--gutter)) 0 var(--pad-l, var(--gutter)); height: 44px; display: flex; align-items: center; gap: 16px; }
 .tape-lab { flex: none; font-size: 12px; font-weight: 600; color: var(--text-3); padding: 4px 10px; border: 1px solid var(--line); border-radius: var(--r-pill); background: var(--s1); white-space: nowrap; }
 .tape-lab:empty { display: none; }
 .tape-vp { flex: 1; min-width: 0; height: 100%; overflow: hidden; display: flex; align-items: center; border-block: 1px solid var(--line); --gap: 28px;
-  -webkit-mask-image: linear-gradient(90deg, transparent, #000 7%, #000 93%, transparent); mask-image: linear-gradient(90deg, transparent, #000 7%, #000 93%, transparent); }
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 72px, #000 calc(100% - 48px), transparent); mask-image: linear-gradient(90deg, transparent, #000 72px, #000 calc(100% - 48px), transparent); }
+/* la insignia queda separada de la cinta: las cotizaciones se desvanecen 72 px antes de llegar a ella (antes parecía tapar "S&P 500") */
 .tp-g { display: flex; flex: none; gap: var(--gap); padding-right: var(--gap); }
 .tp-i { display: inline-flex; align-items: baseline; gap: 8px; white-space: nowrap; font-size: 13px; }
 .tp-n { color: var(--text-2); font-weight: 500; }
@@ -44,7 +45,7 @@
 
   /* ---------- Aurora Background (aceternity/aurora-background): la malla índigo del héroe deriva muy despacio ---------- */
   .js-motion .hero { position: relative; isolation: isolate; }
-  .js-motion .hero::before { content: ""; position: absolute; z-index: -1; pointer-events: none; top: -96px; left: 50%; width: 100vw; height: 860px; margin-left: -50vw;
+  .js-motion .hero::before { content: ""; position: absolute; z-index: -1; pointer-events: none; top: -96px; left: 50%; width: var(--vw, 100vw); height: 860px; margin-left: calc(var(--vw, 100vw) / -2);
     background: radial-gradient(38% 46% at 26% 28%, color-mix(in srgb, var(--accent) 9%, transparent), transparent 70%),
                 radial-gradient(30% 40% at 74% 62%, color-mix(in srgb, var(--accent) 6%, transparent), transparent 70%);
     -webkit-mask-image: linear-gradient(#000 55%, transparent); mask-image: linear-gradient(#000 55%, transparent);
@@ -120,7 +121,7 @@
 /* ---------- acceso (login.html, registro.html): solo CSS ---------- */
 @media (prefers-reduced-motion: no-preference) {
   .acc .acc-form { animation: mo-card 420ms var(--ease-out) backwards 60ms; }
-  .acc .acc-visual, .access--reg .acc-intro { animation: mo-in 420ms var(--ease-out) backwards 160ms; }
+  .access--reg .acc-intro { animation: mo-in 420ms var(--ease-out) backwards 160ms; } /* el panel de Mercados del login ya no entra desde opacidad 0: se ve desde el primer cuadro */
   @keyframes mo-card { from { opacity: 0; transform: translateY(10px) scale(0.99); } }
   .acc input[aria-invalid="true"], .acc .form-row.has-error input, .acc .consent.is-missing input { animation: mo-shake 320ms var(--ease-out); }
   @keyframes mo-shake { 25% { transform: translateX(-4px); } 50% { transform: translateX(3px); } 75% { transform: translateX(-1.5px); } 100% { transform: none; } }
@@ -142,7 +143,7 @@
 /* héroe: la aurora WebGL sustituye a la CSS. Vive alrededor y detrás de la tarjeta, que queda como superficie esmerilada */
 .hero.sh-on { position: relative; isolation: isolate; }
 .js-motion .hero.sh-on::before { display: none; }
-.sh-hero { z-index: -1; top: -96px; left: 50%; width: 100vw; margin-left: -50vw; height: calc(100% + 240px);
+.sh-hero { z-index: -1; top: -96px; left: 50%; width: var(--vw, 100vw); margin-left: calc(var(--vw, 100vw) / -2); height: calc(100% + 240px);
   -webkit-mask-image: radial-gradient(95% 85% at 66% 38%, #000 28%, transparent 76%); mask-image: radial-gradient(95% 85% at 66% 38%, #000 28%, transparent 76%); }
 .hero.sh-on .hero-stage { background: color-mix(in srgb, var(--s1) 84%, transparent); -webkit-backdrop-filter: blur(20px) saturate(1.1); backdrop-filter: blur(20px) saturate(1.1); }
 :root[data-theme="dark"] .hero.sh-on .hero-stage { background: color-mix(in srgb, var(--s1) 80%, transparent); }
@@ -175,7 +176,8 @@
 
 /* banda de Planes: seda a todo lo ancho, desvanecida arriba y abajo */
 #plans.sh-on { position: relative; isolation: isolate; }
-.sh-band { z-index: -1; top: 0; left: 50%; width: 100vw; margin-left: -50vw; height: calc(100% + 64px);
+/* --vw (campo-landing.js): ancho sin la barra de desplazamiento; con 100vw el fondo rebasaba la página en Windows */
+.sh-band { z-index: -1; top: 0; left: 50%; width: var(--vw, 100vw); margin-left: calc(var(--vw, 100vw) / -2); height: calc(100% + 64px);
   -webkit-mask-image: linear-gradient(transparent, #000 24%, #000 76%, transparent); mask-image: linear-gradient(transparent, #000 24%, #000 76%, transparent); }
 
 /* pie: líneas de flujo + resplandor + grano */
@@ -249,6 +251,7 @@
 @media (min-width: 900px) {
   #seguridad { position: relative; }
   .mo-shield { display: block; position: absolute; right: var(--gutter); top: calc(var(--s-8) - 8px); width: 132px; height: 150px; overflow: visible; color: var(--accent-ink); pointer-events: none; }
+  #seguridad .sec-head { padding-right: 156px; } /* el texto no pasa por debajo del escudo (entre 900 y 1050 px lo invadía) */
 }
 .mo-shield .sp { transform-box: fill-box; transform-origin: 50% 50%; }
 .mo-shield .s-out { fill: color-mix(in srgb, var(--accent) 8%, transparent); stroke: currentColor; stroke-width: 2; }

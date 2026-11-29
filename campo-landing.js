@@ -20,6 +20,33 @@
   function deltaHTML(v, text) { return sdelta(v > 0 ? 'gain' : v < 0 ? 'loss' : 'flat', v, text); }
   function delta(el, v, text) { el.className = 'delta ' + (v > 0 ? 'gain' : v < 0 ? 'loss' : 'flat'); el.innerHTML = '<i class="arw" aria-hidden="true">' + (v > 0 ? '▲' : v < 0 ? '▼' : '▪') + '</i><span>' + text + '</span>'; }
 
+  /* ================= barra de navegación fija y menú de secciones (≤860 px) ================= */
+  (function nav() {
+    var bar = $('.nav'), btn = $('#navMenu'), links = $('#navLinks'); if (!bar) return;
+    /* --vw: ancho útil sin la barra de desplazamiento (en Windows 100vw la incluye y los fondos a sangre la rebasaban) */
+    function vw() { root.style.setProperty('--vw', root.clientWidth + 'px'); }
+    vw(); if ('ResizeObserver' in window) new ResizeObserver(vw).observe(root); else addEventListener('resize', vw);
+    /* despegada del tope: fondo esmerilado y línea (un centinela de 1 px en vez de leer scrollY en cada evento) */
+    var sent = doc.createElement('i'); sent.setAttribute('aria-hidden', 'true'); sent.style.cssText = 'position:absolute;top:0;left:0;width:1px;height:1px;pointer-events:none';
+    doc.body.prepend(sent);
+    if ('IntersectionObserver' in window) new IntersectionObserver(function (es) { bar.classList.toggle('is-stuck', !es[es.length - 1].isIntersecting); }).observe(sent);
+    else bar.classList.add('is-stuck');
+    if (!btn || !links) return;
+    var narrow = matchMedia('(max-width: 860px)');
+    function setOpen(open, focusBtn) {
+      bar.classList.toggle('is-open', open); btn.setAttribute('aria-expanded', String(open));
+      btn.setAttribute('aria-label', open ? 'Cerrar menú de secciones' : 'Abrir menú de secciones');
+      if (open) { var f = $('a', links); if (f) f.focus({ preventScroll: true }); } else if (focusBtn) btn.focus({ preventScroll: true });
+    }
+    btn.addEventListener('click', function () { setOpen(!bar.classList.contains('is-open')); });
+    links.addEventListener('click', function (e) { if (e.target.closest('a') && narrow.matches) setOpen(false); });
+    doc.addEventListener('keydown', function (e) { if (e.key === 'Escape' && bar.classList.contains('is-open')) { e.preventDefault(); setOpen(false, true); } });
+    doc.addEventListener('pointerdown', function (e) { if (bar.classList.contains('is-open') && !bar.contains(e.target)) setOpen(false); });
+    /* el foco que sale del panel (Tab al final) lo cierra, como un menú desplegable */
+    bar.addEventListener('focusout', function (e) { if (bar.classList.contains('is-open') && e.relatedTarget && !bar.contains(e.relatedTarget)) setOpen(false); });
+    narrow.addEventListener('change', function () { if (!narrow.matches) setOpen(false); });
+  })();
+
   /* ================= curvas, ticker de cuadros, interpolación ================= */
   function bez(x1, y1, x2, y2) {
     return function (t) {
@@ -807,15 +834,23 @@
       var r = doc.createElement('i'); r.className = 'sr-rule'; r.setAttribute('aria-hidden', 'true'); h.appendChild(r);
       on(h, secHead);
     });
-    on($('#lpChart .cv-wrap'), function (el) { run(el, [{ clipPath: 'inset(0 100% 0 0)' }, { clipPath: 'inset(0 0 0 0)' }], { d: 1100, delay: 100 }, 'clip-path'); });
+    /* barrido de izquierda a derecha solo sobre el área de trazado: el eje de porcentajes (los 50 px de la derecha) está desde el
+       principio. Con el inset rectangular de antes, a medio camino el eje se veía cortado (+3, +2, +1). El polígono es el área
+       barrida más la franja del eje, unidas por el borde inferior (sin área entre ambas). */
+    on($('#lpChart .cv-wrap'), function (el) {
+      var ax = 'calc(100% - 50px)', poly = function (a) { return 'polygon(0 0, ' + a + ' 0, ' + a + ' 100%, ' + ax + ' 100%, ' + ax + ' 0, 100% 0, 100% 100%, 0 100%)'; };
+      run(el, [{ clipPath: poly('0px') }, { clipPath: poly(ax) }], { d: 1100, delay: 100 }, 'clip-path');
+    });
     on($('.caps'), function (c) {
       $$('.cap', c).forEach(function (p, i) { run(p, [{ opacity: 0, transform: 'translateY(10px)' }, { opacity: 1, transform: 'none' }], { d: 520, delay: i * 80, e: OUT }, 'transform, opacity'); });
     });
     on($('#ladder'), function (l) {
       $$('.plan', l).forEach(function (p, i) { run(p, [{ clipPath: 'inset(100% -24px -24px -24px)' }, { clipPath: 'inset(-24px -24px -24px -24px)' }], { d: 650, delay: i * 70 }, 'clip-path'); });
     });
+    /* filas de "Qué incluye": aparecen completas (opacidad + desplazamiento corto). El barrido con clip-path dejaba palabras
+       cortadas a medio camino ("Alerta", "API y v", "No in"). */
     on($('#compare'), function (c) {
-      $$('.crow', c).forEach(function (r, i) { run(r, [{ clipPath: 'inset(0 100% 0 -1px)' }, { clipPath: 'inset(0 -1px 0 -1px)' }], { d: 600, delay: Math.min(i, 8) * 70 }, 'clip-path'); });
+      $$('.crow', c).forEach(function (r, i) { run(r, [{ opacity: 0, transform: 'translateY(6px)' }, { opacity: 1, transform: 'none' }], { d: 420, delay: Math.min(i, 8) * 45, e: OUT }, 'transform, opacity'); });
     });
     /* barra de lectura: con scroll-timeline en CSS; respaldo con scroll */
     var bar = doc.createElement('i'); bar.className = 'sr-prog'; bar.setAttribute('aria-hidden', 'true'); doc.body.appendChild(bar);
