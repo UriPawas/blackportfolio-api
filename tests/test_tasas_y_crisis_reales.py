@@ -1,0 +1,113 @@
+"""Tasas e inflación reales y crisis reproducidas (lista 1.3 de la auditoría matemática, nov-2026).
+
+- /api/risk-free-rate?currency=MXN responde con Cetes 28 (SF60633) y cae a la TIIE si la serie no es la esperada;
+  sin parámetro sigue respondiendo la TIIE (clientes viejos que la rotulan así).
+- /api/inflation: UDIS (MXN), FRED T10YIE (USD), meta del banco central (resto).
+- /api/stress-replay: lo que hizo cada emisora en cada crisis, o null si aún no cotizaba.
+Ninguna prueba sale a internet."""
+import calendar
+import time
+from types import SimpleNamespace
+
+import pytest
+from fastapi.testclient import TestClient
+
+import api
+
+
+def _bmx(titulo, datos):
+    return {"bmx": {"series": [{"idSerie": "X", "titulo": titulo, "datos": [{"fecha": f, "dato": d} for f, d in datos]}]}}
+
+
+def _ts(iso):
+    return calendar.timegm(time.strptime(iso, "%Y-%m-%d"))
+
+
+@pytest.fixture
+def red(monkeypatch):
+    """`rutas`: lista de (subcadena de la URL, respuesta). La primera que coincide contesta."""
+    estado = SimpleNamespace(rutas=[], llamadas=[])
+
+    def get(url, params=None, headers=None, timeout=None):
+        estado.llamadas.append(url)
+        for frag, resp in estado.rutas:
+            if frag in url:
+                if isinstance(resp, int):
+                    return SimpleNamespace(status_code=resp, json=lambda: {}, text="")
+                if isinstance(resp, str):
+                    return SimpleNamespace(status_code=200, text=resp, json=lambda: {})
+                return SimpleNamespace(status_code=200, json=lambda r=resp: r, text="")
+        return SimpleNamespace(status_code=500, json=lambda: {}, text="")
+
+    monkeypatch.setattr(api._HTTP_SESSION, "get", get)
+    for c in (api._RFR_CACHE, api._INFL_CACHE, api._REPLAY_CACHE, api._TIIE_CACHE_V2):
+        c._store.clear()
+    return estado
+
+
+@pytest.fixture
+def client():
+    return TestClient(api.app)
+
+
+def test_mxn_usa_cetes_28(client, red):
+    red.rutas = [("SF60633", _bmx("Cetes a 28 días, tasa de rendimiento", [("19/11/2026", "6.19"), ("26/11/2026", "6.20")]))]
+    j = client.get("/api/risk-free-rate?currency=MXN").json()
+    assert j["rate"] == 6.20 and j["label"].startswith("Cetes 28") and j["date"] == "2026-11-26"
+
+
+def test_serie_equivocada_cae_a_tiie(client, red):
+    red.rutas = [("SF60633", _bmx("Reservas internacionales", [("26/11/2026", "6.5")])),
+                 ("SF43783", _bmx("TIIE 28", [("27/11/2026", "6.6353")]))]
+    j = client.get("/api/risk-free-rate?currency=MXN").json()
+    assert j["rate"] == 6.6353 and "TIIE" in j["label"]
+
+
+def test_sin_parametro_sigue_siendo_tiie(client, red):
+    red.rutas = [("SF43783", _bmx("TIIE 28", [("27/11/2026", "6.6353")]))]
+    j = client.get("/api/risk-free-rate").json()
+    assert "TIIE" in j["label"] and not any("SF60633" in u for u in red.llamadas)
+
+
+def test_historia_de_cetes(client, red):
+    red.rutas = [("SF60633/datos/oportuno", _bmx("Cetes a 28 días", [("26/11/2026", "6.20")])),
+                 ("SF60633/datos/", _bmx("Cetes a 28 días", [("05/12/2025", "7.10"), ("N/E", "N/E"), ("26/11/2026", "6.20")]))]
+    j = client.get("/api/risk-free-rate?currency=MXN&history=1").json()
+    assert j["rate"] == 6.20 and j["history"] == [["2025-12-05", 7.10], ["2026-11-26", 6.20]]
+
+
+def test_inflacion_mxn_por_udis(client, red):
+    dias = [time.strftime("%d/%m/%Y", time.gmtime(_ts("2025-10-20") + k * 86400)) for k in range(400)]
+    # UDI que crece 4 % anual compuesto día a día
+    red.rutas = [("SP68257", _bmx("Valor de UDIS", [(d, str(8.0 * 1.04 ** (k / 365))) for k, d in enumerate(dias)]))]
+    j = client.get("/api/inflation?currency=MXN").json()
+    assert j["source"] == "banxico" and abs(j["rate"] - 4.0) < 0.02
+
+
+def test_inflacion_usd_breakeven_fred(client, red):
+    red.rutas = [("fredgraph", "observation_date,T10YIE\n2026-11-25,2.12\n2026-11-26,\n2026-11-27,2.15\n")]
+    j = client.get("/api/inflation?currency=USD").json()
+    assert j["rate"] == 2.15 and "T10YIE" in j["label"]
+
+
+def test_inflacion_otras_monedas_es_referencia(client, red):
+    j = client.get("/api/inflation?currency=EUR").json()
+    assert j["rate"] == 2.0 and j["source"] == "reference"
+
+
+def _chart(fechas_valores):
+    return {"chart": {"result": [{"meta": {"gmtoffset": 0}, "timestamp": [_ts(d) for d, _ in fechas_valores],
+                                  "indicators": {"quote": [{"close": [v for _, v in fechas_valores]}],
+                                                 "adjclose": [{"adjclose": [v for _, v in fechas_valores]}]}}]}}
+
+
+def test_replay_por_emisora_y_null_si_no_cotizaba(client, red):
+    viejo = [("2008-08-29", 100.0), ("2009-03-09", 53.0), ("2020-02-19", 300.0), ("2020-03-23", 200.0), ("2021-12-31", 400.0), ("2022-12-30", 320.0)]
+    nuevo = [("2014-09-17", 10.0), ("2020-02-19", 9.0), ("2020-03-23", 6.0), ("2021-12-31", 40.0), ("2022-12-30", 16.0)]
+    red.rutas = [("VIEJO", _chart(viejo)), ("NUEVO", _chart(nuevo)), ("NOEXISTE", 404)]
+    j = client.get("/api/stress-replay?symbols=VIEJO,NUEVO,NOEXISTE,<script>").json()
+    s = j["symbols"]
+    assert set(s) == {"VIEJO", "NUEVO", "NOEXISTE"}  # el símbolo con caracteres raros se descarta
+    assert s["VIEJO"]["r"] == {"gfc": -0.47, "covid": round(200 / 300 - 1, 5), "y2022": -0.2}
+    assert s["NUEVO"]["r"]["gfc"] is None and s["NUEVO"]["r"]["y2022"] == -0.6
+    assert s["NOEXISTE"]["first"] is None and j["windows"]["covid"] == {"start": "2020-02-19", "end": "2020-03-23"}

@@ -2298,8 +2298,64 @@ _RFR_STATIC = {
     "AUD": (3.60, "AONIA (referencia)"),
     "BRL": (14.75, "CDI (referencia)"),
 }
-_RFR_CACHE = _TTLCache(maxsize=10, ttl=21600)  # 6 h — tasas por divisa
+_RFR_CACHE = _TTLCache(maxsize=20, ttl=21600)  # 6 h — tasas por divisa (y su historia)
 _ALL_CACHES.append(_RFR_CACHE)
+
+
+def _banxico(serie: str, start: str = None, end: str = None):
+    """(título, [(fecha ISO, valor)]) de una serie del SIE, o None. Los "N/E" se saltan.
+    El título vuelve para que quien llama compruebe que la serie es la que cree (un ID mal puesto
+    con valores de rango creíble pasaría desapercibido)."""
+    path = f"/series/{serie}/datos/{start}/{end}" if start and end else f"/series/{serie}/datos/oportuno"
+    try:
+        res = _HTTP_SESSION.get(BANXICO_BASE + path, headers={"Bmx-Token": BANXICO_TOKEN, "Accept": "application/json"}, timeout=8)
+        if res.status_code != 200:
+            return None
+        s = res.json()["bmx"]["series"][0]
+        pts = []
+        for d in s.get("datos") or []:
+            try:
+                dd, mm, yy = str(d["fecha"]).split("/")
+                pts.append((f"{yy}-{mm}-{dd}", float(str(d["dato"]).replace(",", ""))))
+            except (KeyError, ValueError):
+                continue
+        pts.sort()
+        return str(s.get("titulo") or ""), pts
+    except Exception:
+        return None
+
+
+def _rfr_cetes():
+    """Cetes a 28 días, subasta semanal (SF60633 en el catálogo del SIE): la tasa libre de riesgo en
+    pesos. La TIIE es interbancaria (lleva riesgo de crédito bancario) y queda de respaldo."""
+    b = _banxico("SF60633")
+    if b and "cetes" in b[0].lower() and b[1] and 0 < b[1][-1][1] < 60:
+        iso, v = b[1][-1]
+        return {"rate": v, "label": "Cetes 28 días (Banxico)", "date": iso, "source": "banxico", "currency": "MXN"}
+    return _rfr_mxn()
+
+
+def _rfr_history(cur: str):
+    """[[fecha ISO, % anual]] del último año: subastas de Cetes 28 (MXN) o cierres de ^IRX (USD).
+    Sirve para que el Sharpe use la tasa que estuvo vigente en el periodo y no la de hoy."""
+    if cur == "MXN":
+        hoy = _time_module.strftime("%Y-%m-%d", _time_module.gmtime())
+        ini = _time_module.strftime("%Y-%m-%d", _time_module.gmtime(_time_module.time() - 400 * 86400))
+        b = _banxico("SF60633", ini, hoy)
+        if b and "cetes" in b[0].lower():
+            return [[d, v] for d, v in b[1] if 0 < v < 60]
+        return []
+    if cur == "USD":
+        try:
+            res = _HTTP_SESSION.get(_YF_CHART_URL + quote("^IRX", safe=""), params={"range": "1y", "interval": "1d"}, timeout=(3, 8))
+            if res.status_code != 200:
+                return []
+            r = ((res.json().get("chart") or {}).get("result") or [{}])[0]
+            ts, cl = r.get("timestamp") or [], ((r.get("indicators") or {}).get("quote") or [{}])[0].get("close") or []
+            return [[_time_module.strftime("%Y-%m-%d", _time_module.gmtime(t)), round(float(c), 3)] for t, c in zip(ts, cl) if isinstance(c, (int, float)) and 0 <= c < 25]
+        except Exception:
+            return []
+    return []
 
 
 def _rfr_mxn():
@@ -2343,19 +2399,31 @@ def _rfr_env(currency: str, default: float) -> float:
 
 
 @app.get("/api/risk-free-rate")
-def risk_free_rate(currency: str = "MXN"):
+def risk_free_rate(currency: Optional[str] = None, history: int = 0):
     """
     Tasa libre de riesgo anual, en porcentaje, para la divisa pedida.
 
     Sin parámetro devuelve MXN (TIIE 28 de Banxico), que es lo que respondía
-    antes: un cliente viejo sigue recibiendo exactamente lo mismo.
+    antes: un cliente viejo (markowitz.js, topdown.js, que la rotulan "TIIE")
+    sigue recibiendo exactamente lo mismo. Con currency=MXN se responde con los
+    Cetes a 28 días, y la TIIE queda de respaldo. Con history=1 se agrega la
+    serie del último año (MXN y USD; vacía en las demás).
     """
+    if currency is None:
+        return _rfr_mxn()
     cur = (currency or "MXN").strip().upper()[:3]
-    cached = _RFR_CACHE.get(cur)
+    key = cur + ("|h" if history else "")
+    cached = _RFR_CACHE.get(key)
     if cached is not None:
         return cached
+    if history:
+        out = dict(risk_free_rate(cur, 0))
+        out["history"] = _rfr_history(cur)
+        if out.get("source") != "fallback":
+            _RFR_CACHE.set(key, out)
+        return out
     if cur == "MXN":
-        out = _rfr_mxn()
+        out = _rfr_cetes()
     elif cur == "USD":
         out = _rfr_usd()
     elif cur in _RFR_STATIC:
@@ -2367,8 +2435,152 @@ def risk_free_rate(currency: str = "MXN"):
         # la de otro país, que es justo el error que este cambio corrige.
         out = {"rate": 0.0, "label": f"Sin tasa de referencia para {cur}", "date": None,
                "source": "none", "currency": cur}
-    _RFR_CACHE.set(cur, out)
+    if out.get("source") != "fallback":  # un fallo de la fuente no se fija 6 horas
+        _RFR_CACHE.set(cur, out)
     return out
+
+
+# ── Inflación por divisa (Monte Carlo y Metas en "pesos de hoy") ─────────────
+# Antes la app suponía 3.8 % (MXN) y 2.7 % (USD) fijos. MXN: variación de las
+# UDIS en los últimos 12 meses (SP68257; la UDI sigue al INPC día a día). USD:
+# inflación implícita a 10 años de los bonos del Tesoro (FRED T10YIE, CSV
+# público sin llave). Las demás divisas: la meta de su banco central, rotulada
+# como referencia y sobreescribible por entorno (INFL_EUR…).
+_INFL_STATIC = {
+    "EUR": (2.0, "Meta del BCE (referencia)"),
+    "GBP": (2.0, "Meta del Banco de Inglaterra (referencia)"),
+    "CAD": (2.0, "Meta del Banco de Canadá (referencia)"),
+    "JPY": (2.0, "Meta del Banco de Japón (referencia)"),
+    "CHF": (1.0, "Rango del BNS, 0 a 2 % (referencia)"),
+    "AUD": (2.5, "Meta del RBA, 2 a 3 % (referencia)"),
+    "BRL": (3.0, "Meta del Banco Central de Brasil (referencia)"),
+}
+_INFL_CACHE = _TTLCache(maxsize=20, ttl=43200)  # 12 h
+_ALL_CACHES.append(_INFL_CACHE)
+
+
+def _infl_env(cur: str, default: float) -> float:
+    try:
+        return float(os.environ.get(f"INFL_{cur}", "") or default)
+    except (TypeError, ValueError):
+        return default
+
+
+def _infl_mxn():
+    hoy = _time_module.strftime("%Y-%m-%d", _time_module.gmtime())
+    ini = _time_module.strftime("%Y-%m-%d", _time_module.gmtime(_time_module.time() - 400 * 86400))
+    b = _banxico("SP68257", ini, hoy)
+    if b and "udi" in b[0].lower() and len(b[1]) > 300:
+        import calendar as _cal
+        d1, v1 = b[1][-1]
+        d0 = _time_module.strftime("%Y-%m-%d", _time_module.gmtime(_cal.timegm(_time_module.strptime(d1, "%Y-%m-%d")) - 365 * 86400))
+        base = [v for d, v in b[1] if d <= d0]
+        if base and base[-1] > 0:
+            rate = round((v1 / base[-1] - 1) * 100, 2)
+            if -5 < rate < 50:
+                return {"rate": rate, "label": "Inflación de los últimos 12 meses (UDIS, Banxico)", "date": d1, "source": "banxico", "currency": "MXN"}
+    return {"rate": 3.0, "label": "Meta de Banxico (referencia)", "date": None, "source": "fallback", "currency": "MXN"}
+
+
+def _infl_usd():
+    try:
+        # solo los últimos ~40 días (el CSV completo trae desde 2003 y FRED tarda en mandarlo)
+        desde = _time_module.strftime("%Y-%m-%d", _time_module.gmtime(_time_module.time() - 40 * 86400))
+        # FRED deja colgada la petición que se presenta como navegador ("Mozilla/5.0", el agente de la sesión): agente de cliente genérico
+        res = _HTTP_SESSION.get("https://fred.stlouisfed.org/graph/fredgraph.csv", params={"id": "T10YIE", "cosd": desde},
+                                headers={"User-Agent": "rates-client/1.0"}, timeout=(3, 8))
+        if res.status_code == 200:
+            filas = [ln.split(",") for ln in res.text.strip().splitlines()[1:]]
+            vals = [(f[0], float(f[1])) for f in filas if len(f) == 2 and f[1].strip() not in ("", ".")]
+            if vals and -2 < vals[-1][1] < 15:
+                return {"rate": vals[-1][1], "label": "Inflación implícita a 10 años (FRED T10YIE)", "date": vals[-1][0], "source": "fred", "currency": "USD"}
+    except Exception:
+        pass
+    return {"rate": 2.0, "label": "Meta de la Fed (referencia)", "date": None, "source": "fallback", "currency": "USD"}
+
+
+@app.get("/api/inflation")
+def inflation(currency: str = "MXN"):
+    """Inflación anual esperada, en porcentaje, para la divisa pedida."""
+    cur = (currency or "MXN").strip().upper()[:3]
+    cached = _INFL_CACHE.get(cur)
+    if cached is not None:
+        return cached
+    if cur == "MXN":
+        out = _infl_mxn()
+    elif cur == "USD":
+        out = _infl_usd()
+    elif cur in _INFL_STATIC:
+        r, label = _INFL_STATIC[cur]
+        out = {"rate": _infl_env(cur, r), "label": label, "date": None, "source": "reference", "currency": cur}
+    else:
+        out = {"rate": 2.0, "label": f"Sin dato para {cur}: 2 % de referencia", "date": None, "source": "none", "currency": cur}
+    if out.get("source") != "fallback":
+        _INFL_CACHE.set(cur, out)
+    return out
+
+
+# ── Crisis reales para las pruebas de estrés ─────────────────────────────────
+# El escenario aplicaba betas por clase a choques de índice, y a lo que no
+# existía (Bitcoin y FIBRAs en 2008) un número supuesto, sin avisar. Aquí se
+# devuelve, por emisora, lo que de verdad hizo en cada ventana (precio ajustado
+# por dividendos y splits, en su moneda), o null si aún no cotizaba: el cliente
+# rotula esas posiciones como "proyectadas por factores".
+_REPLAY_WINDOWS = {
+    "gfc": ("2008-09-01", "2009-03-09"),
+    "covid": ("2020-02-19", "2020-03-23"),
+    "y2022": ("2021-12-31", "2022-12-30"),
+}
+_REPLAY_P1, _REPLAY_P2 = 1217980800, 1673395200  # 2008-08-06 … 2023-01-11
+_REPLAY_CACHE = _TTLCache(maxsize=500, ttl=86400)
+_ALL_CACHES.append(_REPLAY_CACHE)
+
+
+def _replay_symbol(sym: str) -> dict:
+    cached = _REPLAY_CACHE.get(sym)
+    if cached is not None:
+        return cached
+    out = {"first": None, "r": {k: None for k in _REPLAY_WINDOWS}}
+    try:
+        res = _HTTP_SESSION.get(_YF_CHART_URL + quote(sym, safe=""), timeout=(3, 15),
+                                params={"period1": _REPLAY_P1, "period2": _REPLAY_P2, "interval": "1d", "events": "div,splits"})
+        if res.status_code != 200:
+            if res.status_code == 404:
+                _REPLAY_CACHE.set(sym, out)  # no existe: no se vuelve a preguntar en 24 h
+            return out
+        r = ((res.json().get("chart") or {}).get("result") or [None])[0] or {}
+        ind = r.get("indicators") or {}
+        adj = ((ind.get("adjclose") or [{}])[0] or {}).get("adjclose") or ((ind.get("quote") or [{}])[0] or {}).get("close") or []
+        off = int((r.get("meta") or {}).get("gmtoffset") or 0)
+        pts = [(_time_module.strftime("%Y-%m-%d", _time_module.gmtime(t + off)), float(v))
+               for t, v in zip(r.get("timestamp") or [], adj) if isinstance(v, (int, float)) and v > 0]
+    except Exception:
+        return out
+    if pts:
+        out["first"] = pts[0][0]
+        for k, (a, b) in _REPLAY_WINDOWS.items():
+            if pts[0][0] > a:
+                continue  # aún no cotizaba al empezar la crisis
+            pa = [v for d, v in pts if d <= a][-1]
+            pb_all = [(d, v) for d, v in pts if d <= b]
+            if pb_all and pb_all[-1][0] >= a:
+                out["r"][k] = round(pb_all[-1][1] / pa - 1, 5)
+    _REPLAY_CACHE.set(sym, out)
+    return out
+
+
+@app.get("/api/stress-replay")
+@limiter.limit("10/minute")
+def stress_replay(request: Request, symbols: str = ""):
+    """{windows: {id: {start, end}}, symbols: {SYM: {first, r: {id: rendimiento | null}}}}."""
+    syms = [s for s in dict.fromkeys(x.strip().upper() for x in (symbols or "").split(","))
+            if s and len(s) <= 20 and all(c.isalnum() or c in "^.-=_" for c in s)][:40]
+    res = {}
+    if syms:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=min(6, len(syms))) as pool:
+            res = dict(zip(syms, pool.map(_replay_symbol, syms)))
+    return {"windows": {k: {"start": a, "end": b} for k, (a, b) in _REPLAY_WINDOWS.items()}, "symbols": res}
 
 
 @app.get("/api/news/{symbol}")
