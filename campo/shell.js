@@ -65,11 +65,17 @@
   var ledger = $('#ledger');
   /* las cuatro cifras (#lgTotal…) se crean UNA vez: fx.js las convierte en odómetros al cargar y reemplazarlas con innerHTML
      los destruía (las cifras caían a texto plano). Después solo se reescriben la etiqueta y la línea de abajo de cada celda. */
+  /* Nominal | Real (CampoAnalisis): en real, la ganancia del último año en poder adquisitivo de hoy y lo que pidió la inflación */
+  function realNow() {
+    var AN = window.CampoAnalisis, M = window.CampoModel, T = window.CampoTracker;
+    if (!AN || !AN.realMode() || !M || !T) return null;
+    var r = AN.real(M.ledger('todos'), 0, LAST, T.base); return r && r.ok ? r : null;
+  }
   function paintLedger() {
-    var vb = vsBench();
+    var vb = vsBench(), rl = realNow();
     var rows = [
-      ['Valor total', 'lgTotal', '<span>Aportado neto ' + mxn0(D.invested != null ? D.invested : D.cost) + '</span>'],
-      ['Ganancia total', 'lgPnl', null],
+      ['Valor total', 'lgTotal', rl ? '<span>Para empatar la inflación del año ' + mxn0(rl.erosion) + '</span>' : '<span>Aportado neto ' + mxn0(D.invested != null ? D.invested : D.cost) + '</span>'],
+      [rl ? 'Ganancia real · último año' : 'Ganancia total', 'lgPnl', null],
       ['Cambio del día', 'lgDay', null],
       [vb.st > 0 ? 'Contra S&P 500, desde el ' + fdate(S.dates[vb.st]) : 'Contra S&P 500, 1 año', 'lgVs', '<span>Portafolio ' + F.pct(vb.pr) + '</span>']
     ];
@@ -85,9 +91,10 @@
     return vb;
   }
   function runKpis(instant) {
-    var vb = paintLedger();
+    var vb = paintLedger(), rl = realNow();
     count($('#lgTotal'), D.total, mxn0, { from: 0, instant: instant });
-    count($('#lgPnl'), D.pnl, smxn, { from: 0, instant: instant }); delta($('[data-id="lgPnlD"]'), D.pnl, F.pct(D.pnlPct));
+    if (rl) { count($('#lgPnl'), rl.realGain, smxn, { from: 0, instant: instant }); delta($('[data-id="lgPnlD"]'), rl.realGain, F.pct(rl.twrReal * 100) + ' real'); }
+    else { count($('#lgPnl'), D.pnl, smxn, { from: 0, instant: instant }); delta($('[data-id="lgPnlD"]'), D.pnl, F.pct(D.pnlPct)); }
     count($('#lgDay'), D.dayChange, smxn, { from: 0, instant: instant }); delta($('[data-id="lgDayD"]'), D.dayChange, F.pct(D.dayChangePct));
     count($('#lgVs'), vb.vs, function (v) { return F.pct(v).replace(' %', ' pts'); }, { from: 0, instant: instant });
     $('#lgPnl').className = 'lg-v num'; $('#lgDay').className = 'lg-v num';
@@ -96,6 +103,7 @@
 
   /* el libro del Tracker cambia (no en esta versión de solo lectura, pero el contrato lo permite): vuelve a contar */
   if (window.CampoTracker && window.CampoTracker.on) window.CampoTracker.on('change', function (e) { if (e && e.type === 'tx') runKpis(true); });
+  doc.addEventListener('campo:real', function () { runKpis(true); });
 
   /* ================= fecha de los datos y cuenta ================= */
   $$('[data-asof]').forEach(function (e) { e.textContent = D.asOf; });

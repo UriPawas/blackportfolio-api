@@ -43,6 +43,7 @@
 <link rel="stylesheet" href="campo/tracker-list.css?v=4">
 <link rel="stylesheet" href="campo/pf-resumen.css?v=3">
 <link rel="stylesheet" href="campo/pf-desempeno.css?v=2">
+<link rel="stylesheet" href="campo/analisis.css?v=1">
 <link rel="stylesheet" href="campo/pf-correl.css?v=2">
 <link rel="stylesheet" href="campo/pf-rebal.css?v=1">
 <link rel="stylesheet" href="campo/pf-mc.css?v=3">
@@ -73,8 +74,8 @@
   .home-acts { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
   .ccy-seg { font-size: 12.5px; }
   .tk-ccy:empty { display: none; }
-  /* producción: lo que aún no existe aquí (importar CSV, alertas) se oculta */
-  .campo-real [data-tk="import"], .campo-real [data-act="imp"], .campo-real .fi-act [data-act], .campo-real .fi-mode { display: none !important; }
+  /* producción: lo que aún no existe aquí (alertas) se oculta; importar CSV ya funciona (campo/importer.js) */
+  .campo-real .fi-act [data-act], .campo-real .fi-mode { display: none !important; }
   .txs-iva { margin-top: 6px; font-size: 12.5px; }
 </style>
 </head>
@@ -121,7 +122,7 @@
     <div id="secHome">
     <header class="app-head">
       <div><h1>Inicio</h1><p class="asof">Todos tus portafolios · precios al <span data-asof>–</span> · cifras en <span data-base>MXN</span></p></div>
-      <div class="home-acts"><div id="homeCcy"></div><button class="btn btn-secondary btn-sm" id="hubEdit" type="button" aria-pressed="false">Editar inicio</button></div>
+      <div class="home-acts"><div id="homeReal"></div><div id="homeCcy"></div><button class="btn btn-secondary btn-sm" id="hubEdit" type="button" aria-pressed="false">Editar inicio</button></div>
     </header>
 
     <section class="ledger panel" id="ledger" aria-label="Indicadores"></section>
@@ -163,11 +164,11 @@
 <script src="auth.js?v=14"></script>
 <script>
   /* módulos de la app, en el orden del prototipo; campo/datos.js los carga cuando ya están los datos reales */
-  window.CAMPO_V = '24'; window.CAMPO_MODULES = ['tracker', 'pf-resumen', 'shell', 'mkt', 'app', 'hub', 'w1', 'w2', 'settings', 'pf-desempeno', 'pf-correl', 'pf-model',
-    'pf-rebal', 'pf-mc', 'pf-metas', 'pf-whatif', 'pf-tx', 'pf-div', 'report-model', 'brief', 'txsheet', 'report-deck', 'report-doc', 'informes', 'tracker-list', 'mercados-ind', 'mercados-chart', 'mercados', 'fx']
+  window.CAMPO_V = '26'; window.CAMPO_MODULES = ['tracker', 'pf-resumen', 'shell', 'mkt', 'app', 'hub', 'w1', 'w2', 'settings', 'pf-desempeno', 'pf-correl', 'pf-model', 'analisis',
+    'pf-rebal', 'pf-mc', 'pf-metas', 'pf-whatif', 'pf-tx', 'pf-div', 'pf-fiscal', 'report-model', 'brief', 'txsheet', 'report-deck', 'report-doc', 'informes', 'importer', 'tracker-list', 'mercados-ind', 'mercados-chart', 'mercados', 'mercados-fund', 'fx']
     .map(function (m) { return 'campo/' + m + '.js?v=' + window.CAMPO_V; });
 </script>
-<script src="campo/datos.js?v=15"></script>
+<script src="campo/datos.js?v=16"></script>
 <script src="campo-shaders.js?v=2" defer></script>
 </body>
 </html>

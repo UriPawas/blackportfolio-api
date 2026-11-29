@@ -329,7 +329,7 @@
   function fireMk() { window.dispatchEvent(new CustomEvent('campo:route', { detail: { sec: 'mercados', hash: location.hash } })); }
   function fireTk() { window.dispatchEvent(new CustomEvent('campo:route', { detail: { sec: 'tracker', hash: location.hash } })); }
   /* el título de la pestaña (y lo que anuncia un lector de pantalla) sigue a la sección: "Monte Carlo · Mi portafolio | Portafolios | Portify" */
-  var TAB_TITLES = { desempeno: 'Desempeño', correlacion: 'Correlación', rebalanceo: 'Rebalanceo', montecarlo: 'Monte Carlo', metas: 'Metas', whatif: 'Escenarios', transacciones: 'Movimientos', dividendos: 'Dividendos' };
+  var TAB_TITLES = { desempeno: 'Desempeño', correlacion: 'Correlación', rebalanceo: 'Rebalanceo', montecarlo: 'Monte Carlo', metas: 'Metas', whatif: 'Escenarios', transacciones: 'Movimientos', dividendos: 'Dividendos', fiscal: 'Fiscal' };
   function setTitle(t) {
     var T = window.CampoTracker, s = 'Inicio';
     if (t.sec === 'tracker') {

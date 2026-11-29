@@ -81,12 +81,22 @@
     CampoFlip.play($$('.tkl-row[data-id]', listEl).map(function (r) { return { el: r, from: snap[r.dataset.id] }; }));
   }
 
+  /* cliente u hogar de cada portafolio (lo guarda el formulario de edición) */
+  function hhOf(id) { var W = window.CAMPO_REAL && window.CAMPO_REAL.write, m = W && W.portfolioMeta ? W.portfolioMeta(id) : null; return m && m.household ? m.household : ''; }
+  function hhStrip(list) {
+    var by = {}, any = false, tot = 0;
+    list.forEach(function (p) { var h = hhOf(p.id); if (h) any = true; var k = h || '~'; (by[k] = by[k] || { name: h, value: 0, n: 0 }); by[k].value += p.value || 0; by[k].n++; tot += p.value || 0; });
+    if (!any) return '';
+    return '<div class="tkl-hhs" role="list" aria-label="Por cliente u hogar">' + Object.keys(by).sort(function (a, b) { return by[b].value - by[a].value; }).map(function (k) {
+      var g = by[k]; return '<span class="tkl-hhc" role="listitem"><b>' + esc(g.name || 'Sin asignar') + '</b><span class="tkl-num">' + fM(g.value) + '</span><span>' + g.n + (g.n === 1 ? ' portafolio' : ' portafolios') + (tot > 0 ? ' · ' + Math.round(g.value / tot * 100) + ' %' : '') + '</span></span>';
+    }).join('') + '</div>';
+  }
   function rowHTML(p, i, n, maxC, single) {
     var ct = p.contrib || 0, w = maxC ? Math.abs(ct) / maxC * 50 : 0, dayA = p.day || { amt: 0, pct: 0 }, ret = p.ret || { amt: 0, pct: 0 };
     return '<li class="tkl-row" data-id="' + esc(p.id) + '" style="--i:' + i + ';--pc:' + esc(p.color) + '">' +
       '<button type="button" class="tkl-grip" data-act="grip" aria-label="Reordenar ' + esc(p.name) + '. Alt más flecha arriba o abajo mueve el portafolio."' + (n < 2 ? ' disabled' : '') + '>' + ic('grip') + '</button>' +
       '<span class="tkl-sw" data-part="sw" aria-hidden="true"></span>' +
-      '<div class="tkl-nm"><button type="button" class="tkl-open" data-act="open"><span class="tkl-nmt" data-part="name">' + esc(p.name) + '</span></button><span class="tkl-sub">' + esc(subline(p)) + '</span></div>' +
+      '<div class="tkl-nm"><button type="button" class="tkl-open" data-act="open"><span class="tkl-nmt" data-part="name">' + esc(p.name) + '</span></button><span class="tkl-sub">' + (hhOf(p.id) ? '<span class="tkl-hh">' + esc(hhOf(p.id)) + '</span>' : '') + esc(subline(p)) + '</span></div>' +
       '<span class="tkl-val tkl-num" data-part="value" data-v="' + p.value + '">' + fM(p.value) + '</span>' +
       '<div class="tkl-share"' + (single ? ' hidden' : '') + '><span class="tkl-bar" aria-hidden="true"><i style="--w:' + (p.share * 100).toFixed(1) + '%"></i></span><span class="tkl-num tkl-shp">' + Math.round(p.share * 100) + '%</span></div>' +
       '<div class="tkl-day tkl-num ' + cls(dayA.amt) + '" title="Cambio de hoy"><span>' + fS(dayA.amt) + '</span><span>' + fP(dayA.pct) + '</span></div>' +
@@ -107,7 +117,7 @@
     var rows = list.map(function (p, i) { return rowHTML(p, i, n, maxC, single); }).join('');
     /* sin fila punteada de "Nuevo portafolio" al pie: repetía el botón de la cabecera (que ya lleva "n de máx." del plan);
        con la lista vacía manda el estado vacío de tracker.js */
-    listEl.innerHTML = '<div class="tkl" data-n="' + n + '"' + (single ? ' data-single' : '') + '>' +
+    listEl.innerHTML = '<div class="tkl" data-n="' + n + '"' + (single ? ' data-single' : '') + '>' + hhStrip(list) +
       (empty ? '' : '<div class="tkl-cols" aria-hidden="true"><span></span><span></span><span>Portafolio</span><span class="r">Valor</span><span' + (single ? ' style="visibility:hidden"' : '') + '>Parte del total</span><span class="r">Hoy</span><span>Aporte de hoy</span><span class="r">Rentab.</span><span>3 meses</span><span></span><span></span></div>') +
       '<ul class="tkl-list" role="list" aria-label="Portafolios">' + rows + '</ul></div>';
     // valores: ruedan desde el valor anterior (o desde 0 la primera vez)
@@ -422,6 +432,9 @@
       '<form class="tkl-form" novalidate>' +
       '<div class="tkl-fld"><label for="tklEN">Nombre</label><input id="tklEN" maxlength="40" autocomplete="off" required data-autofocus value="' + esc(m.name) + '"><p class="tkl-err" role="alert" id="tklENe"></p></div>' +
       '<div class="tkl-fld"><label for="tklED">Descripción <span>(opcional)</span></label><input id="tklED" maxlength="120" autocomplete="off" value="' + esc(m.desc) + '"></div>' +
+      /* cliente u hogar: agrupa los portafolios en la lista (asesores, familias); se guarda en el portafolio, sin migrar nada */
+      '<div class="tkl-fld"><label for="tklEH">Cliente u hogar <span>(opcional)</span></label><input id="tklEH" maxlength="80" autocomplete="off" list="tklEHl" placeholder="Ej. Familia Pérez" value="' + esc(m.household || '') + '"><datalist id="tklEHl">' +
+      ((window.CAMPO_REAL && window.CAMPO_REAL.write && window.CAMPO_REAL.write.households) ? window.CAMPO_REAL.write.households() : []).map(function (h) { return '<option value="' + esc(h) + '"></option>'; }).join('') + '</datalist></div>' +
       '<div class="tkl-two"><div class="tkl-fld"><label for="tklEC">Moneda</label><select id="tklEC">' + ccys.map(function (c) { return '<option' + (c === m.currency ? ' selected' : '') + '>' + esc(c) + '</option>'; }).join('') + '</select></div>' +
       '<div class="tkl-fld"><label for="tklEB">Referencia</label><select id="tklEB">' + BENCH_ED.map(function (b) { return '<option value="' + esc(b[0]) + '"' + (b[0] === bm ? ' selected' : '') + '>' + esc(b[1]) + '</option>'; }).join('') + '</select></div></div>' +
       '<p class="tkl-lead" id="tklEX" hidden></p>' +
@@ -436,7 +449,7 @@
       e.preventDefault(); var v = n.value.trim();
       if (!v) { n.setAttribute('aria-invalid', 'true'); n.setAttribute('aria-describedby', 'tklENe'); er.textContent = 'Escribe un nombre para el portafolio.'; n.focus(); return; }
       sb.disabled = true; sb.textContent = 'Guardando…'; er.textContent = '';
-      Promise.resolve(T.update(id, { name: v, desc: $('#tklED', f).value.trim(), currency: cs.value, benchmark: $('#tklEB', f).value })).then(function (r) {
+      Promise.resolve(T.update(id, { name: v, desc: $('#tklED', f).value.trim(), currency: cs.value, benchmark: $('#tklEB', f).value, household: $('#tklEH', f).value })).then(function (r) {
         if (!r || r.error) { sb.disabled = false; sb.textContent = 'Guardar cambios'; er.textContent = (r && r.error) || 'No se pudo guardar.'; return; }
         sh.close(); toast('Cambios guardados en «' + v + '»' + (r.converted ? ' · efectivo convertido a ' + r.converted.to : '')); live('Portafolio ' + v + ' actualizado');
       }).catch(function () { sb.disabled = false; sb.textContent = 'Guardar cambios'; er.textContent = 'No se pudo guardar. Revisa tu conexión e inténtalo de nuevo.'; });
@@ -444,6 +457,7 @@
   }
   function openImport() {
     if (atLimit()) { var s0 = openSheet('Límite de portafolios', limitHTML()); wirePlan(s0); return; }
+    if (window.CAMPO_REAL && window.CampoImport && window.CAMPO_REAL.write && window.CAMPO_REAL.write.importTx) { openImportReal(); return; }
     var sh = openSheet('Importar CSV',
       '<p class="tkl-lead">Sube un archivo con una fila por posición. Columnas esperadas: <code>ticker</code>, <code>cantidad</code>, <code>costo_promedio</code> y <code>moneda</code> (opcional, MXN por defecto). Es una demostración: nada sale de tu equipo.</p>' +
       '<label class="tkl-drop" id="tklDrop"><input type="file" class="tkl-file" accept=".csv,text/csv" id="tklFile" data-autofocus><span class="tkl-drop-t">' + ic('up') + '<strong>Arrastra tu CSV aquí</strong><span>o toca para elegir un archivo</span></span></label>' +
@@ -468,6 +482,74 @@
       if (!file) return; var nm = file.name.replace(/\.[^.]+$/, '') + ' (importado)';
       sh.close(true); T.add({ name: nm, desc: 'Importado desde ' + file.name, currency: 'MXN', benchmark: 'S&P 500' });
       toast('Importaste «' + nm + '» (demostración)'); live('Portafolio ' + nm + ' importado');
+    });
+  }
+
+  /* ---------- importar movimientos de un bróker (producción) ----------
+     El archivo se lee en el navegador (CampoImport); se ven los movimientos, cómo se leyó cada columna y a qué símbolo va cada
+     emisora antes de guardar. Se guarda TODO o nada (CAMPO_REAL.write.importTx), con las validaciones de un movimiento a mano. */
+  var BROKERS = [['auto', 'Detectar automáticamente'], ['gbm', 'GBM+'], ['ibkr', 'Interactive Brokers'], ['schwab', 'Charles Schwab'], ['actinver', 'Actinver o Bursanet'], ['bitso', 'Bitso'], ['generic', 'Otro bróker']];
+  var FLAB = { date: 'Fecha', type: 'Tipo de movimiento', tk: 'Emisora', serie: 'Serie', qty: 'Títulos', px: 'Precio', fee: 'Comisión', iva: 'IVA de la comisión', amount: 'Importe', ccy: 'Moneda' };
+  var TLAB = { buy: ['compra', 'compras'], sell: ['venta', 'ventas'], div: ['dividendo', 'dividendos'], dep: ['aportación', 'aportaciones'], wd: ['retiro', 'retiros'] };
+  function openImportReal() {
+    var W = window.CAMPO_REAL.write, CI = window.CampoImport, list = (T.portfolios || []).filter(function (p) { return p && p.id && p.id !== 'todos'; });
+    if (!list.length) { toast('Primero crea un portafolio para importar sus movimientos.'); openCreate(); return; }
+    var cur = (T.route && T.route !== 'todos' && list.some(function (p) { return p.id === T.route; })) ? T.route : list[0].id;
+    var sh = openSheet('Importar movimientos',
+      '<p class="tkl-lead">Sube el archivo de movimientos que exporta tu casa de bolsa (CSV). Se lee en tu equipo; antes de guardar verás qué se leyó.</p>' +
+      '<div class="tkl-two"><div class="tkl-fld"><label for="tklIP">Portafolio</label><select id="tklIP">' + list.map(function (p) { return '<option value="' + esc(p.id) + '"' + (p.id === cur ? ' selected' : '') + '>' + esc(p.name) + '</option>'; }).join('') + '</select></div>' +
+      '<div class="tkl-fld"><label for="tklIB">Casa de bolsa</label><select id="tklIB">' + BROKERS.map(function (b) { return '<option value="' + b[0] + '">' + esc(b[1]) + '</option>'; }).join('') + '</select></div></div>' +
+      '<label class="tkl-drop" id="tklDrop"><input type="file" class="tkl-file" accept=".csv,.txt,text/csv" id="tklFile" data-autofocus><span class="tkl-drop-t">' + ic('up') + '<strong>Arrastra tu archivo aquí</strong><span>o toca para elegirlo (CSV)</span></span></label>' +
+      '<div class="tkl-imp" id="tklIX" aria-live="polite"></div>' +
+      '<p class="tkl-err" role="alert" id="tklIE"></p>' +
+      '<div class="tkl-mact"><button type="button" class="btn btn-ghost btn-sm" data-mclose>Cancelar</button><button type="button" class="btn btn-primary btn-sm" id="tklGo" disabled>Importar</button></div>');
+    var el = sh.el, inp = $('#tklFile', el), drop = $('#tklDrop', el), box = $('#tklIX', el), err = $('#tklIE', el), go = $('#tklGo', el), selB = $('#tklIB', el), selP = $('#tklIP', el);
+    var text = null, R = null, resolved = {}, seq = 0;
+    function dRange(rs) { var a = rs.map(function (r) { return r.date; }).sort(); return a.length ? dTxt(a[0]) + ' – ' + dTxt(a[a.length - 1]) : ''; }
+    function dTxt(iso) { return new Date(iso + 'T12:00:00').toLocaleDateString('es-MX', { day: 'numeric', month: 'short', year: 'numeric' }).replace(/\./g, ''); }
+    function analyze(map) {
+      err.textContent = ''; go.disabled = true; if (!text) return;
+      R = CI.read(text, selB.value, map); if (R.error) { box.innerHTML = ''; err.textContent = R.error; return; }
+      var my = ++seq, by = {}; R.rows.forEach(function (r) { by[r.t] = (by[r.t] || 0) + 1; });
+      var mapH = '';
+      if (!R.fixed && R.header) {
+        var opts = function (f) { return '<option value="">—</option>' + R.header.map(function (h, j) { return '<option value="' + j + '"' + (R.map[f] === j ? ' selected' : '') + '>' + esc(h || ('Columna ' + (j + 1))) + '</option>'; }).join(''); };
+        mapH = '<details class="tkl-map"' + (R.rows.length ? '' : ' open') + '><summary>Cómo se leyó cada columna</summary><div class="tkl-mapg">' + CI.FIELDS.map(function (f) { return '<label><span>' + FLAB[f] + '</span><select data-f="' + f + '">' + opts(f) + '</select></label>'; }).join('') + '</div></details>';
+      }
+      box.innerHTML = '<p class="tkl-sum">' + (R.rows.length ? '<b>' + R.rows.length + (R.rows.length === 1 ? ' movimiento' : ' movimientos') + '</b> · ' + Object.keys(by).map(function (t) { return by[t] + ' ' + TLAB[t][by[t] === 1 ? 0 : 1]; }).join(' · ') + ' · ' + dRange(R.rows) : 'No se encontraron movimientos. Revisa la casa de bolsa elegida o cómo se leyó cada columna.') + '</p>' + mapH +
+        '<div class="tkl-res" id="tklIR"></div>';
+      $$('select[data-f]', box).forEach(function (s) { s.addEventListener('change', function () { var m = {}; $$('select[data-f]', box).forEach(function (x) { if (x.value !== '') m[x.dataset.f] = +x.value; }); analyze(m); }); });
+      if (!R.rows.length) return;
+      var res = $('#tklIR', box); res.innerHTML = '<p class="tkl-sum">Buscando cada emisora…</p>';
+      CI.resolve(R.rows, R.broker === 'generic' ? selB.value : R.broker).then(function (m) {
+        if (my !== seq) return; resolved = m; var keys = Object.keys(m);
+        res.innerHTML = keys.length ? '<table class="tkl-rt"><caption>Emisoras: así quedarán en Portify</caption><thead><tr><th scope="col">En el archivo</th><th scope="col">Símbolo</th><th scope="col"></th></tr></thead><tbody>' +
+          keys.map(function (k) { var x = m[k]; return '<tr><td>' + esc(k) + '</td><td><input data-k="' + esc(k) + '" value="' + esc(x.sym) + '" maxlength="20" aria-label="Símbolo para ' + esc(k) + '"></td><td>' + (x.ok ? '<span class="gain">Cotiza</span>' : '<span class="loss">Sin cotización: revísalo</span>') + '</td></tr>'; }).join('') + '</tbody></table>' : '';
+        $$('input[data-k]', res).forEach(function (i2) { i2.addEventListener('input', function () { resolved[i2.dataset.k] = { sym: i2.value.trim().toUpperCase(), ok: true }; }); });
+        go.disabled = false;
+      });
+    }
+    function pick(fl) {
+      if (!fl) return; if (fl.size > 5e6) { err.textContent = 'El archivo pesa más de 5 MB.'; return; }
+      var rd = new FileReader(); box.innerHTML = '<p class="tkl-sum">Leyendo ' + esc(fl.name) + '…</p>';
+      rd.onload = function () { text = String(rd.result || ''); analyze(); };
+      rd.onerror = function () { err.textContent = 'No se pudo leer el archivo.'; };
+      rd.readAsText(fl);
+    }
+    inp.addEventListener('change', function () { pick(inp.files && inp.files[0]); });
+    selB.addEventListener('change', function () { analyze(); });
+    ['dragenter', 'dragover'].forEach(function (t) { drop.addEventListener(t, function (e) { e.preventDefault(); drop.setAttribute('data-over', ''); }); });
+    ['dragleave', 'drop'].forEach(function (t) { drop.addEventListener(t, function (e) { e.preventDefault(); drop.removeAttribute('data-over'); }); });
+    drop.addEventListener('drop', function (e) { pick(e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]); });
+    go.addEventListener('click', function () {
+      if (!R || !R.rows.length) return;
+      var rows = R.rows.map(function (r, i) { var o = {}; Object.keys(r).forEach(function (k) { o[k] = r[k]; }); o.i = i; if (r.tk) o.tk = (resolved[r.tk] && resolved[r.tk].sym) || r.tk; return o; });
+      go.disabled = true; go.textContent = 'Importando…'; err.textContent = '';
+      Promise.resolve(W.importTx(selP.value, rows)).then(function (r) {
+        go.textContent = 'Importar';
+        if (!r || r.error) { go.disabled = false; err.textContent = (r && r.error) || 'No se pudo importar. No se guardó nada.'; return; }
+        sh.close(); toast(r.imported + (r.imported === 1 ? ' movimiento importado' : ' movimientos importados') + (r.skipped ? ' · ' + r.skipped + ' ya estaban' : '')); live('Importación terminada');
+      }, function () { go.disabled = false; go.textContent = 'Importar'; err.textContent = 'No se pudo importar. Revisa tu conexión; no se guardó nada.'; });
     });
   }
 
@@ -498,12 +580,12 @@
   function destroyRs() { if (rsApi && rsApi.destroy) { try { rsApi.destroy(); } catch (e) { } } rsApi = null; if (briefApi && briefApi.destroy) { try { briefApi.destroy(); } catch (e) { } } briefApi = null; }
   var briefApi = null; /* nota del portafolio (window.CampoBrief, _dev_proto-campo-brief.js): entre el encabezado y las pestañas */
   /* ---------- pestañas del portafolio ---------- */
-  var TABS = [['resumen', 'Resumen', true], ['desempeno', 'Desempeño', true], ['correlacion', 'Correlación', true], ['rebalanceo', 'Rebalanceo', true], ['montecarlo', 'Monte Carlo', true], ['metas', 'Metas', true], ['whatif', 'Escenarios', true], ['transacciones', 'Transacciones', true], ['dividendos', 'Dividendos', true]];
+  var TABS = [['resumen', 'Resumen', true], ['desempeno', 'Desempeño', true], ['correlacion', 'Correlación', true], ['rebalanceo', 'Rebalanceo', true], ['montecarlo', 'Monte Carlo', true], ['metas', 'Metas', true], ['whatif', 'Escenarios', true], ['transacciones', 'Transacciones', true], ['dividendos', 'Dividendos', true], ['fiscal', 'Fiscal', true]];
   var tab = 'resumen', tabSeq = 0;
   function tabOk(t) { return TABS.some(function (x) { return x[0] === t && x[2]; }); }
   /* dos niveles en vez de nueve pestañas planas: cinco secciones y, dentro de "Análisis y plan", sus cinco herramientas.
      Los ids de pestaña y las rutas #tracker/<id>/<pestaña> no cambian; un grupo recuerda la última herramienta usada. */
-  var GROUPS = [['resumen', 'Resumen', ['resumen']], ['desempeno', 'Desempeño', ['desempeno']], ['movimientos', 'Movimientos', ['transacciones']], ['dividendos', 'Dividendos', ['dividendos']],
+  var GROUPS = [['resumen', 'Resumen', ['resumen']], ['desempeno', 'Desempeño', ['desempeno']], ['movimientos', 'Movimientos', ['transacciones']], ['dividendos', 'Dividendos', ['dividendos']], ['fiscal', 'Fiscal', ['fiscal']],
     ['analisis', 'Análisis y plan', ['correlacion', 'rebalanceo', 'montecarlo', 'metas', 'whatif']]], lastIn = {};
   function groupOf(t) { return GROUPS.filter(function (g) { return g[2].indexOf(t) >= 0; })[0] || GROUPS[0]; }
   function tabLabel(t) { return (TABS.filter(function (x) { return x[0] === t; })[0] || [0, ''])[1]; }
@@ -521,7 +603,7 @@
   }
   function tabFromHash() { var m = /^#\/?tracker\/[^/?]+\/([\w-]+)/.exec(location.hash || ''); return m && tabOk(m[1]) ? m[1] : 'resumen'; }
   function tabHash(id, t) { return '#tracker/' + encodeURIComponent(id) + (t === 'resumen' ? '' : '/' + t); }
-  var ENG = { desempeno: 'CampoPfDesempeno', correlacion: 'CampoPfCorrel', rebalanceo: 'CampoPfRebal', montecarlo: 'CampoPfMc', metas: 'CampoPfMetas', whatif: 'CampoPfWhatif', transacciones: 'CampoPfTx', dividendos: 'CampoPfDiv' };
+  var ENG = { desempeno: 'CampoPfDesempeno', correlacion: 'CampoPfCorrel', rebalanceo: 'CampoPfRebal', montecarlo: 'CampoPfMc', metas: 'CampoPfMetas', whatif: 'CampoPfWhatif', transacciones: 'CampoPfTx', dividendos: 'CampoPfDiv', fiscal: 'CampoPfFiscal' };
   function tabEngine(t) { return ENG[t] ? window[ENG[t]] : window.CampoPfResumen; }
   function mountTab(rsEl, id, d) {
     if (rsApi && rsApi.destroy) { try { rsApi.destroy(); } catch (e) { } } rsApi = null; if (!rsEl) return; /* cambiar de pestaña NO destruye la nota */

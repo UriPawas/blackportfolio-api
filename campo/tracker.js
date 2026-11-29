@@ -428,6 +428,24 @@
       return H[Math.max(0, k)][1] / 100;
     };
     o.rfOver = function (s, e) { if (!H || !(e > s)) return o.rf; var a = 0; for (var t = s + 1; t <= e; t++) a += o.rfAt(t); return a / (e - s); };
+    /* índice de precios (UDIS diarias o IPC mensual fechado al día 15): interpolado por fecha y, después del último dato
+       publicado, extrapolado con la inflación de sus últimos 12 meses. piAt(t) en la sesión t; null si no hay índice. */
+    var PI = live && live.pi && live.pi.points && live.pi.points.length > 12 ? live.pi : null;
+    o.piOk = !!PI; o.piName = PI ? PI.label : null;
+    o.piAt = function (t) {
+      if (!PI) return null;
+      var pc = PI._c || (PI._c = {}); if (pc[t] != null) return pc[t];
+      var P = PI.points, ms = function (d) { return Date.parse(d + 'T00:00:00Z'); }, x = ms(T.dates[t]), n = P.length, v;
+      if (x <= ms(P[0][0])) v = P[0][1];
+      else if (x >= ms(P[n - 1][0])) {
+        if (PI._g == null) { var y0 = ms(P[n - 1][0]) - 365 * 864e5, k = 0; while (k < n - 1 && ms(P[k + 1][0]) <= y0) k++; var a0 = P[k], a1 = P[Math.min(k + 1, n - 1)], f0 = a1[0] === a0[0] ? 0 : (y0 - ms(a0[0])) / (ms(a1[0]) - ms(a0[0])); PI._g = P[n - 1][1] / (a0[1] + (a1[1] - a0[1]) * Math.max(0, Math.min(1, f0))) - 1; }
+        v = P[n - 1][1] * Math.pow(1 + PI._g, (x - ms(P[n - 1][0])) / (365 * 864e5));
+      } else {
+        var lo = 0, hi = n - 1; while (hi - lo > 1) { var m = (lo + hi) >> 1; if (ms(P[m][0]) <= x) lo = m; else hi = m; }
+        var fr = (x - ms(P[lo][0])) / (ms(P[hi][0]) - ms(P[lo][0])); v = P[lo][1] + (P[hi][1] - P[lo][1]) * fr;
+      }
+      return (pc[t] = v);
+    };
     return o;
   };
   function applyFx() { var FOR = REAL.foreignOf(T.base); for (var k = 0; k < TOT; k++) fxSeries[k] = T.rate(FOR, k); T.fx.usdmxn = fxSeries[LAST]; T.fx.foreign = FOR; }

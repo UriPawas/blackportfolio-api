@@ -264,7 +264,10 @@
         }).join('') + '</tbody></table></div>') + '</section>';
 
     mount.innerHTML = '<div class="pdv" id="' + id + '">' + ledHTML + chHTML + '<div class="pdv-cols">' + calHTML + assetHTML + '</div>' + hisHTML +
+      '<section class="pdv-s panel an-s an-drip" data-drip aria-label="Bola de nieve de dividendos"></section>' +
       '<p class="pdv-foot">Informativo · no es asesoría de inversión<br>Las fechas y los montos futuros son estimaciones a partir de ' + (window.CAMPO_REAL ? 'los dividendos que cobraste en los últimos 12 meses' : 'el dividendo trimestral vigente') + ', tus títulos de hoy y el tipo de cambio de hoy.</p></div>';
+
+    if (window.CampoAnalisis && window.CampoAnalisis.dripSection) { var dr = window.CampoAnalisis.dripSection($('[data-drip]'), pf); off.push(dr.destroy); }
 
     /* ---------- rodar cifras ---------- */
     var rollId = 0;

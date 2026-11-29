@@ -192,6 +192,18 @@
     if (Math.abs(K.dividends) > 0.5 || (Math.abs(R.fx.effect) > 0.5 && R.composition.end.usdShare > 0.05)) recon.push('<tr class="sub"><td colspan="2">' + esc(parts) + '</td></tr>');
     recon.push(tr([td('= ' + S.perf.r.end(F.dLong(per.end))), td(centsAbs(eC), 'n')], 'tot'));
     blocks.push('<div class="crd-recon"><h3 class="crd-h3" data-keep-with-next>' + esc(S.perf.recon) + '</h3><table class="crd-t crd-t-rec">' + colgroup([498, 200]) + '<tbody>' + recon.join('') + '</tbody></table><p class="crd-cap">' + esc(S.perf.reconCap) + '</p></div>');
+    /* poder adquisitivo: lo aportado actualizado por inflación desde su fecha; la ganancia que de verdad aumentó el poder de compra */
+    var PU = R.purchasing;
+    if (PU && PU.ok && (Math.abs(PU.value) > 0.5 || Math.abs(PU.contributed) > 0.5)) {
+      var pr = [tr([td('Aportado: valor inicial + aportaciones ' + MINUS + ' retiros'), td(F.money(PU.contributed), 'n')]),
+        tr([td('+ Para empatar la inflación (' + pc(PU.inflation, 1) + ' en el periodo)'), td(F.money(PU.erosion), 'n')]),
+        tr([td((PU.realGain >= 0 ? '+ Crecimiento real' : MINUS + ' Faltó para empatar la inflación')), td(F.money(Math.abs(PU.realGain)), 'n ' + sgn(PU.realGain, 0.5))]),
+        tr([td('= Valor al ' + F.dLong(per.end)), td(F.money(PU.value), 'n')], 'tot')];
+      var cd = R.cashDrag;
+      blocks.push('<div class="crd-recon"><h3 class="crd-h3" data-keep-with-next>Poder adquisitivo</h3><table class="crd-t crd-t-rec">' + colgroup([498, 200]) + '<tbody>' + pr.join('') + '</tbody></table>' +
+        '<p class="crd-cap">' + esc('Rendimiento real ' + pc(PU.twrReal, 2) + ' (nominal ' + pc(PU.twr, 2) + '). Índice: ' + PU.name + '; cada aportación se actualiza desde su fecha.' +
+          (cd && cd.idleAvg > 0.5 ? ' Efectivo sin invertir: ' + F.money(cd.idleAvg) + ' en promedio; a la tasa libre de riesgo (' + cd.rfName + ') habría ganado ' + F.money(cd.lost) + ' en el periodo.' : '')) + '</p></div>');
+    }
     if (R.markets && R.markets.length) {
       blocks.push('<div class="crd-mk"><h3 class="crd-h3">' + esc(S.perf.mk) + '</h3>' + table([248, 150, 150, 150], [[S.perf.mkCols.n], [S.perf.mkCols.s, 'n'], [S.perf.mkCols.e, 'n'], [S.perf.mkCols.r, 'n']], R.markets.map(function (m) {
         var big = Math.abs(m.end) >= 1000; return tr([td(m.name), td((big ? nf0 : nf2).format(m.start), 'n'), td((big ? nf0 : nf2).format(m.end), 'n'), td(pc(m.r, 1), 'n ' + sgn(m.r))]);

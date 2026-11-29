@@ -158,7 +158,7 @@
   }
   /* crisis reales para las pruebas de estrés: lo que hizo cada emisora en 2008, Covid y 2022 (o null si no cotizaba).
      Una petición para todas y caché de 24 h en este navegador: solo se pide al abrir la prueba de estrés. */
-  var RK = 'campo.replay.v1';
+  var RK = 'campo.replay.v2'; /* v2: con la ventana 2015–16 */
   async function replay(syms) {
     var cache = {}; try { cache = JSON.parse(localStorage.getItem(RK) || '{}') || {}; } catch (e) { }
     var now = Date.now(), need = syms.filter(function (s) { var c = cache[s]; return !c || !(now - c.ts < 864e5); });
@@ -171,6 +171,20 @@
     try { localStorage.setItem(RK, JSON.stringify(cache)); } catch (e) { }
     var out = {}; syms.forEach(function (s) { if (cache[s]) out[s] = cache[s]; });
     return { windows: cache.__w || null, symbols: out };
+  }
+  /* historia MENSUAL de hasta 10 años (cierres ajustados; CETES28 = tasa de Cetes 28 de cada mes): una petición, caché de 24 h.
+     Solo se pide cuando Desempeño muestra la historia multianual. */
+  var MK_ = 'campo.monthly.v2'; /* v2: meses bien fechados */
+  async function historyMonthly(syms) {
+    var cache = {}; try { cache = JSON.parse(localStorage.getItem(MK_) || '{}') || {}; } catch (e) { }
+    var now = Date.now(), need = syms.filter(function (s) { var c = cache[s]; return !c || !(now - c.ts < 864e5); });
+    for (var i = 0; i < need.length; i += 45) {
+      var j = await getJSON(API + '/history-monthly?symbols=' + need.slice(i, i + 45).map(encodeURIComponent).join(','), 2);
+      if (!j || !j.symbols) continue;
+      Object.keys(j.symbols).forEach(function (s) { var x = j.symbols[s] || {}; cache[s] = { ts: now, ccy: x.ccy || null, rate: !!x.rate, points: Array.isArray(x.points) ? x.points : [] }; });
+    }
+    try { localStorage.setItem(MK_, JSON.stringify(cache)); } catch (e) { try { localStorage.removeItem(MK_); } catch (x) { } }
+    var out = {}; syms.forEach(function (s) { if (cache[s]) out[s] = cache[s]; }); return out;
   }
   async function livePrices(syms) {
     var out = {}, chunks = [];
@@ -591,6 +605,10 @@
       acc.push(getJSON(API + '/inflation?currency=' + c, 1).then(function (f) {
         if (f && fin(f.rate)) putRate(c, { infl: f.rate / 100, inflName: f.label, inflSrc: f.source });
       }));
+      /* índice de precios (UDIS o IPC de EE. UU.) para ver las cifras en poder adquisitivo real */
+      if (c === 'MXN' || c === 'USD') acc.push(getJSON(API + '/price-index?currency=' + c, 1).then(function (p) {
+        if (p && Array.isArray(p.points) && p.points.length > 12) putRate(c, { pi: { label: p.label, freq: p.freq, source: p.source, points: p.points.filter(function (x) { return x && fin(x[1]) && x[1] > 0; }) } });
+      }));
       return acc;
     }, []));
 
@@ -693,7 +711,7 @@
       readonly: ME.demo, readonlyMsg: ME.demo ? DEMO_RO : READONLY, demo: ME.demo, plan: normPlan(plan), limit: limits(), write: WRITE,
       portfolios: specs, paths: ctx.paths, catalog: catalog, grid: grid, fx: fxS, warnings: warnings, version: boot0.portfolioVersion || 0,
       mxnPer: mxnPer, mxnAt: mxnAt, fxMissing: fxMissing, rebase: rebase, attribute: attribute, foreignOf: foreignOf, defaultCcy: defaultCcy, currencies: currencies, rates: rates,
-      replay: replay,
+      replay: replay, historyMonthly: historyMonthly, api: function (path) { return getJSON(API + path, 2); },
       extraMarkets: EXTRA.map(function (m) { var s = seriesFor(H[m.y], live[m.y], null), h = Array.prototype.slice.call(s.a); return { sym: m.sym, last: h[LAST], hist: s.stale ? null : h, chg: h[LAST - 1] ? (h[LAST] / h[LAST - 1] - 1) * 100 : 0, spark: h.slice(-40).map(function (v) { return v / h[TOT - 40] * 100; }), stale: s.stale }; })
     };
     if (warnings.length && W.console) console.info('[Portify] avisos del adaptador:', warnings);
@@ -715,7 +733,7 @@
     function c(s, n) { return typeof s === 'string' ? s.replace(/[<>]/g, '').slice(0, n) : s; }
     arr.forEach(function (P) {
       if (!P || typeof P !== 'object') return;
-      if (P.name != null) P.name = c(P.name, 120); if (P.description != null) P.description = c(P.description, 500);
+      if (P.name != null) P.name = c(P.name, 120); if (P.description != null) P.description = c(P.description, 500); if (P.household != null) P.household = c(P.household, 80);
       (P.positions || []).forEach(function (x) { if (x.ticker != null) x.ticker = c(x.ticker, 40); if (x.note != null) x.note = c(x.note, 2000); });
       (P.transactions || []).forEach(function (t) { if (t.ticker != null) t.ticker = c(t.ticker, 40); if (t.type != null) t.type = c(t.type, 20); });
     });
@@ -1081,7 +1099,24 @@
     deletePortfolio: function (id) {
       return commit(function (arr) { var i = -1; arr.forEach(function (P, k) { if (String(P.id) === String(id)) i = k; }); if (i < 0) return { error: 'No encontramos ese portafolio.' }; arr.splice(i, 1); return { ok: true }; });
     },
-    portfolioMeta: function (id) { var P = pfById(RAW, id); return P ? { name: P.name || '', desc: P.description || '', currency: up(P.currency) || 'USD', benchmark: P.benchmark || '^GSPC', cash: num(P.cashBalance) || 0 } : null; },
+    portfolioMeta: function (id) { var P = pfById(RAW, id); return P ? { name: P.name || '', desc: P.description || '', currency: up(P.currency) || 'USD', benchmark: P.benchmark || '^GSPC', cash: num(P.cashBalance) || 0, household: typeof P.household === 'string' ? P.household : '' } : null; },
+    /* pesos objetivo persistentes (Rebalanceo) y agrupación por cliente u hogar: claves nuevas del portafolio, que el servidor guarda
+       tal cual dentro de PortfolioSnapshot.data (no hace falta migrar la base de datos) */
+    portfolioExtra: function (id) { var P = pfById(RAW, id); return P ? { targets: P.targets && typeof P.targets === 'object' ? JSON.parse(JSON.stringify(P.targets)) : null, targetsAt: P.targetsAt || null, household: typeof P.household === 'string' ? P.household : '' } : null; },
+    households: function () { var o = {}; RAW.forEach(function (P) { if (P && typeof P.household === 'string' && P.household.trim()) o[P.household.trim()] = 1; }); return Object.keys(o).sort(); },
+    setTargets: function (id, targets) {
+      return commit(function (arr) {
+        var P = pfById(arr, id); if (!P) return { error: 'No encontramos ese portafolio.' };
+        if (!targets) { delete P.targets; delete P.targetsAt; return { ok: true }; }
+        var o = {}, s = 0; Object.keys(targets).forEach(function (k) { var v = +targets[k]; if (isFinite(v) && v > 0 && k) { o[sanitize(up(k), 40)] = Math.round(v * 1e6) / 1e6; s += v; } });
+        if (!(s > 0)) return { error: 'Los objetivos tienen que sumar más de 0 %.' };
+        Object.keys(o).forEach(function (k) { o[k] = Math.round(o[k] / s * 1e6) / 1e6; });
+        P.targets = o; P.targetsAt = new Date().toISOString(); return { ok: true };
+      });
+    },
+    setHousehold: function (id, name) {
+      return commit(function (arr) { var P = pfById(arr, id); if (!P) return { error: 'No encontramos ese portafolio.' }; var n = sanitize(name, 80).trim(); if (n) P.household = n; else delete P.household; return { ok: true }; });
+    },
     updatePortfolio: async function (id, o) {
       var want = up(o.currency); if (want) await loadCross([want]);
       return commit(function (arr) {
@@ -1089,6 +1124,7 @@
         var n = String(o.name == null ? P.name : o.name).trim(); if (!n) return { error: 'Escribe un nombre.' };
         P.name = n.slice(0, 120); P.description = String(o.desc == null ? (P.description || '') : o.desc).trim().slice(0, 500);
         if (o.benchmark) P.benchmark = BENCH_OUT[o.benchmark] || o.benchmark;
+        if (o.household != null) { var hh = sanitize(o.household, 80).trim(); if (hh) P.household = hh; else delete P.household; } /* cliente u hogar: agrupa la lista */
         var oc = up(P.currency) || 'USD', nc = want || oc, res = { ok: true };
         if (nc !== oc) {
           /* el efectivo se CONVIERTE, no se redenomina (10 000 USD no pasan a 10 000 MXN); y con él los importes que cada movimiento guardó para poder revertirse */
@@ -1121,6 +1157,33 @@
       });
     },
     addTx: function (id, u) { return commit(txIntent(id, u)); },
+    /* importación de un CSV de bróker: TODAS las filas en orden cronológico dentro de UN guardado. Cada fila pasa por las mismas
+       validaciones que un movimiento capturado a mano (títulos que tenías ese día, efectivo, límites del plan); si una falla, no se
+       guarda nada y se dice cuál. Las filas idénticas a un movimiento que ya existe (misma fecha, tipo, emisora, cantidad y precio)
+       se saltan, para que importar dos veces el mismo archivo no duplique. rows: [{ t, date, tk, qty, px, fee, amount, ccy, fx }] */
+    importTx: async function (id, rows) {
+      var tks = {}; (rows || []).forEach(function (r) { if (r.tk) tks[up(r.tk)] = 1; });
+      try { await ensure(Object.keys(tks)); } catch (e) { }
+      return commit(function (arr) {
+        var P = pfById(arr, id); if (!P) return { error: 'No encontramos ese portafolio.' };
+        var TT = { COMPRA: 'buy', VENTA: 'sell', DIVIDENDO: 'div', DEPOSITO: 'dep', RETIRO: 'wd' }, key = function (t, d, tk, q, px) { return [t, d, up(tk || 'CASH'), (+q || 0).toFixed(6), (+px || 0).toFixed(6)].join('|'); };
+        var have = {}; (P.transactions || []).forEach(function (t) { if (t && TT[t.type]) have[key(TT[t.type], localDate(t.date), t.ticker, t.type === 'DEPOSITO' || t.type === 'RETIRO' ? 1 : t.quantity, t.price)] = 1; });
+        var list = (rows || []).slice().sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : (a.i || 0) - (b.i || 0); }), done = 0, skipped = 0;
+        for (var k = 0; k < list.length; k++) {
+          var r = list[k], u = { t: r.t, date: r.date, tk: r.tk, ccy: r.ccy };
+          if (r.t === 'dep' || r.t === 'wd') u.amount = r.amount;
+          else if (r.t === 'div') { var qd = qtyHeldOn(P, up(r.tk), r.date); u.px = qd > 0 ? r.amount / qd : 0; }
+          else { u.qty = r.qty; u.px = r.px; u.comm = r.qty > 0 && r.px > 0 && r.fee > 0 ? r.fee / (r.qty * r.px) * 100 : 0; if (r.fx > 0) u.fx = r.fx; }
+          var kk = key(r.t, r.date, r.tk, r.t === 'dep' || r.t === 'wd' ? 1 : (r.t === 'div' ? 0 : r.qty), r.t === 'dep' || r.t === 'wd' ? r.amount : (r.t === 'div' ? 0 : r.px));
+          if (r.t !== 'div' && have[kk]) { skipped++; continue; }
+          var res = txIntent(id, u)(arr);
+          if (res && res.error) return { error: 'Fila ' + (r.line || k + 1) + ' (' + r.date + (r.tk ? ' · ' + r.tk : '') + '): ' + res.error, row: r.line || k + 1 };
+          have[kk] = 1; done++;
+        }
+        if (!done) return { error: skipped ? 'Todos los movimientos de este archivo ya estaban en el portafolio.' : 'No hay movimientos para importar.' };
+        return { ok: true, imported: done, skipped: skipped };
+      });
+    },
     getTx: function (pfId, txId) { var P = pfById(RAW, pfId), f = P && txFind(P, txId); return f ? clone(f.t) : null; },
     editTx: function (pfId, txId, u) {
       return commit(function (arr) {

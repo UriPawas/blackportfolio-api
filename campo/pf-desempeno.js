@@ -325,7 +325,7 @@
         '<td><span class="num pfd-cv ' + sgnCls(r.b) + '" data-r="' + (rid_ + 1) + '">' + fP(r.b * 100) + '</span>' + (r.ba != null ? '<span class="pfd-an num">' + fP(r.ba * 100) + ' anualizado</span>' : '') + '</td>' +
         '<td><span class="num pfd-cv ' + sgnCls(r.diff) + '" data-r="' + (rid_ + 2) + '">' + sgn(r.diff, 1, ' pts') + '</span></td></tr>';
     }).join('');
-    var perHTML = '<section class="pfd-s panel" aria-labelledby="' + id + 'h1"><div class="panel-head"><h2 id="' + id + 'h1">Rendimiento por periodo</h2><span class="muted">TWR · cartera frente a ' + esc(bench.name) + ' en ' + BS() + '</span></div>' +
+    var perHTML = '<section class="pfd-s panel" aria-labelledby="' + id + 'h1"><div class="panel-head"><h2 id="' + id + 'h1">Rendimiento por periodo</h2><div class="pfd-realseg" data-realseg></div><span class="muted" data-permode>TWR · cartera frente a ' + esc(bench.name) + ' en ' + BS() + '</span></div>' +
       '<div class="pfd-tw"><table class="pfd-tb"><thead><tr><th scope="col">Periodo</th><th scope="col">Cartera</th><th scope="col">' + esc(bench.name) + '</th><th scope="col">Diferencia</th></tr></thead><tbody>' + rows1 + '</tbody></table></div>' + dxHTML(id + '-d1', 'Cálculo del rendimiento por periodo', perLines()) + '</section>';
 
     /* ---------- bloque 2: métricas de riesgo ---------- */
@@ -417,7 +417,14 @@
       '<div class="pfd-stage" tabindex="0" role="group" aria-labelledby="' + id + 'h6" aria-describedby="' + id + 'k6" data-st="cv"><canvas aria-hidden="true"></canvas></div><p class="pfd-sr" id="' + id + 'k6" aria-live="polite" data-sr="cv">Con las flechas izquierda y derecha lees cada día.</p>' +
       dxHTML(id + '-d6', 'Cálculo de capital contra mercado', [['Ganancia de mercado = valor − capital neto aportado'], ['Capital neto aportado', 'Σ aportaciones − Σ retiros hasta cada fecha, cada flujo en ' + BS() + ' al tipo de cambio de su fecha'], ['Valor', 'patrimonio con efectivo, igual que en Resumen'], ['La brecha entre las dos líneas es lo que ganó (o perdió) el mercado, no lo que pusiste.']]) + '</section>';
 
-    mount.innerHTML = '<div class="pfd" id="' + id + '"><p class="pfd-tag">Base ' + BS() + ' · tasa libre de riesgo ' + esc(rfTxt(st)) + ' · benchmark ' + esc(bench.name) + ' en ' + BS() + '</p>' + perHTML + barHTML + riskHTML + orHTML +
+    /* ---------- bloques de la Ola 2: poder adquisitivo real y efectivo frente a la tasa libre de riesgo (último año) ---------- */
+    var AN = window.CampoAnalisis, anReal = AN ? AN.real(C.L, 0, LAST, C.ccy) : null, anCash = AN ? AN.cashDrag(C.L, 0, LAST) : null, anRows = AN ? AN.vsCetes(C.L, 0, LAST) : [];
+    var anHTML = AN ? '<div class="pfd-cols pfd-cols-an"><section class="pfd-s panel an-s" aria-labelledby="' + id + 'h7"><div class="panel-head"><h2 id="' + id + 'h7">Poder adquisitivo real</h2><span class="muted">Último año · en ' + BS() + ' de hoy</span></div>' + AN.realBlock(anReal) + '</section>' +
+      '<section class="pfd-s panel an-s" aria-labelledby="' + id + 'h8"><div class="panel-head"><h2 id="' + id + 'h8">Efectivo sin invertir</h2><span class="muted">Último año</span></div>' + AN.cashBlock(anCash) + '</section></div>' +
+      '<section class="pfd-s panel an-s" aria-labelledby="' + id + 'h9"><div class="panel-head"><h2 id="' + id + 'h9">¿Le ganó cada posición a ' + (C.ccy === 'MXN' ? 'Cetes' : C.ccy === 'USD' ? 'los T-Bills' : 'la tasa libre de riesgo') + '?</h2><span class="muted">Ajustado por riesgo</span></div>' + AN.vsBlock(anRows) + '</section>' +
+      '<section class="pfd-s panel an-s an-hist" data-anhist aria-label="Tu mezcla de hoy, hacia atrás"></section>' +
+      '<section class="pfd-s panel an-s an-xr" aria-labelledby="' + id + 'h10"><div class="panel-head"><h2 id="' + id + 'h10">Radiografía de riesgo</h2><span class="muted">Mezcla de hoy · último año</span></div><div data-xray><p class="an-note">Calculando…</p></div></section>' : '';
+    mount.innerHTML = '<div class="pfd" id="' + id + '"><p class="pfd-tag">Base ' + BS() + ' · tasa libre de riesgo ' + esc(rfTxt(st)) + ' · benchmark ' + esc(bench.name) + ' en ' + BS() + '</p>' + perHTML + anHTML + barHTML + riskHTML + orHTML +
       '<div class="pfd-cols">' + ddHTML + hmHTML + '</div><div class="pfd-cols pfd-cols-b">' + contHTML + cvHTML + '</div></div>';
     var $ = function (s, r) { return (r || mount).querySelector(s); }, $$ = function (s, r) { return Array.prototype.slice.call((r || mount).querySelectorAll(s)); };
     var rootEl = $('.pfd');
@@ -642,6 +649,36 @@
       applyMetrics(true); ddChart.set(st.s, true); cvChart.set(st.s, true); paintHeat(); applyCont(true); applyOrigin(true);
       $('#' + id + '-d3').querySelector('[data-lines]').innerHTML = lines(ddLines());
     });
+
+    /* ---------- Nominal | Real en la tabla por periodo: cartera y benchmark deflactados con el mismo índice ---------- */
+    function paintPer() {
+      var on = AN && AN.realMode() && anReal && anReal.ok, mode = $('[data-permode]');
+      if (mode) mode.textContent = on ? 'TWR real (descontando la inflación: ' + anReal.name + ') · cartera frente a ' + bench.name + ' en ' + BS() : 'TWR · cartera frente a ' + bench.name + ' en ' + BS();
+      $$('.pfd-tb tbody tr').forEach(function (tr, k) {
+        var r = per[k]; if (!r) return;
+        var p = on ? AN.deflate(r.p, r.s, LAST, C.ccy) : r.p, b = on ? AN.deflate(r.b, r.s, LAST, C.ccy) : r.b, d = (p - b) * 100;
+        var vals = [[p * 100, function (v) { return fP(v); }, p, r.pa != null ? annual(p, r.years) : null], [b * 100, function (v) { return fP(v); }, b, r.ba != null ? annual(b, r.years) : null], [d, function (v) { return sgn(v, 1, ' pts'); }, d, null]];
+        $$('td', tr).forEach(function (td, j) {
+          var cv = $('.pfd-cv', td), an = $('.pfd-an', td), x = vals[j]; if (!cv || !x) return;
+          var reg = rollReg[+cv.dataset.r]; if (reg) reg.v = x[0];
+          cv._r = ++rollId; cv.textContent = x[1](x[0]); cv.classList.remove('gain', 'loss', 'flat'); cv.classList.add(sgnCls(x[2]));
+          if (an && x[3] != null) an.textContent = fP(x[3] * 100) + ' anualizado';
+        });
+      });
+    }
+    if (AN && AN.historySection) { var hSec = AN.historySection($('[data-anhist]'), C.L); off.push(hSec.destroy); }
+    /* radiografía: al entrar en pantalla (la regresión y los múltiplos no hacen falta antes) */
+    if (AN && AN.riskXray) (function () {
+      var host = $('[data-xray]'), done = false;
+      function run() {
+        if (done || dead) return; done = true;
+        var X = null; try { X = AN.riskXray(pf); } catch (e) { if (window.console) console.error(e); }
+        host.innerHTML = AN.xrayBlock(X);
+        if (X) AN.fundamentals(X).then(function (Fd) { if (dead) return; var f = $('[data-fund]', host); if (f) f.innerHTML = AN.fundBlock(Fd); });
+      }
+      if (window.IntersectionObserver) { var io2 = new IntersectionObserver(function (es) { if (es.some(function (e) { return e.isIntersecting; })) { io2.disconnect(); run(); } }, { rootMargin: '200px' }); io2.observe(host); off.push(function () { io2.disconnect(); }); } else run();
+    })();
+    if (AN) { var rSeg = AN.realSeg($('[data-realseg]'), 'Rendimiento nominal o real'); if (rSeg) off.push(rSeg.destroy); var onReal = function () { paintPer(); }; doc.addEventListener('campo:real', onReal); off.push(function () { doc.removeEventListener('campo:real', onReal); }); paintPer(); }
 
     /* ---------- primera vista ---------- */
     function visible() { return mount.offsetWidth > 0 && mount.offsetHeight > 0; }

@@ -63,11 +63,19 @@
     }
 
     var id = 'prb' + (++uid), as = inp.assets, k = as.length, todos = pf === 'todos';
+    /* objetivos guardados en el portafolio (CAMPO_REAL.write.setTargets): aparecen como "Mis objetivos" y son la opción por omisión */
+    var WR = window.CAMPO_REAL && window.CAMPO_REAL.write, canSave = !!(WR && WR.setTargets && !todos && pf && pf.id && !(window.CAMPO_REAL && window.CAMPO_REAL.readonly));
+    var saved = WR && WR.portfolioExtra && !todos && pf && pf.id ? WR.portfolioExtra(pf.id) : null;
+    if (saved && saved.targets) {
+      var mw = as.map(function (a) { return +saved.targets[a.ticker] || 0; }), ms = 0; mw.forEach(function (x) { ms += x; });
+      if (ms > 0) { mw = mw.map(function (x) { return x / ms; }); var miss = Object.keys(saved.targets).filter(function (t2) { return !as.some(function (a) { return a.ticker === t2; }); });
+        TG.splice(1, 0, { id: 'mine', name: 'Mis objetivos', note: 'Los pesos que guardaste' + (saved.targetsAt ? ' el ' + new Date(saved.targetsAt).toLocaleDateString('es-MX', { day: 'numeric', month: 'short', year: 'numeric' }).replace(/\./g, '') : '') + '.' + (miss.length ? ' Ya no tienes ' + miss.join(', ') + ': su peso se repartió entre las demás.' : '') + ' Lo que no estaba en tus objetivos va a 0 %.', w: Float64Array.from(mw), stats: M.stats(inp, mw) }); }
+    }
     var byId = {}; TG.forEach(function (t) { byId[t.id] = t; });
     var order = as.map(function (a, i) { return i; }).sort(function (a, b) { return as[b].w - as[a].w; }); /* orden fijo del bloque de deriva */
     var curW = as.map(function (a) { return a.w; });
     var custom = curW.map(function (w) { return Math.round(w * 1000) / 10; }); /* % con un decimal; arranca en los pesos de hoy */
-    var S = { sel: byId[DEFAULT_SEL] ? DEFAULT_SEL : TG[1].id, mode: 'full', extra: 0, minTrade: Math.max(1, Math.round(500 * (T.rate ? T.rate('MXN') : 1))) }; /* 500 pesos en la moneda de la vista */
+    var S = { sel: byId.mine ? 'mine' : byId[DEFAULT_SEL] ? DEFAULT_SEL : TG[1].id, mode: 'full', extra: 0, minTrade: Math.max(1, Math.round(500 * (T.rate ? T.rate('MXN') : 1))) }; /* 500 pesos en la moneda de la vista */
     var axis = 0.1, R = null;
     (function () { var mx = 0; TG.forEach(function (t) { for (var i = 0; i < k; i++) mx = Math.max(mx, t.w[i]); }); curW.forEach(function (w) { mx = Math.max(mx, w); }); axis = Math.min(1, Math.max(0.1, Math.ceil(mx * 10 + 0.0001) / 10)); })();
 
@@ -90,6 +98,7 @@
     var targetHTML = '<section class="prb-s panel" aria-labelledby="' + id + 'h1"><div class="panel-head"><h2 id="' + id + 'h1">Objetivo</h2><span class="muted">La mezcla a la que quieres acercarte</span></div>' +
       '<div class="prb-chips" role="radiogroup" aria-label="Objetivo de pesos" data-chips>' + chips + '</div>' +
       '<p class="prb-note" data-note aria-live="polite"></p><p class="prb-why" data-why></p>' +
+      (canSave ? '<p class="prb-save"><button type="button" class="btn btn-ghost btn-sm" data-savet>Guardar esta mezcla como mis objetivos</button><span class="prb-savem" data-savem role="status"></span></p>' : '') +
       '<div class="prb-cu" data-cu><div class="prb-cui"><ul class="prb-cgrid" role="list">' + customRows + '</ul>' +
       '<div class="prb-sum"><span class="prb-sumt">Suma <b class="num" data-sum>100,0 %</b></span><span class="prb-sumbar" aria-hidden="true"><i data-sumbar></i></span><span class="prb-sumn" data-sumn role="status"></span><button type="button" class="btn btn-secondary btn-sm" data-norm>Normalizar a 100 %</button></div></div></div></section>';
 
@@ -296,6 +305,13 @@
       paintNote(true); update(true);
     }
     chipsEl.addEventListener('click', function (e) { var b = e.target.closest('.prb-chipb'); if (b) select(b.dataset.id, false); });
+    var saveB = $('[data-savet]');
+    if (saveB) saveB.addEventListener('click', function () {
+      var w = targetW(), s = 0, o = {}; w.forEach(function (x) { s += x; }); if (!(s > 0)) return;
+      as.forEach(function (a, i) { if (w[i] > 0) o[a.ticker] = w[i] / s; });
+      saveB.disabled = true; var msg = $('[data-savem]'); msg.textContent = 'Guardando…';
+      WR.setTargets(pf.id, o).then(function (r) { if (dead) return; saveB.disabled = false; msg.textContent = r && r.error ? r.error : 'Guardado: la próxima vez aparecerá como "Mis objetivos".'; });
+    });
     chipsEl.addEventListener('keydown', function (e) {
       var bs = $$('.prb-chipb', chipsEl), cur = bs.findIndex(function (b) { return b.dataset.id === S.sel; }), n = cur;
       if (e.key === 'ArrowRight' || e.key === 'ArrowDown') n = (cur + 1) % bs.length; else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') n = (cur - 1 + bs.length) % bs.length; else if (e.key === 'Home') n = 0; else if (e.key === 'End') n = bs.length - 1; else return;

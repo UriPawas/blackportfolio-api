@@ -231,6 +231,8 @@
       meta: { portfolioId: isTodos(P) ? 'todos' : P.id, portfolioName: name, currency: T.base || 'MXN', period: per, periodLabel: per.label, periodName: per.name, generatedAt: asOf,
         benchmark: bench.name || L.benchmark, lang: 'es', tone: 'campo', ccy: T.base || 'MXN', plan: T.limit && T.limit.plan, sessions: e - s, isRecent: isRecent, sample: !window.CAMPO_REAL },
       kpis: K, risk: risk, series: series,
+      /* Ola 2: poder adquisitivo real y costo del efectivo del periodo (CampoAnalisis); null si el módulo no cargó */
+      purchasing: window.CampoAnalisis ? window.CampoAnalisis.real(L, s, e, T.base || 'MXN') : null, cashDrag: window.CampoAnalisis ? window.CampoAnalisis.cashDrag(L, s, e) : null,
       contributions: contrib, movers: { positive: pos.map(function (x) { return moverCard(x, mkts, isRecent, asOf, contrib, fx.r); }), negative: neg.map(function (x) { return moverCard(x, mkts, isRecent, asOf, contrib, fx.r); }) },
       composition: { start: compS, end: compE }, fx: fx, markets: mkts,
       activity: { count: tx.length, deposits: dep, withdrawals: wd, buys: buys.length, sells: sells.length, dividends: divs.map(function (x) { return { date: x.date, ticker: x.tk, amount: x.mxn }; }), events: tx },

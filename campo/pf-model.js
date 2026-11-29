@@ -570,6 +570,8 @@
       sh: { spx: -0.473, ndx: -0.45, ipc: -0.33, fx: 0.4985, btc: -0.70, fibra: -0.35, debt: 0.04, bondL: 0.13, bondI: 0.03, bondS: 0.01 } },
     { id: 'y2022', name: 'Inflación y alza de tasas', when: '2022', kind: 'Histórico', note: 'Tecnología y cripto cayeron fuerte; el peso se apreció 5 % y los Cetes pagaron cerca de 7.6 %.',
       sh: { spx: -0.194, ndx: -0.33, ipc: -0.09, fx: -0.05, btc: -0.64, fibra: -0.05, debt: 0.076, bondL: -0.312, bondI: -0.13, bondS: 0.015 } },
+    { id: 'y2015', name: 'Devaluación china y petróleo', when: '10 ago 2015 – 11 feb 2016', kind: 'Histórico', note: 'El S&P cayó 13 % y el peso se depreció 17 % frente al dólar: en pesos, lo que tenías en EE. UU. casi no se movió.',
+      sh: { spx: -0.131, ndx: -0.134, ipc: -0.065, fx: 0.174, btc: 0.436, fibra: -0.04, debt: 0.017, bondL: 0.103, bondI: 0.061, bondS: 0.008 } },
     { id: 'spx20', name: 'Corrección del S&P 500', when: 'Hipotético', kind: 'Hipotético', note: 'S&P −20 %, Nasdaq −25 %; el dólar sube 8 % por aversión al riesgo.',
       sh: { spx: -0.20, ndx: -0.25, ipc: -0.12, fx: 0.08, btc: -0.35, fibra: -0.08, debt: 0, bondL: 0.06, bondI: 0.02, bondS: 0 } },
     { id: 'mxndown', name: 'El peso se deprecia', when: 'Hipotético', kind: 'Hipotético', note: 'USD/MXN +15 %; la bolsa mexicana baja 6 %.', sh: { fx: 0.15, ipc: -0.06, fibra: -0.05 } },

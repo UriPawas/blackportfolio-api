@@ -584,7 +584,9 @@
     if (vol == null) why = 'Aún no hay suficientes días con posiciones para medir el riesgo.';
     else why = 'En el último año tu portafolio se movió ' + pctNum(vol * 100, 1) + ' al año (volatilidad). ' +
       (top.w > 25 ? top.t + ' pesa ' + pctNum(top.w) + ' de lo invertido, más del 25 %.' : 'Ninguna posición pasa del 25 % de lo invertido.');
-    return { vol: vol, label: label, why: why, weights: w.slice(0, 5), effN: effN, n: rows.length,
+    /* apuestas independientes (Meucci): cuántas fuentes de riesgo sin correlación hay detrás de las posiciones */
+    var bets = null; try { var AN = window.CampoAnalisis; if (AN && AN.effBets && CM && CM.inputs) { var inp = CM.inputs('todos'); if (inp && inp.k > 1) bets = AN.effBets(inp.cov, inp.assets.map(function (a) { return a.w; })); } } catch (e) { bets = null; }
+    return { vol: vol, label: label, why: why, weights: w.slice(0, 5), effN: effN, n: rows.length, bets: bets ? bets.n : null,
       mdd: st && st.dr ? st.dr.max : null, var95: st ? st.varPct : null };
   }
   function riskRender(body, ctx) {
@@ -605,9 +607,9 @@
       first = false;
       if (sz === 'S') return;
       main.appendChild(el('p', 'w1-why', esc(R.why)));
-      if (R.vol != null) main.appendChild(el('p', 'w1-why', 'Caída máxima del año ' + esc(pctNum(Math.abs(R.mdd || 0) * 100, 1)) + ' · un mal día (VaR 95 %) ' + esc(R.var95 == null ? '—' : pctNum(R.var95 * 100, 1)) + ' · equivale a ' + esc(D.fmt.num(R.effN, 1)) + ' posiciones iguales.'));
+      if (R.vol != null) main.appendChild(el('p', 'w1-why', 'Caída máxima del año ' + esc(pctNum(Math.abs(R.mdd || 0) * 100, 1)) + ' · un mal día (VaR 95 %) ' + esc(R.var95 == null ? '—' : pctNum(R.var95 * 100, 1)) + ' · equivale a ' + esc(D.fmt.num(R.effN, 1)) + ' posiciones iguales' + (R.bets != null ? ' y ' + esc(D.fmt.num(R.bets, 1)) + ' apuestas independientes' : '') + '.'));
       var ib = el('button', 'w1-info', 'i'); ib.type = 'button'; ib.setAttribute('aria-label', 'Cómo se mide el riesgo'); ib.setAttribute('aria-expanded', 'false');
-      var pop = el('div', 'w1-pop', 'Volatilidad: cuánto se mueve tu portafolio en un año (desviación estándar de sus rendimientos diarios, sin contar aportaciones ni retiros). Bajo: menos de 10 %; moderado: 10–20 %; alto: más de 20 %. VaR 95 %: la pérdida de un día que solo se supera 1 de cada 20 días. Posiciones equivalentes: 1 ÷ Σ pesos² sobre lo invertido.'); pop.hidden = true; pop.setAttribute('role', 'note');
+      var pop = el('div', 'w1-pop', 'Volatilidad: cuánto se mueve tu portafolio en un año (desviación estándar de sus rendimientos diarios, sin contar aportaciones ni retiros). Bajo: menos de 10 %; moderado: 10–20 %; alto: más de 20 %. VaR 95 %: la pérdida de un día que solo se supera 1 de cada 20 días. Posiciones equivalentes: 1 ÷ Σ pesos² sobre lo invertido. Apuestas independientes: cuántas fuentes de riesgo sin correlación hay detrás (componentes principales, Meucci); VOO e IVV son dos posiciones y una sola apuesta.'); pop.hidden = true; pop.setAttribute('role', 'note');
       function tp(o) { pop.hidden = !o; ib.setAttribute('aria-expanded', o ? 'true' : 'false'); }
       ib.addEventListener('click', function () { tp(pop.hidden); });
       ib.addEventListener('keydown', function (e) { if (e.key === 'Escape') tp(false); });

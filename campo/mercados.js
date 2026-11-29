@@ -423,6 +423,8 @@
       '<section class="panel mk-movers" id="mkMovers" hidden><div class="panel-head"><h2>Movimientos de hoy</h2></div><div class="mk-mvg" id="mkMvg"></div></section>' +
       '</aside></div>' +
       '<section class="panel mk-news" id="mkNews" hidden aria-labelledby="mkNewsT"><div class="panel-head"><h2 id="mkNewsT">Noticias</h2></div><div class="mk-newsg" id="mkNewsG"></div></section>' +
+      '<div class="mkf-row"><section class="panel mkf" id="mkFund" hidden aria-label="Fundamentales"></section><section class="panel mkf" id="mkSeas" hidden aria-label="Estacionalidad"></section></div>' +
+      '<section class="panel mkf mkf-rot" id="mkRot" aria-label="Rotación sectorial"></section>' +
       '<p class="mk-foot">Datos de Yahoo Finance, Binance y CoinGecko con retraso. Informativo; no es asesoría de inversión.</p>' +
       '<span class="sr" id="mkLive" aria-live="polite"></span>';
     ['mkH1', 'mkAsof', 'mkStatus', 'mkSearch', 'mkBandHost', 'mkBand', 'mkSym', 'mkHead', 'mkMark', 'mkName', 'mkChip', 'mkExch', 'mkPill', 'mkFollow', 'mkFollowT', 'mkCmpB', 'mkPx', 'mkUnit', 'mkDelta', 'mkWhen', 'mkRo',
@@ -1162,6 +1164,7 @@
   /* ================= cargar un símbolo ================= */
   function loadSymbol() {
     var sym = st.sym, tok = ++rt.tok; rt.loaded = true; ++rt.ptok;
+    try { doc.dispatchEvent(new CustomEvent('campo:mk-symbol', { detail: { sym: sym } })); } catch (e) { } /* fundamentales y estacionalidad (mercados-fund.js) */
     pushRecent(sym); save();
     st.cmp = st.cmp.filter(function (c) { return c.s !== sym; });
     rt.main = null; rt.meta = null; rt.info = null; rt.newsSym = ''; rt.announced = ''; rt.cross = null; rt.roKey = '';
