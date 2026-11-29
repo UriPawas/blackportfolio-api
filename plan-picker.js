@@ -33,10 +33,11 @@
     .bp-pp-head{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;margin-bottom:6px;}
     .bp-pp-head h2{font-size:1.35rem;font-weight:700;margin:0;}
     .bp-pp-head p{font-size:0.86rem;color:var(--muted,#9ca3b4);margin:6px 0 0;}
-    .bp-pp-close{background:transparent;border:none;color:var(--muted,#9ca3b4);font-size:1.5rem;line-height:1;cursor:pointer;padding:0 4px;}
+    .bp-pp-close{background:transparent;border:none;color:var(--muted,#9ca3b4);font-size:1.5rem;line-height:1;cursor:pointer;padding:0;
+      min-width:44px;min-height:44px;margin:-10px -10px 0 0;display:grid;place-items:center;border-radius:999px;}
     .bp-pp-toggle{display:inline-flex;gap:4px;background:rgba(255,255,255,0.05);border:1px solid var(--border,rgba(255,255,255,0.08));
       border-radius:999px;padding:4px;margin:18px 0 20px;}
-    .bp-pp-toggle button{border:none;background:transparent;color:var(--muted,#9ca3b4);padding:7px 16px;border-radius:999px;
+    .bp-pp-toggle button{border:none;background:transparent;color:var(--muted,#9ca3b4);padding:7px 16px;min-height:40px;border-radius:999px;
       cursor:pointer;font-size:0.83rem;font-weight:600;}
     .bp-pp-toggle button.active{background:var(--primary,#6f86ff);color:#fff;}
     .bp-pp-toggle .bp-pp-save{font-size:0.72rem;color:#32d6a2;margin-left:2px;}
@@ -51,7 +52,8 @@
     .bp-pp-price{font-size:1.5rem;font-weight:800;}
     .bp-pp-price small{font-size:0.72rem;font-weight:500;color:var(--muted,#9ca3b4);}
     .bp-pp-free{font-size:1.1rem;font-weight:800;color:#32d6a2;}
-    .bp-pp-pick{margin-top:auto;border:none;border-radius:10px;padding:9px 12px;font-size:0.84rem;font-weight:600;cursor:pointer;}
+    .bp-pp-pick{margin-top:auto;border:none;border-radius:10px;padding:9px 12px;min-height:44px;font-size:0.84rem;font-weight:600;cursor:pointer;}
+    @media (pointer:coarse){.bp-pp-toggle button{min-height:44px;}}
     .bp-pp-pick.paid{background:var(--primary,#6f86ff);color:#fff;}
     .bp-pp-pick.free{background:rgba(255,255,255,0.08);color:var(--text,#f5f7fb);}
     .bp-pp-pick:disabled{opacity:0.5;cursor:default;}

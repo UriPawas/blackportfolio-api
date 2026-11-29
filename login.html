@@ -2,7 +2,7 @@
 <html lang="es" data-theme="light">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Iniciar sesión | Portify</title>
   <meta name="description" content="Acceso a Portify para iniciar sesión en la plataforma de portafolios de inversión.">
   <meta name="color-scheme" content="light dark">
@@ -13,10 +13,10 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400..800&family=DM+Serif+Display&family=JetBrains+Mono:wght@400..600&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="campo-base.css">
-  <link rel="stylesheet" href="campo-acceso.css?v=2">
+  <link rel="stylesheet" href="campo-base.css?v=2">
+  <link rel="stylesheet" href="campo-acceso.css?v=3">
   <link rel="stylesheet" href="campo-gate.css">
-  <link rel="stylesheet" href="campo-motion.css">
+  <link rel="stylesheet" href="campo-motion.css?v=2">
 
   <script>
     (function () {
@@ -106,17 +106,17 @@
     </div>
   </section>
 
-  <aside class="acc-visual" id="accVisual" aria-label="Comparador de mercados ilustrativo, no son cotizaciones">
+  <aside class="acc-visual" id="accVisual" aria-label="Comparador de mercados: cierres diarios de Yahoo Finance">
     <div class="rg-head">
-      <div class="rg-title"><h2>Mercados</h2><span class="rg-sample">Ilustrativo · no son cotizaciones</span></div>
+      <div class="rg-title"><h2>Mercados</h2><span class="rg-sample">Cierres diarios</span></div>
       <ul class="rg-sessions" id="rgSessions" aria-label="Estado de las bolsas"></ul>
-      <p class="rg-foot">Series de ejemplo generadas en tu navegador. Horario regular de las bolsas, sin días festivos.</p>
+      <p class="rg-foot">Cierres diarios de Yahoo Finance; pueden tener retraso. Horario regular de las bolsas, sin días festivos.</p>
     </div>
     <div class="rg-per" id="rgPer" role="group" aria-label="Periodo"></div>
-    <div class="rg-stage" id="rgStage" tabindex="0" role="group" aria-label="Gráfica comparativa ilustrativa, rebasada a 0 % al inicio del periodo. Flechas izquierda y derecha mueven el cursor, Escape lo quita."><canvas id="rgCanvas" aria-hidden="true"></canvas></div>
+    <div class="rg-stage" id="rgStage" tabindex="0" role="group" aria-label="Gráfica comparativa de cierres diarios, rebasada a 0 % al inicio del periodo. Flechas izquierda y derecha mueven el cursor, Escape lo quita."><canvas id="rgCanvas" aria-hidden="true"></canvas><p class="rg-load" id="rgLoad" role="status">Cargando cierres…</p></div>
     <div class="rg-lhead" aria-hidden="true"><span id="rgLTitle">Cambio en el periodo</span><span id="rgNote" class="rg-note"></span></div>
     <ul class="rg-legend" id="rgLegend"></ul>
-    <table class="rg-sr" id="rgTable"><caption>Cambio porcentual por serie en el periodo seleccionado, datos ilustrativos</caption><thead><tr><th>Serie</th><th>Cambio</th><th>Último</th></tr></thead><tbody></tbody></table>
+    <table class="rg-sr" id="rgTable"><caption>Cambio porcentual por serie en el periodo seleccionado, con cierres diarios</caption><thead><tr><th>Serie</th><th>Cambio</th><th>Último</th></tr></thead><tbody></tbody></table>
   </aside>
 </main>
 
@@ -232,8 +232,8 @@
 <script src="assets/qr-shim.js"></script>
 <script src="theme-v4.js"></script>
 <script src="auth.js?v=13"></script>
-<script src="plan-picker.js?v=2"></script>
+<script src="plan-picker.js?v=3"></script>
 <script src="login.js?v=12"></script>
-<script src="campo-acceso.js"></script>
+<script src="campo-acceso.js?v=2"></script>
 </body>
 </html>

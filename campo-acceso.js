@@ -1,8 +1,9 @@
 /* Portify · Campo · presentación de login.html y registro.html. NO toca la autenticación.
    1. Logo: el pictograma se inclina hacia el puntero (sólo puntero fino y sin movimiento reducido).
    2. Enlaces con data-gate: transición "tablero" entre páginas (campo-gate.js); sin él, navegan normal.
-   3. login.html: panel de mercados ILUSTRATIVO. Series deterministas generadas aquí (semilla fija): no son
-      cotizaciones, no hay red ni datos de usuario. Canvas 2D, sin rAF en reposo. */
+   3. login.html: panel de mercados con CIERRES DIARIOS REALES de un año (API pública de Portify → Yahoo Finance, la misma
+      de la portada). Se guardan en localStorage: la siguiente visita pinta al instante y renueva en segundo plano si tienen
+      más de 6 h. Sin datos de usuario. Canvas 2D, sin rAF en reposo. Antes eran series inventadas (S&P 500 en 6,018.70). */
 (function () {
   'use strict';
 
@@ -60,57 +61,66 @@
   if (!stage || !canvas || !perEl || !legendEl || !ltitle || !noteEl || !sessEl || !tbody || !canvas.getContext) return;
   var ctx = canvas.getContext('2d');
 
-  function mulberry32(a) {
-    return function () {
-      a |= 0; a = (a + 0x6D2B79F5) | 0;
-      var t = Math.imul(a ^ (a >>> 15), 1 | a);
-      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-    };
-  }
-  function gauss(rnd) { var u = 1 - rnd(), v = rnd(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v); }
   var nf = {};
   function num(v, dec) { var k = 'n' + dec; if (!nf[k]) nf[k] = new Intl.NumberFormat('es-MX', { maximumFractionDigits: dec, minimumFractionDigits: dec }); return nf[k].format(v); }
   function pct(v, dec) { dec = dec == null ? 2 : dec; var s = v > 0 ? '+' : v < 0 ? '−' : ''; return s + num(Math.abs(v), dec) + ' %'; }
 
-  /* ---------- datos de muestra: 252 sesiones, semilla fija, termina exactamente en `last` ---------- */
-  var TOT = 252, M = 160, MAXI = 3;
+  /* ---------- datos: cierres diarios reales de un año, alineados a los días de cotización del S&P 500 ---------- */
+  var M = 160, MAXI = 3, TOT = 0, dates = [], S = [], order = [];
   var MK = [
-    { sym: 'S&P/BMV IPC', last: 55912.4, chg: 0.42, mu: 0.00035, sg: 0.0095, rho: 0.55 },
-    { sym: 'S&P 500', last: 6018.7, chg: 0.27, mu: 0.00045, sg: 0.0085, rho: 0.97 },
-    { sym: 'Nasdaq 100', last: 21204.1, chg: -0.36, mu: 0.00055, sg: 0.0115, rho: 0.93 },
-    { sym: 'USD/MXN', last: 20.12, chg: -0.18, mu: -0.00016, sg: 0.0058, rho: -0.42 },
-    { sym: 'Bitcoin', last: 91450, chg: -2.71, mu: 0.0006, sg: 0.028, rho: 0.33 },
-    { sym: 'Oro', last: 2671.3, chg: 0.54, mu: 0.0006, sg: 0.0092, rho: 0.05 },
-    { sym: 'Bono 10a EE. UU.', last: 4.38, chg: 0.04, unit: '%', mu: 0.0002, sg: 0.0062, rho: 0.2 }
+    { s: '^MXX', sym: 'S&P/BMV IPC' }, { s: '^GSPC', sym: 'S&P 500' }, { s: '^NDX', sym: 'Nasdaq 100' }, { s: 'MXN=X', sym: 'USD/MXN' },
+    { s: 'BTC-USD', sym: 'Bitcoin' }, { s: 'GC=F', sym: 'Oro' }, { s: '^TNX', sym: 'Bono 10a EE. UU.', unit: '%' }
   ];
-  (function gen() {
-    var hr = mulberry32(29046905), G = [], g0;
-    for (g0 = 0; g0 < TOT; g0++) G.push(gauss(hr));
-    MK.forEach(function (mk) {
-      var e = Math.sqrt(1 - mk.rho * mk.rho), r = [], h = new Array(TOT), j;
-      for (j = 1; j < TOT - 1; j++) r[j] = mk.mu + mk.sg * (mk.rho * G[j] + e * gauss(hr));
-      r[TOT - 1] = Math.log(1 + mk.chg / 100);
-      h[TOT - 1] = mk.last; for (j = TOT - 1; j > 0; j--) h[j - 1] = h[j] * Math.exp(-r[j]);
-      mk.hist = h;
-    });
-  })();
-  /* fechas: las últimas 252 sesiones (lun-vie) hasta hoy; sólo rotulan el eje */
-  var dates = (function () {
-    var out = [], d = new Date(); d.setHours(12, 0, 0, 0);
-    while (out.length < TOT) { var w = d.getDay(); if (w !== 0 && w !== 6) out.unshift(new Date(d.getTime())); d.setDate(d.getDate() - 1); }
-    return out;
-  })();
-
-  var S = MK.map(function (mk, i) { return { id: i, name: mk.sym, h: mk.hist, last: mk.last, unit: mk.unit, on: false, slot: -1 }; });
-  function byName(nm) { for (var i = 0; i < S.length; i++) if (S[i].name === nm) return i; return -1; }
-  var order = [];
-  ['S&P 500', 'S&P/BMV IPC', 'Bitcoin'].forEach(function (nm, k) { var i = byName(nm); if (i < 0) return; S[i].on = true; S[i].slot = k; order.push(i); });
-  var PERIODS = [['1M', 21], ['3M', 63], ['6M', 126], ['1A', 252]];
+  var DEFAULT_ON = ['^GSPC', '^MXX', 'BTC-USD'];
+  var PERIODS = [['1M', 21], ['3M', 63], ['6M', 126], ['1A', 0]];   /* 0 = el año completo que haya */
   var P = 63;
+  var API_PROD = 'https://blackportfolio-api-production.up.railway.app';
+  var BASES = (location.hostname === 'localhost' || location.hostname === '127.0.0.1') ? ['http://127.0.0.1:8000', API_PROD] : [API_PROD];
+  var CK = 'portify-rg-v1', FRESH = 6 * 3600e3;
+  function getJSON(path) {
+    var i = 0;
+    function attempt() {
+      if (i >= BASES.length) return Promise.reject(new Error('sin servidor'));
+      var url = BASES[i++] + path, ctl = window.AbortController ? new AbortController() : null, t = ctl ? setTimeout(function () { ctl.abort(); }, 9000) : 0;
+      return fetch(url, ctl ? { signal: ctl.signal } : undefined).then(function (r) { clearTimeout(t); if (!r.ok) throw new Error('http ' + r.status); return r.json(); })
+        .catch(function () { clearTimeout(t); return attempt(); });
+    }
+    return attempt();
+  }
+  /* respuesta tipo Yahoo → [[día ISO, cierre]]; sin nulos (la vela de hoy viene vacía hasta el cierre) */
+  function parse(j) {
+    var r = j && j.chart && j.chart.result && j.chart.result[0], ts = r && r.timestamp, q = r && r.indicators && r.indicators.quote && r.indicators.quote[0], c = q && q.close;
+    if (!ts || !c) return null;
+    var out = [], at = {};
+    for (var i = 0; i < ts.length; i++) {
+      var v = c[i]; if (v == null || !isFinite(v) || v <= 0) continue;
+      var d = new Date(ts[i] * 1000).toISOString().slice(0, 10);
+      if (at[d] != null) out[at[d]][1] = v; else { at[d] = out.length; out.push([d, v]); }
+    }
+    return out.length > 30 ? out : null;
+  }
+  /* eje común: días del S&P 500 (o de la serie más larga); cada serie toma su último cierre conocido a esa fecha */
+  function align(got) {
+    var keys = Object.keys(got), base = got['^GSPC'] || keys.map(function (k) { return got[k]; }).sort(function (a, b) { return b.length - a.length; })[0];
+    var days = base.map(function (x) { return x[0]; }).slice(-252), out = { d: days, s: {} };
+    keys.forEach(function (k) {
+      var a = got[k], j = 0, last = a[0][1], v = [];
+      days.forEach(function (d) { while (j < a.length && a[j][0] <= d) { last = a[j][1]; j++; } v.push(last); });
+      out.s[k] = v;
+    });
+    return out;
+  }
+  function fetchAll() {
+    var got = {};
+    return Promise.all(MK.map(function (mk) {
+      return getJSON('/api/chart/' + encodeURIComponent(mk.s) + '?range=1y&interval=1d').then(function (j) { var p = parse(j); if (p) got[mk.s] = p; }, function () { });
+    })).then(function () { if (Object.keys(got).length < 2) throw new Error('sin datos'); var a = align(got); a.at = Date.now(); return a; });
+  }
+  function readCache() { try { var c = JSON.parse(localStorage.getItem(CK)); return c && c.d && c.d.length > 30 && c.s && c.at ? c : null; } catch (e) { return null; } }
+  function saveCache(c) { try { localStorage.setItem(CK, JSON.stringify(c)); } catch (e) { } }
 
   function valTxt(s, hi) {
-    var v = s.last * s.h[hi] / s.h[TOT - 1];
+    var v = s.h[hi];
     return s.unit === '%' ? num(v, 2) + ' %' : num(v, v >= 10000 ? 0 : 2);
   }
   function dateOf(idx, long) {
@@ -119,26 +129,32 @@
   }
   function monthOf(idx) { var dt = dates[TOT - P + idx]; return dt ? dt.toLocaleDateString('es-MX', { month: 'short' }).replace(/\./g, '') : ''; }
 
-  /* ---------- DOM: periodos y leyenda ---------- */
-  PERIODS.forEach(function (p) {
-    var b = document.createElement('button'); b.type = 'button'; b.textContent = p[0]; b.dataset.n = p[1];
-    b.setAttribute('aria-pressed', p[1] === P ? 'true' : 'false');
-    b.addEventListener('click', function () { setPeriod(p[1]); });
-    perEl.appendChild(b);
-  });
-  S.forEach(function (s, i) {
-    var li = document.createElement('li');
-    li.innerHTML = '<button type="button" class="rg-row" aria-pressed="false" aria-label="' + esc(s.name) + '"><i class="rg-sw" aria-hidden="true"></i><span class="rg-name">' + esc(s.name) + '</span><span class="rg-pct"></span><span class="rg-val"></span></button>';
-    s.btn = li.firstChild;
-    s.btn.addEventListener('click', function () { toggle(i); });
-    s.btn.addEventListener('pointerenter', function (e) { if (mqHover.matches && e.pointerType !== 'touch') setEmph(i); });
-    s.btn.addEventListener('pointerleave', function () { setEmph(-1); });
-    s.btn.addEventListener('focus', function () { setEmph(i); });
-    s.btn.addEventListener('blur', function () { setEmph(-1); });
-    s.pctEl = li.querySelector('.rg-pct'); s.valEl = li.querySelector('.rg-val');
-    legendEl.appendChild(li);
-    s.a = s.on ? 1 : 0; s.hi = 0; s.dim = 0; s.ent = 1; s.tagA = 1; s.delay = 0; s.dv = 0; s.tf = 0; s.tt = 0; s.tt0 = 0; s.tdur = 0; s.txt = '';
-  });
+  /* ---------- DOM: periodos y leyenda (se arman al llegar los datos; se rehacen si llegan cierres más nuevos) ---------- */
+  function buildPeriods() {
+    perEl.textContent = '';
+    PERIODS.forEach(function (p) {
+      var n = Math.min(p[1] || TOT, TOT), b = document.createElement('button'); b.type = 'button'; b.textContent = p[0]; b.dataset.n = n;
+      b.setAttribute('aria-pressed', n === P ? 'true' : 'false');
+      b.addEventListener('click', function () { setPeriod(n); });
+      perEl.appendChild(b);
+    });
+  }
+  function buildLegend() {
+    legendEl.textContent = '';
+    S.forEach(function (s, i) {
+      var li = document.createElement('li');
+      li.innerHTML = '<button type="button" class="rg-row" aria-pressed="false" aria-label="' + esc(s.name) + '"><i class="rg-sw" aria-hidden="true"></i><span class="rg-name">' + esc(s.name) + '</span><span class="rg-pct"></span><span class="rg-val"></span></button>';
+      s.btn = li.firstChild;
+      s.btn.addEventListener('click', function () { toggle(i); });
+      s.btn.addEventListener('pointerenter', function (e) { if (mqHover.matches && e.pointerType !== 'touch') setEmph(i); });
+      s.btn.addEventListener('pointerleave', function () { setEmph(-1); });
+      s.btn.addEventListener('focus', function () { setEmph(i); });
+      s.btn.addEventListener('blur', function () { setEmph(-1); });
+      s.pctEl = li.querySelector('.rg-pct'); s.valEl = li.querySelector('.rg-val');
+      legendEl.appendChild(li);
+      s.a = s.on ? 1 : 0; s.hi = 0; s.dim = 0; s.ent = 1; s.tagA = 1; s.delay = 0; s.dv = 0; s.tf = 0; s.tt = 0; s.tt0 = 0; s.tdur = 0; s.txt = '';
+    });
+  }
   var live = document.createElement('div'); live.className = 'rg-sr'; live.setAttribute('aria-live', 'polite'); panel.appendChild(live);
 
   function syncRows() {
@@ -380,7 +396,7 @@
     });
   }
   function draw() {
-    if (!sized) return;
+    if (!sized || !tkTo || !S.length) return;
     var cs = getComputedStyle(panel), g = function (n) { return cs.getPropertyValue(n).trim(); };
     var cT = g('--text'), cT3 = g('--text-3'), cLn = g('--line'), cS1 = g('--s1');
     var cmp = [g('--cmp-1'), g('--cmp-2'), g('--cmp-3')], ff = cs.fontFamily;
@@ -463,18 +479,47 @@
     schedule();
   }
 
-  /* ---------- observadores ---------- */
-  var entered = false;
-  var ro = new ResizeObserver(function () {
-    var ok = layout();
-    if (ok && !entered) { entered = true; startEntrance(); return; }
-    dirty = true; schedule();
-  });
-  ro.observe(stage);
-  new MutationObserver(function () { schedule(); }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
-  if ('IntersectionObserver' in window) new IntersectionObserver(function (en) { onscreen = en[en.length - 1].isIntersecting; if (onscreen && dirty) schedule(); }).observe(panel);
-  document.addEventListener('visibilitychange', function () { if (!document.hidden) schedule(); });
+  /* ---------- observadores (una vez, con los primeros datos) ---------- */
+  var entered = false, started = false;
+  function observe() {
+    var ro = new ResizeObserver(function () {
+      var ok = layout();
+      if (ok && !entered) { entered = true; startEntrance(); return; }
+      dirty = true; schedule();
+    });
+    ro.observe(stage);
+    new MutationObserver(function () { schedule(); }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+    if ('IntersectionObserver' in window) new IntersectionObserver(function (en) { onscreen = en[en.length - 1].isIntersecting; if (onscreen && dirty) schedule(); }).observe(panel);
+    document.addEventListener('visibilitychange', function () { if (!document.hidden) schedule(); });
+  }
 
-  syncRows(); retarget(false);
-  if (layout()) { entered = true; startEntrance(); }
+  /* ---------- arranque: con caché se pinta en el primer cuadro; sin ella, el panel ya está armado y dice que carga ---------- */
+  var loadEl = document.getElementById('rgLoad'), sampleEl = panel.querySelector('.rg-sample');
+  function fdate(d) { return d.toLocaleDateString('es-MX', { day: 'numeric', month: 'short', year: 'numeric' }).replace(/\./g, ''); }
+  function start(data) {
+    var keep = order.map(function (i) { return S[i] && S[i].key; }).filter(Boolean);
+    dates = data.d.map(function (d) { return new Date(d + 'T12:00:00'); }); TOT = dates.length;
+    S = []; order = [];
+    MK.forEach(function (mk) { var h = data.s[mk.s]; if (h && h.length === TOT) S.push({ id: S.length, key: mk.s, name: mk.sym, h: h, last: h[TOT - 1], unit: mk.unit, on: false, slot: -1 }); });
+    (keep.length ? keep : DEFAULT_ON).forEach(function (k) {
+      for (var i = 0; i < S.length && order.length < MAXI; i++) if (S[i].key === k) { S[i].on = true; S[i].slot = order.length; order.push(i); }
+    });
+    if (!order.length && S.length) { S[0].on = true; S[0].slot = 0; order.push(0); }
+    P = Math.min(P, TOT); hov = null; kbIdx = P - 1;
+    buildPeriods(); buildLegend();
+    if (sampleEl) sampleEl.textContent = 'Cierres al ' + fdate(dates[TOT - 1]);
+    if (loadEl) loadEl.hidden = true;
+    syncRows(); retarget(false);
+    if (!started) { started = true; observe(); }
+    if (layout()) { entered = true; startEntrance(); }
+  }
+  function fail() {
+    if (loadEl) { loadEl.textContent = 'Los mercados no están disponibles ahora. Vuelve a intentarlo más tarde.'; loadEl.hidden = false; }
+    if (sampleEl) sampleEl.textContent = 'Sin conexión';
+  }
+  var cached = readCache();
+  if (cached) start(cached);
+  if (!cached || Date.now() - cached.at > FRESH) {
+    fetchAll().then(function (d) { saveCache(d); start(d); }, function () { if (!started) fail(); });
+  }
 })();

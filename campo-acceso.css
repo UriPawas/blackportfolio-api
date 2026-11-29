@@ -236,6 +236,7 @@ a.brand.brand-live {
 /* ---------- selector de tema del pie: pastilla de 1 px escalada (theme-v4.js y registro.js la mueven con transform) ---------- */
 .seg { padding: 0; overflow: hidden; border: 1px solid var(--line); box-shadow: none; }
 .seg > button { min-height: 42px; }
+@media (pointer: coarse) { .seg > button { min-height: 44px; } }
 .seg__thumb { position: absolute; z-index: 0; top: 0; bottom: 0; left: 2px; width: 1px; background: var(--s3); transform-origin: left center; transition: transform 260ms var(--ease-in-out); pointer-events: none; }
 .seg > button[aria-pressed="true"] { color: var(--text); }
 
@@ -304,7 +305,7 @@ a.brand.brand-live {
 .verify__actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .verify__actions .btn { width: auto; }
 
-/* ---------- panel derecho de login: comparador de mercados ILUSTRATIVO ---------- */
+/* ---------- panel derecho de login: comparador de mercados con cierres diarios reales (campo-acceso.js) ---------- */
 .acc-visual {
   position: relative; min-width: 0; display: flex; flex-direction: column; gap: var(--s-4); padding: var(--s-5); min-height: 520px; overflow: hidden;
   background: var(--s1); border: 1px solid var(--line); border-radius: var(--r-lg); box-shadow: var(--sh-1);
@@ -322,11 +323,15 @@ a.brand.brand-live {
 .rg-st { font-size: 12px; color: var(--text-3); grid-column: 2; }
 .rg-foot { font-size: 12px; color: var(--text-3); }
 .rg-per { display: flex; gap: 2px; flex: none; align-self: flex-start; padding: 3px; background: var(--s2); border: 0; box-shadow: inset 0 0 0 1px var(--line); border-radius: var(--r-pill); }
-.rg-per button { min-width: 44px; height: 40px; padding: 0 12px; border: 0; border-radius: var(--r-pill); background: transparent; color: var(--text-2); font-size: 13px; font-weight: 600; transition: background-color 160ms var(--ease-out), color 160ms var(--ease-out); }
+.rg-per button { min-width: 44px; height: 44px; padding: 0 12px; border: 0; border-radius: var(--r-pill); background: transparent; color: var(--text-2); font-size: 13px; font-weight: 600; transition: background-color 160ms var(--ease-out), color 160ms var(--ease-out); }
 .rg-per button[aria-pressed="true"] { background: var(--s1); color: var(--text); box-shadow: var(--sh-1); }
 .rg-per button:focus-visible { outline: 2px solid var(--text); outline-offset: 1px; }
 @media (hover: hover) and (pointer: fine) { .rg-per button:hover:not([aria-pressed="true"]) { color: var(--text); } }
 .rg-stage { position: relative; flex: 1 1 0; min-height: 300px; border-radius: var(--r-sm); touch-action: pan-y; }
+/* mientras llegan los cierres (primera visita) o si no hay servidor: el panel ya está completo y lo dice aquí */
+.rg-load { position: absolute; inset: 0; display: grid; place-items: center; margin: 0; padding: var(--s-4); text-align: center; font-size: 13.5px; color: var(--text-3);
+  border: 1px dashed var(--line); border-radius: var(--r-sm); }
+.rg-load[hidden] { display: none; }
 .rg-stage:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
 #rgCanvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; pointer-events: none; }
 .rg-lhead { display: flex; align-items: baseline; justify-content: space-between; gap: var(--s-3); flex: none; font-size: 12px; color: var(--text-3); min-height: 16px; }
@@ -347,6 +352,8 @@ a.brand.brand-live {
 .rg-sr { position: absolute !important; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; border: 0; }
 
 /* ---------- adaptación ---------- */
+/* tableta horizontal (900–1160 px): las cuatro bolsas en 2 × 2; en una fila quedaban ~95 px por columna y el texto se apretaba */
+@media (max-width: 1160px) { .rg-sessions { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 899px) {
   .access { grid-template-columns: minmax(0, 1fr); min-height: 0; }
   .acc-visual { display: none; }
@@ -372,6 +379,17 @@ a.brand.brand-live {
   .reg-top .btn { padding: 0 12px; }
 }
 @media (max-width: 400px) { .consent { font-size: 13.5px; } }
+/* táctil: casillas con la fila entera como blanco (44 px) y enlaces de texto con 44 px de toque sin mover el renglón */
+@media (pointer: coarse) {
+  .consent, .backup-codes-ack { min-height: 44px; align-content: center; }
+  .switch .lnk, .acc-foot .lnk, .consent a, .plans__foot a { display: inline-block; padding-block: 12px; margin-block: -12px; }
+}
+/* iPhone con muesca o barra de inicio (viewport-fit=cover): nada bajo el área insegura */
+.access { padding-left: max(12px, env(safe-area-inset-left)); padding-right: max(12px, env(safe-area-inset-right)); padding-bottom: max(12px, env(safe-area-inset-bottom)); }
+@media (max-width: 519px) { .access { padding-left: max(8px, env(safe-area-inset-left)); padding-right: max(8px, env(safe-area-inset-right)); padding-bottom: max(8px, env(safe-area-inset-bottom)); } }
+.access--reg { padding-bottom: max(var(--s-6), env(safe-area-inset-bottom)); }
+.reg-top { padding-left: max(24px, env(safe-area-inset-left)); padding-right: max(24px, env(safe-area-inset-right)); }
+@media (max-width: 899px) { .reg-top { padding-left: max(16px, env(safe-area-inset-left)); padding-right: max(16px, env(safe-area-inset-right)); } }
 
 @media (prefers-reduced-motion: reduce) {
   .brand-live, .brand-live *, .button-google, .button-google::before, .button-google::after, .g-logo { animation: none !important; transition: opacity 120ms, color 120ms, background-color 120ms, border-color 120ms !important; }
