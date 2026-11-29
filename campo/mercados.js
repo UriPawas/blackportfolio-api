@@ -830,7 +830,7 @@
       st.ind.forEach(function (k) {
         var e = indEntry(k); if (!e || e.kind === 'volume') return;
         if (e.intraday && !d.intraday) return;
-        var r; try { r = e.compute(d.all); } catch (er) { r = null; } if (!r) return;
+        var r; try { r = e.compute(d.all, d.tz); } catch (er) { r = null; } if (!r) return;
         var off = d.off || 0, sl = function (a) { return a && a.slice ? a.slice(off) : a; };
         if (e.kind === 'pane') pn.push({ key: r.key, label: r.label, min: r.min, max: r.max, guides: r.guides, series: (r.series || []).map(function (s) { return { values: sl(s.values), color: s.color, kind: s.kind }; }) });
         else ov.push({ key: r.key, color: r.color, values: sl(r.values), band: r.band ? { upper: sl(r.band.upper), lower: sl(r.band.lower) } : undefined });

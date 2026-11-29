@@ -7,7 +7,7 @@
   var D = window.PORTIFY_DEMO, R = window.CampoPfResumen;
   if (!D || !R || !R.calc) return;
   var doc = typeof document !== 'undefined' ? document : null, root = doc && doc.documentElement;
-  var TOT = 252, LAST = TOT - 1, S = 120, MIN_N = 40, MIN_YEARS = 1; /* anualizar sólo periodos de 1 año o más: con menos se extrapola */
+  var TOT = 252, LAST = TOT - 1, S = 120, MIN_N = 40, MIN_YEARS = 0.95; /* anualizar sólo periodos de ~1 año o más (252 sesiones cubren ~360 días: con 1 exacto nunca se anualizaba el año) */
   var rmq = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : { matches: false };
   function reduce() { return !!rmq.matches; }
   function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
@@ -35,15 +35,14 @@
   var MES = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
   var MESL = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
 
-  /* tasa libre de riesgo por divisa base del portafolio (de muestra) */
-  var RF = { MXN: [7.25, 'CETES 28'], USD: [4.30, 'T-Bill 3M'], EUR: [2.15, '€STR'], GBP: [4.00, 'SONIA'], CAD: [3.00, 'CORRA'], BRL: [14.5, 'Selic'] };
   var PERIODS = [['1M', 21], ['3M', 63], ['6M', 126], ['1A', LAST], ['Todo', LAST]];
 
   /* ============================== cálculo ============================== */
   function context(T, L, pf) {
-    var ccy = (T && T.base) || (pf && pf !== 'todos' && pf.currency ? pf.currency : 'MXN'), rf = RF[ccy] || RF.MXN, /* la tasa de la moneda en la que ves las cifras */ crypto = L.rows.length > 0 && L.rows.every(function (r) { return r.cls === 'Cripto'; });
+    /* la tasa de la moneda en la que ves las cifras: la real (Cetes 28, ^IRX…) que trajo datos.js, con su historia; si no llegó, referencia */
+    var ccy = (T && T.base) || (pf && pf !== 'todos' && pf.currency ? pf.currency : 'MXN'), rt = T.rates ? T.rates(ccy) : { rf: 0, rfName: 'sin tasa', rfOver: function () { return 0; } }, crypto = L.rows.length > 0 && L.rows.every(function (r) { return r.cls === 'Cripto'; });
     var hasCrypto = L.rows.some(function (r) { return r.cls === 'Cripto'; });
-    return { T: T, L: L, V: L.V, F: L.F, dates: T.dates, bench: R.calc.benchOf(T, L.benchmark), crypto: crypto, hasCrypto: hasCrypto, rf: rf[0] / 100, rfName: rf[1], ccy: RF[ccy] ? ccy : 'MXN' };
+    return { T: T, L: L, V: L.V, F: L.F, dates: T.dates, bench: R.calc.benchOf(T, L.benchmark), crypto: crypto, hasCrypto: hasCrypto, rf: rt.rf, rfName: rt.rfName, rfLive: !!rt.rfLive, rfHist: !!rt.hist, rfOver: rt.rfOver, ccy: ccy };
   }
   function yearsBetween(C, s, e) { return (isoMs(C.dates[e]) - isoMs(C.dates[s])) / 864e5 / 365; }
   function annual(r, years) { return years >= MIN_YEARS ? Math.pow(1 + r, 1 / years) - 1 : null; }
@@ -70,24 +69,24 @@
   function stats(C, s) {
     var V = C.V, F = C.F, b = C.bench.a, rp = [], rb = [], dt = [], idx = [], t, i;
     for (t = s + 1; t <= LAST; t++) {
-      var den = V[t - 1] + F[t]; if (!(den > 0)) continue;
-      rp.push(V[t] / den - 1); rb.push(b[t] / b[t - 1] - 1); idx.push(t);
+      var den = R.calc.den(V, F, t); if (!(den > 0)) continue; /* aportaciones al abrir el día, retiros al cerrarlo */
+      rp.push((V[t] - V[t - 1] - F[t]) / den); rb.push(b[t] / b[t - 1] - 1); idx.push(t);
       dt.push(C.crypto ? Math.max(1, (isoMs(C.dates[t]) - isoMs(C.dates[t - 1])) / 864e5) / 365 : 1 / 252);
     }
     var N = rp.length, Tt = 0, sp = 0, sb = 0; for (i = 0; i < N; i++) { Tt += dt[i]; sp += rp[i]; sb += rb[i]; }
-    var st = { s: s, n: N, short: N < MIN_N, years: yearsBetween(C, s, LAST), ppy: C.crypto ? 365 : 252, rf: C.rf };
+    var st = { s: s, n: N, short: N < MIN_N, years: yearsBetween(C, s, LAST), ppy: C.crypto ? 365 : 252, rf: C.rfOver ? C.rfOver(s, LAST) : C.rf }, rf = st.rf; /* la tasa vigente en la ventana, sesión por sesión */
     st.mu = Tt ? sp / Tt : 0; st.muB = Tt ? sb / Tt : 0;
     var v = 0, dd2 = 0, mp = sp / (N || 1), mbb = sb / (N || 1), cov = 0, vb = 0, ta = 0, a = [], upP = 0, upB = 0, nu = 0, dnP = 0, dnB = 0, nd = 0, ex = 0, exb = 0;
     for (i = 0; i < N; i++) {
-      v += Math.pow(rp[i] - st.mu * dt[i], 2) / dt[i]; var m = Math.min(0, rp[i] - C.rf * dt[i]); dd2 += m * m / dt[i];
+      v += Math.pow(rp[i] - st.mu * dt[i], 2) / dt[i]; var m = Math.min(0, rp[i] - rf * dt[i]); dd2 += m * m / dt[i];
       cov += (rp[i] - mp) * (rb[i] - mbb); vb += Math.pow(rb[i] - mbb, 2); a.push(rp[i] - rb[i]); ta += a[i];
-      ex += rp[i] - C.rf * dt[i]; exb += rb[i] - C.rf * dt[i];
+      ex += rp[i] - rf * dt[i]; exb += rb[i] - rf * dt[i];
       if (rb[i] > 0) { upP += rp[i]; upB += rb[i]; nu++; } else if (rb[i] < 0) { dnP += rp[i]; dnB += rb[i]; nd++; }
     }
     st.vol = N > 1 ? Math.sqrt(v / (N - 1)) : null; st.sd = N > 1 ? st.vol : null;
     st.dd = N ? Math.sqrt(dd2 / N) : null;
-    st.sharpe = !st.short && st.vol ? (st.mu - C.rf) / st.vol : null;
-    st.sortino = !st.short && st.dd ? (st.mu - C.rf) / st.dd : null;
+    st.sharpe = !st.short && st.vol ? (st.mu - rf) / st.vol : null;
+    st.sortino = !st.short && st.dd ? (st.mu - rf) / st.dd : null;
     st.cov = N > 1 ? cov / (N - 1) : null; st.varB = N > 1 ? vb / (N - 1) : null;
     st.beta = !st.short && st.varB ? st.cov / st.varB : null;
     st.alpha = !st.short && st.beta != null && Tt ? (ex - st.beta * exb) / Tt : null;
@@ -138,16 +137,28 @@
     });
     return acc;
   }
+  /* el efectivo como una posición más: su "rendimiento" es lo que el tipo de cambio le hizo (portafolio en una moneda, visto en
+     otra) y la revaluación al cambiar la moneda del portafolio. Su flujo es todo lo que entró o salió de la caja (aportaciones y
+     retiros, compras y ventas, dividendos), así que sumado a las posiciones da exactamente V_t − V_{t−1} − F_t: las contribuciones
+     cuadran con el TWR. Antes faltaba y la suma no cuadraba (+1 punto en un portafolio en pesos visto en dólares). */
+  function cashAcc(C, acc) {
+    var parts = C.L.parts || [C.L], o = { tk: 'Efectivo', name: 'Efectivo (tipo de cambio)', cls: 'Efectivo', cash: true, val: new Float64Array(TOT), flow: new Float64Array(TOT), div: new Float64Array(TOT) }, t;
+    parts.forEach(function (P) { if (P.cashAt) for (t = 0; t < TOT; t++) o.val[t] += P.cashAt[t]; });
+    for (t = 0; t < TOT; t++) { var f = C.F[t]; Object.keys(acc).forEach(function (k) { f += acc[k].div[t] - acc[k].flow[t]; }); o.flow[t] = f; }
+    return o;
+  }
   function contributions(C, acc, s) {
+    var cash = cashAcc(C, acc); acc = Object.assign({}, acc); acc[cash.tk] = cash;
     var V = C.V, F = C.F, g = R.calc.twrSeries(V, F, s), keys = Object.keys(acc), c = {}, w = {}, n = {}, rows = [], total = 0, t;
     keys.forEach(function (k) { c[k] = 0; w[k] = 0; n[k] = 0; });
     for (t = s + 1; t <= LAST; t++) {
-      var den = V[t - 1] + F[t]; if (!(den > 0)) continue; var gw = g[t - 1 - s] / 100;
+      var den = R.calc.den(V, F, t); if (!(den > 0)) continue; var gw = g[t - 1 - s] / 100;
       keys.forEach(function (k) { var o = acc[k], num = o.val[t] - o.val[t - 1] - o.flow[t] + o.div[t]; c[k] += gw * num / den; w[k] += o.val[t - 1] / den; n[k]++; });
     }
     keys.forEach(function (k) {
       var o = acc[k], wb = n[k] ? w[k] / n[k] : 0, closed = o.val[LAST] < 0.005;
       if (Math.abs(c[k]) < 1e-9 && wb < 1e-6) return;
+      if (o.cash && Math.abs(c[k]) < 5e-6) return; /* efectivo sin efecto cambiario: no es una contribución */
       total += c[k]; rows.push({ tk: k, name: o.name, cls: o.cls || (closed ? 'Cerrada' : ''), c: c[k] * 100, w: wb * 100, ret: wb > 1e-4 ? c[k] / wb * 100 : null, closed: closed });
     });
     return { rows: rows, total: total * 100, twr: (g[g.length - 1] / 100 - 1) * 100 };
@@ -291,7 +302,7 @@
     var Pi = 3, qsP = window.CampoSections && window.CampoSections.query ? window.CampoSections.query().p : null, piQ = PERIODS.map(function (p) { return p[0]; }).indexOf(qsP); if (piQ >= 0) Pi = piQ; /* ?p=3M del enlace */
     var st = stats(C, Math.max(0, LAST - PERIODS[Pi][1])), per = periodRows(C), mo = monthly(C), acc = perAsset(C), started = false;
     function sIdx() { return Math.max(0, LAST - PERIODS[Pi][1]); }
-    var rfTxt = fN(C.rf * 100, 2) + ' % anual · ' + C.rfName + ' (supuesto)';
+    function rfTxt(x) { return fN(x.rf * 100, 2) + ' % anual · ' + C.rfName + (C.rfHist ? ' · promedio de la tasa vigente en el periodo' : C.rfLive ? ' · tasa de hoy' : ''); }
     var scaleTxt = C.crypto ? 'Δt = días calendario ÷ 365 (portafolio solo cripto, mercado 24/7)' : 'Δt = 1 ÷ 252 por cierre (serie de días hábiles' + (C.hasCrypto ? '; cartera mixta, la cripto entra con su cierre de día hábil' : '') + ')';
     var volSub = C.crypto ? 'Anualizada · 365 días (solo cripto)' : C.hasCrypto ? 'Anualizada · días hábiles, √252 (cartera mixta)' : 'Anualizada · √252';
 
@@ -326,16 +337,16 @@
       var out = [
         { id: 'vol', name: 'Volatilidad', to: s.vol == null ? null : s.vol * 100, fmt: function (v) { return fN(v, 1) + ' %'; }, sub: volSub,
           lines: [['σ = √[ Σ (r<sub>i</sub> − μ·Δt<sub>i</sub>)² ÷ Δt<sub>i</sub> ÷ (n − 1) ]'], nn[0], nn[1], ['Escala de tiempo', scaleTxt], ['Rendimiento medio anualizado (μ)', fP(s.mu * 100)], ['Volatilidad anualizada', s.vol == null ? '—' : fPu(s.vol * 100, 2), 'res'], base] },
-        { id: 'sha', name: 'Sharpe', to: s.sharpe, fmt: function (v) { return fN(v, 2); }, sub: shortSub('Libre de riesgo ' + fN(C.rf * 100, 2) + ' % · ' + C.rfName + ' (supuesto)'),
-          lines: [['(μ − tasa libre de riesgo) ÷ σ'], nn[0], ['Rendimiento medio anualizado (μ)', fP(s.mu * 100)], ['Tasa libre de riesgo (' + C.ccy + ')', rfTxt], ['Exceso de rendimiento', fP((s.mu - C.rf) * 100)], ['Volatilidad (σ)', s.vol == null ? '—' : fPu(s.vol * 100, 2)], ['Sharpe', s.sharpe == null ? '—' : fN(s.sharpe, 2), 'res'], [s.short ? 'Con menos de ' + MIN_N + ' observaciones el cociente es demasiado ruidoso para mostrarlo.' : 'La tasa depende de la divisa base del portafolio (' + C.ccy + ').']] },
+        { id: 'sha', name: 'Sharpe', to: s.sharpe, fmt: function (v) { return fN(v, 2); }, sub: shortSub('Libre de riesgo ' + fN(s.rf * 100, 2) + ' % · ' + C.rfName + (C.rfHist ? ' · promedio del periodo' : '')),
+          lines: [['(μ − tasa libre de riesgo) ÷ σ'], nn[0], ['Rendimiento medio anualizado (μ)', fP(s.mu * 100)], ['Tasa libre de riesgo (' + C.ccy + ')', rfTxt(s)], ['Exceso de rendimiento', fP((s.mu - s.rf) * 100)], ['Volatilidad (σ)', s.vol == null ? '—' : fPu(s.vol * 100, 2)], ['Sharpe', s.sharpe == null ? '—' : fN(s.sharpe, 2), 'res'], [s.short ? 'Con menos de ' + MIN_N + ' observaciones el cociente es demasiado ruidoso para mostrarlo.' : 'La tasa depende de la divisa base del portafolio (' + C.ccy + ').']] },
         { id: 'sor', name: 'Sortino', to: s.sortino, fmt: function (v) { return fN(v, 2); }, sub: shortSub('Penaliza solo la volatilidad a la baja'),
-          lines: [['(μ − tasa libre de riesgo) ÷ desviación a la baja'], nn[0], ['Exceso de rendimiento', fP((s.mu - C.rf) * 100)], ['Desviación a la baja = √[ Σ mín(0, r<sub>i</sub> − rf·Δt<sub>i</sub>)² ÷ Δt<sub>i</sub> ÷ n ]', s.dd == null ? '—' : fPu(s.dd * 100, 2)], ['Sortino', s.sortino == null ? '—' : fN(s.sortino, 2), 'res']] },
+          lines: [['(μ − tasa libre de riesgo) ÷ desviación a la baja'], nn[0], ['Exceso de rendimiento', fP((s.mu - s.rf) * 100)], ['Desviación a la baja = √[ Σ mín(0, r<sub>i</sub> − rf·Δt<sub>i</sub>)² ÷ Δt<sub>i</sub> ÷ n ]', s.dd == null ? '—' : fPu(s.dd * 100, 2)], ['Sortino', s.sortino == null ? '—' : fN(s.sortino, 2), 'res']] },
         { id: 'mdd', name: 'Máxima caída', to: d.max * 100, fmt: function (v) { return fPu(v, 1); }, sign: true, sub: d.max < 0 ? 'Pico ' + dTxt(dates[s.s + d.peak], true) + ' → valle ' + dTxt(dates[s.s + d.trough], true) + (d.rec != null ? ' · recuperada ' + dTxt(dates[s.s + d.rec], true) : ' · sin recuperar') : 'Sin caídas en el periodo',
           lines: d.max < 0 ? [['Mín<sub>t</sub> [ g<sub>t</sub> ÷ máx<sub>u≤t</sub> g<sub>u</sub> − 1 ] sobre el índice TWR'], ['Pico (índice ' + fN(s.g[d.peak], 1) + ')', dTxt(dates[s.s + d.peak])], ['Valle (índice ' + fN(s.g[d.trough], 1) + ')', dTxt(dates[s.s + d.trough])], ['Recuperación', d.rec != null ? dTxt(dates[s.s + d.rec]) : 'Sin recuperar'], ['Duración pico → valle', (d.trough - d.peak) + ' sesiones'], ['Máxima caída', fPu(d.max * 100, 2), 'res'], ['Se mide sobre el índice TWR, no sobre el patrimonio: una aportación no “tapa” una caída.']] : [['No hubo caídas desde máximos en el periodo.']] },
         { id: 'bet', name: 'Beta', to: s.beta, fmt: function (v) { return fN(v, 2); }, sub: shortSub('vs ' + b + ' · la misma en toda la pestaña'),
           lines: [['β = Cov(r<sub>cartera</sub>, r<sub>' + esc(b) + '</sub>) ÷ Var(r<sub>' + esc(b) + '</sub>)'], nn[0], nn[1], ['Benchmark', esc(b) + ' en ' + BS()], ['Covarianza diaria', s.cov == null ? '—' : fN(s.cov * 1e4, 3) + ' × 10⁻⁴'], ['Varianza del benchmark', s.varB == null ? '—' : fN(s.varB * 1e4, 3) + ' × 10⁻⁴'], ['Beta', s.beta == null ? '—' : fN(s.beta, 3), 'res'], ['Se calcula una sola vez, con estos mismos rendimientos y esta ventana; Alfa, captura y tracking error usan la misma serie.']] },
         { id: 'alp', name: 'Alfa de Jensen', to: s.alpha == null ? null : s.alpha * 100, fmt: function (v) { return fP(v, 1); }, sign: true, sub: shortSub('vs ' + b + ' · anualizada'),
-          lines: [['α = [ Σ (r<sub>i</sub> − rf·Δt<sub>i</sub>) − β · Σ (r<sub>b,i</sub> − rf·Δt<sub>i</sub>) ] ÷ Σ Δt<sub>i</sub>'], ['Σ exceso de la cartera', fP((s.sumP - C.rf * s.T) * 100)], ['Σ exceso del benchmark', fP((s.sumB - C.rf * s.T) * 100)], ['β (la misma de Beta)', s.beta == null ? '—' : fN(s.beta, 3)], ['Tasa libre de riesgo', rfTxt], ['Alfa anualizada', s.alpha == null ? '—' : fP(s.alpha * 100, 2), 'res']] },
+          lines: [['α = [ Σ (r<sub>i</sub> − rf·Δt<sub>i</sub>) − β · Σ (r<sub>b,i</sub> − rf·Δt<sub>i</sub>) ] ÷ Σ Δt<sub>i</sub>'], ['Σ exceso de la cartera', fP((s.sumP - s.rf * s.T) * 100)], ['Σ exceso del benchmark', fP((s.sumB - s.rf * s.T) * 100)], ['β (la misma de Beta)', s.beta == null ? '—' : fN(s.beta, 3)], ['Tasa libre de riesgo', rfTxt(s)], ['Alfa anualizada', s.alpha == null ? '—' : fP(s.alpha * 100, 2), 'res']] },
         { id: 'te', name: 'Tracking error', to: s.te == null ? null : s.te * 100, fmt: function (v) { return fN(v, 1) + ' %'; }, sub: shortSub('Desviación del rendimiento activo vs ' + b),
           lines: [['TE = desviación anualizada de (r<sub>cartera</sub> − r<sub>' + esc(b) + '</sub>)'], nn[0], ['Rendimiento activo medio anualizado', fP(s.muA * 100)], ['Tracking error', s.te == null ? '—' : fPu(s.te * 100, 2), 'res']] },
         { id: 'ir', name: 'Information ratio', to: s.ir, fmt: function (v) { return fN(v, 2); }, sub: shortSub('Rendimiento activo ÷ tracking error'),
@@ -406,7 +417,7 @@
       '<div class="pfd-stage" tabindex="0" role="group" aria-labelledby="' + id + 'h6" aria-describedby="' + id + 'k6" data-st="cv"><canvas aria-hidden="true"></canvas></div><p class="pfd-sr" id="' + id + 'k6" aria-live="polite" data-sr="cv">Con las flechas izquierda y derecha lees cada día.</p>' +
       dxHTML(id + '-d6', 'Cálculo de capital contra mercado', [['Ganancia de mercado = valor − capital neto aportado'], ['Capital neto aportado', 'Σ aportaciones − Σ retiros hasta cada fecha, cada flujo en ' + BS() + ' al tipo de cambio de su fecha'], ['Valor', 'patrimonio con efectivo, igual que en Resumen'], ['La brecha entre las dos líneas es lo que ganó (o perdió) el mercado, no lo que pusiste.']]) + '</section>';
 
-    mount.innerHTML = '<div class="pfd" id="' + id + '"><p class="pfd-tag">Base ' + BS() + ' · tasa libre de riesgo ' + esc(rfTxt) + ' · benchmark ' + esc(bench.name) + ' en ' + BS() + '</p>' + perHTML + barHTML + riskHTML + orHTML +
+    mount.innerHTML = '<div class="pfd" id="' + id + '"><p class="pfd-tag">Base ' + BS() + ' · tasa libre de riesgo ' + esc(rfTxt(st)) + ' · benchmark ' + esc(bench.name) + ' en ' + BS() + '</p>' + perHTML + barHTML + riskHTML + orHTML +
       '<div class="pfd-cols">' + ddHTML + hmHTML + '</div><div class="pfd-cols pfd-cols-b">' + contHTML + cvHTML + '</div></div>';
     var $ = function (s, r) { return (r || mount).querySelector(s); }, $$ = function (s, r) { return Array.prototype.slice.call((r || mount).querySelectorAll(s)); };
     var rootEl = $('.pfd');
@@ -578,7 +589,7 @@
       arr.push(['Ganancia del periodo', fS2(a.total), 'res'], ['Precio: ganancia en la moneda de cada activo × el tipo de cambio de compra' + (s0 < 0 ? '' : ' (o el del primer día del periodo)'), fS2(a.price)],
         ['Tipo de cambio: cantidad × precio × (tipo de cambio final − tipo de cambio de compra)' + (a.cashFx ? ', más el efectivo en otra moneda (' + fS2(a.cashFx) + ')' : ''), fS2(a.fx)], ['Dividendos cobrados', fS2(a.div)], ['Suma', fS2(a.price + a.fx + a.div), 'res'],
         ['Las ventas parten el costo con promedio móvil, igual que Resumen; las comisiones quedan dentro del precio.']);
-      if (Math.abs(a.resid) >= 0.01) arr.push(['El precio incluye ' + fS2(a.resid) + ' de redondeo de centavos de los movimientos.']);
+      if (Math.abs(a.resid) >= 0.01) arr.push(['El precio incluye ' + fS2(a.resid) + (Math.abs(a.resid) < 0.05 ? ' de redondeo de centavos de los movimientos.' : ' de ajustes de cuadre (cantidades o efectivo registrados a mano) y redondeo: no es rendimiento del activo.')]);
       if (s0 >= 0) arr.push(['En "Todo" la cuenta empieza en la primera compra, no en el primer día del historial.']);
       return arr;
     }
@@ -658,5 +669,5 @@
     return api;
   }
 
-  window.CampoPfDesempeno = { render: render, calc: { context: context, stats: stats, periodRows: periodRows, monthly: monthly, perAsset: perAsset, contributions: contributions, drawdown: drawdown } };
+  window.CampoPfDesempeno = { render: render, calc: { context: context, stats: stats, periodRows: periodRows, monthly: monthly, perAsset: perAsset, cashAcc: cashAcc, contributions: contributions, drawdown: drawdown } };
 })();

@@ -24,6 +24,8 @@
     var inTk = /^#tracker\/[^/]+/.test(location.hash || '');
     if (inTk && T.route === 'todos') return 'todos';
     if (inTk && T.route && T.get(T.route)) return T.get(T.route);
+    /* fuera del Tracker (Inicio) las cifras son las del consolidado: la ficha también (antes abría el primer portafolio) */
+    if (window.CAMPO_REAL) return T.portfolios.length ? 'todos' : null;
     return T.get('principal') || T.portfolios[0] || null;
   }
   var rcache = {};

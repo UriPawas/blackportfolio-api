@@ -156,6 +156,7 @@
       else { add_[e.idx] += eff(e); if (e.t === 'dep') { F[e.idx] += e.mxn; dA[e.idx] += e.mxn; } else if (e.t === 'wd') { F[e.idx] -= e.mxn; wA[e.idx] += e.mxn; } }
     });
     for (var q = 0, cd = d0, cw = w0_; q < TOT; q++) { cd += dA[q]; cw += wA[q]; Dc[q] = cd; Wc[q] = cw; }
+    F.dep = dA; /* aportaciones de cada día: entran al abrir (ver dayR) */
     var c = c0;
     for (var t = 0; t < TOT; t++) {
       c += add_[t]; cashAt[t] = c; var v = c;
@@ -175,12 +176,15 @@
     /* costo promedio en pesos: lo vendido se lleva su parte proporcional del costo; en "Todos" se suman los de cada portafolio */
     if (L.parts) L.parts.forEach(function (P) { realized += P.realized; openCost += P.openCost; closedCost += P.closedCost; });
     else Object.keys(pos).forEach(function (k) { if (pos[k].q > 1e-9) openCost += pos[k].c; });
-    var mvPos = 0, prevVal = 0, dayAmt = 0, fxEff = 0;
+    var mvPos = 0, prevVal = 0, fxEff = 0, qPrev = {};
+    /* títulos que se tenían AYER: lo comprado hoy no tuvo "cambio desde el cierre anterior" (antes se usaba la cantidad de hoy y
+       una compra de hoy contaba como si se hubiera tenido todo el día) */
+    (L.parts || [L]).forEach(function (P) { (P.held || []).forEach(function (h) { var q = 0; h.lots.forEach(function (l) { if (l.idx <= LAST - 1) q += l.q; }); qPrev[h.ticker] = (qPrev[h.ticker] || 0) + q; }); });
     /* producción: cada renglón trae su tipo de cambio a la base de hoy (fx1) y de ayer (fx0); así funciona con cualquier moneda base */
     L.rows.forEach(function (r) {
-      mvPos += r.mv;
-      if (r.fx1 != null) { prevVal += r.qty * r.prev * r.fx1; dayAmt += r.qty * (r.price - r.prev) * r.fx1; fxEff += r.qty * r.prev * (r.fx1 - r.fx0); return; }
-      var f = r.isU ? L.fxLast : 1; prevVal += r.qty * r.prev * f; dayAmt += r.qty * (r.price - r.prev) * f; if (r.isU) fxEff += r.qty * r.prev * (L.fxLast - L.fxPrev);
+      mvPos += r.mv; var q0 = qPrev[r.ticker] != null ? Math.max(0, qPrev[r.ticker]) : r.qty;
+      if (r.fx1 != null) { prevVal += q0 * r.prev * r.fx1; fxEff += q0 * r.prev * (r.fx1 - r.fx0); return; }
+      var f = r.isU ? L.fxLast : 1; prevVal += q0 * r.prev * f; if (r.isU) fxEff += q0 * r.prev * (L.fxLast - L.fxPrev);
     });
     L.dep = D_; L.wd = W_; L.div = Div; L.sells = S_; L.buys = B; L.openCost = openCost; L.closedCost = closedCost; L.first = first;
     L.mvPos = mvPos; L.cashEnd = L.cashAt[LAST]; L.value = L.V[LAST]; L.realized = realized; L.unrealized = mvPos - openCost; L.gain = L.value + W_ - D_;
@@ -189,17 +193,22 @@
     if (L.parts) L.parts.forEach(function (P) { cashFx += P.cashFx || 0; });
     else if (L.pfCcy && TT && TT.rate && window.CAMPO_REAL) { var cr1 = TT.rate(L.pfCcy, LAST), cr0 = TT.rate(L.pfCcy, LAST - 1); if (cr0 > 0) cashFx = L.cashAt[LAST - 1] / cr0 * (cr1 - cr0); }
     L.cashFx = cashFx; fxEff += cashFx;
-    L.dayTot = dayAmt + fxEff; L.dayTotPct = L.V[LAST - 1] ? L.dayTot / L.V[LAST - 1] * 100 : 0;
-    L.prevVal = prevVal; L.dayAmt = dayAmt; L.dayPct = prevVal ? dayAmt / prevVal * 100 : 0; L.fxEffect = fxEff;
+    /* Hoy = lo que cambió el patrimonio sin contar lo que entró o salió hoy, sobre el patrimonio de ayer + lo aportado hoy (misma
+       regla que el TWR y que el Tracker). Antes se dividía entre el patrimonio de ayer: aportar y comprar el mismo día daba +46 %. */
+    var dayDen = L.V[LAST - 1] + (L.F.dep ? L.F.dep[LAST] : Math.max(0, L.F[LAST]));
+    L.dayTot = L.V[LAST] - L.V[LAST - 1] - L.F[LAST]; L.dayTotPct = dayDen > 0 ? L.dayTot / dayDen * 100 : 0;
+    var dayAmt = L.dayTot - fxEff; /* efecto precio: el resto (incluye el resultado del día de lo comprado o vendido hoy) */
+    L.prevVal = prevVal; L.dayAmt = dayAmt; L.dayPct = dayDen > 0 ? dayAmt / dayDen * 100 : 0; L.fxEffect = fxEff;
     return L;
   }
 
   function aggregate(T) {
     var Ls = T.portfolios.map(function (p) { return buildLedger(T, p); }), ev = [], by = {}, rows = [];
-    var V = new Float64Array(TOT), F = new Float64Array(TOT), cashAt = new Float64Array(TOT), Dc = new Float64Array(TOT), Wc = new Float64Array(TOT);
+    var V = new Float64Array(TOT), F = new Float64Array(TOT), cashAt = new Float64Array(TOT), Dc = new Float64Array(TOT), Wc = new Float64Array(TOT), dep = new Float64Array(TOT);
+    F.dep = dep;
     Ls.forEach(function (L) {
       L.events.forEach(function (e) { ev.push(e); });
-      for (var i = 0; i < TOT; i++) { V[i] += L.V[i]; F[i] += L.F[i]; Dc[i] += L.Dc[i]; Wc[i] += L.Wc[i]; cashAt[i] += L.cashAt[i]; }
+      for (var i = 0; i < TOT; i++) { V[i] += L.V[i]; F[i] += L.F[i]; dep[i] += L.F.dep ? L.F.dep[i] : Math.max(0, L.F[i]); Dc[i] += L.Dc[i]; Wc[i] += L.Wc[i]; cashAt[i] += L.cashAt[i]; }
       L.rows.forEach(function (r) {
         var m = by[r.ticker];
         if (!m) { m = by[r.ticker] = { ticker: r.ticker, name: r.name, cls: r.cls, qty: 0, price: r.price, prev: r.prev, d1: r.d1, ccy: r.ccy, lc: r.lc, isU: r.isU, fx1: r.fx1, fx0: r.fx0, cost: 0, mv: 0, local: 0, lcost: 0, up: 0, uf: 0, rp: 0, rf: 0, dv: 0 }; rows.push(m); }
@@ -241,19 +250,25 @@
   function pairOf(c, B) { return (c === 'USD' && B === 'MXN') || (c === 'MXN' && B === 'USD') ? 'USD/MXN' : c + '/' + B; }
 
   /* ============================== cálculos ============================== */
-  function twr(V, F, s, e) { var g = 1; for (var t = s + 1; t <= e; t++) { var den = V[t - 1] + F[t]; if (den > 0) g *= V[t] / den; } return g - 1; }
-  function twrSeries(V, F, s) { var out = new Float64Array(LAST - s + 1), g = 100; out[0] = 100; for (var t = s + 1; t <= LAST; t++) { var den = V[t - 1] + F[t]; if (den > 0) g *= V[t] / den; out[t - s] = g; } return out; }
+  /* Rendimiento de un día con flujos: las aportaciones entran al ABRIR el día y los retiros salen al CERRARLO.
+     r_t = (V_t − V_{t−1} − F_t) / (V_{t−1} + aportaciones_t)   (≡ (V_t + retiros_t) / (V_{t−1} + aportaciones_t) − 1)
+     F.dep (lo pone cada libro) trae las aportaciones del día. Antes todo el flujo neto iba al denominador: vender todo y retirarlo
+     el mismo día daba V_t / (V_{t−1} − retiro) = 0 → TWR −100 %, y retirar 99 de 100 en un día de +10 % daba +1,000 %. */
+  function den(V, F, t) { return V[t - 1] + (F.dep ? F.dep[t] : F[t]); }
+  function dayR(V, F, t) { var d = den(V, F, t); return d > 0 ? (V[t] - V[t - 1] - F[t]) / d : null; }
+  function twr(V, F, s, e) { var g = 1; for (var t = s + 1; t <= e; t++) { var r = dayR(V, F, t); if (r != null) g *= 1 + r; } return g - 1; }
+  function twrSeries(V, F, s) { var out = new Float64Array(LAST - s + 1), g = 100; out[0] = 100; for (var t = s + 1; t <= LAST; t++) { var r = dayR(V, F, t); if (r != null) g *= 1 + r; out[t - s] = g; } return out; }
   function npv(fl, r) { var t0 = fl[0].t, s = 0; for (var i = 0; i < fl.length; i++) s += fl[i].a / Math.pow(1 + r, (fl[i].t - t0) / 864e5 / 365); return s; }
   function solveXirr(fl) {
     if (fl.length < 2) return null;
-    var lo = -0.95, hi = 50, flo = npv(fl, lo), fhi = npv(fl, hi); if (!(flo * fhi < 0)) return null;
+    var lo = -0.9999, hi = 50, flo = npv(fl, lo), fhi = npv(fl, hi); if (!(flo * fhi < 0)) return null; /* pérdidas de más de 95 % también tienen tasa */
     for (var i = 0; i < 200; i++) { var mid = (lo + hi) / 2, fm = npv(fl, mid); if (flo * fm <= 0) { hi = mid; fhi = fm; } else { lo = mid; flo = fm; } }
     return (lo + hi) / 2;
   }
   function xirrOf(L) {
     var fl = [], dates = L.dates;
-    L.events.forEach(function (e) { if (e.t === 'dep') fl.push({ t: isoMs(e.date), a: -e.mxn }); else if (e.t === 'wd') fl.push({ t: isoMs(e.date), a: e.mxn }); });
-    var tEnd = isoMs(dates[LAST]); fl.push({ t: tEnd, a: L.value }); fl.sort(function (a, b) { return a.t - b.t; });
+    var tEnd = isoMs(dates[LAST]); /* un flujo de fin de semana posterior al último cierre se toma en ese cierre (si quedaba después del valor final, no había tasa) */
+    L.events.forEach(function (e) { var tm = Math.min(isoMs(e.date), tEnd); if (e.t === 'dep') fl.push({ t: tm, a: -e.mxn }); else if (e.t === 'wd') fl.push({ t: tm, a: e.mxn }); }); fl.push({ t: tEnd, a: L.value }); fl.sort(function (a, b) { return a.t - b.t; });
     var years = L.first ? (tEnd - isoMs(L.first)) / 864e5 / 365 : 0;
     if (years < 1) return { r: null, years: years, flows: fl };
     return { r: solveXirr(fl), years: years, flows: fl };
@@ -324,7 +339,7 @@
     function atLines(a) {
       var o = [['Origen de la ganancia: precio + tipo de cambio + dividendos'], ['Precio: ganancia en la moneda de cada activo × el tipo de cambio al que lo compraste', fS2(a.price)],
         ['Tipo de cambio: lo que el ' + PAIR + ' sumó o restó sobre lo invertido' + (a.cashFx ? ' y sobre el efectivo en otra moneda' : ''), fS2(a.fx)], ['Dividendos cobrados', fS2(a.div)], ['Suma = ganancia total', fS2(a.price + a.fx + a.div), 'res']];
-      if (Math.abs(a.resid) >= 0.01) o.push(['El precio incluye ' + fS2(a.resid) + ' de redondeo de centavos de los movimientos.']);
+      if (Math.abs(a.resid) >= 0.01) o.push(['El precio incluye ' + fS2(a.resid) + (Math.abs(a.resid) < 0.05 ? ' de redondeo de centavos de los movimientos.' : ' de ajustes de cuadre (cantidades o efectivo registrados a mano) y redondeo: no es rendimiento del activo.')]);
       return o;
     }
     var ledgerM = (function () {
@@ -335,12 +350,15 @@
           lines: [['Σ cantidad × precio × TC + efectivo'], ['Posiciones en ' + FOR + ' (' + fM2(usdLocal).replace(SYM(), '') + ' ' + FOR + ' × ' + fN(T.fx.usdmxn, 4) + ')', fM2(usdMxn)], ['Posiciones en ' + BASE, fM2(mxnLoc)], ['Efectivo', fM2(L.cashEnd)], ['Patrimonio', fM2(L.value), 'res'],
             ['TC ' + PAIR + ' ' + fN(fx0, 4) + ' al ' + dTxt(dates[LAST]) + ' (último dato).']] },
         { id: 'hoy', name: 'Hoy', to: L.dayTot, fmt: fS, sign: true, sub: fP(L.dayTotPct) + ' vs cierre anterior · precio y tipo de cambio',
-          lines: [['Efecto precio + efecto cambiario'], ['Patrimonio al cierre anterior (con efectivo)', fM2(L.V[LAST - 1])], ['Efecto precio: Σ cantidad × (precio − cierre anterior) × TC de hoy', fS2(L.dayAmt)], ['Efecto cambiario: ' + FOR + ' × (TC de hoy − TC anterior)', fS2(L.fxEffect)], ['Cambio total', fS2(L.dayTot), 'res'],
-            ['Hoy = cambio total ÷ patrimonio anterior', fP(L.dayTotPct)]] },
+          lines: [['Patrimonio de hoy − de ayer − aportaciones y retiros de hoy'], ['Patrimonio al cierre anterior (con efectivo)', fM2(L.V[LAST - 1])], ['Aportaciones − retiros de hoy (no son ganancia)', fS2(L.F[LAST])], ['Efecto precio (incluye lo que compraste o vendiste hoy)', fS2(L.dayAmt)], ['Efecto cambiario: ' + FOR + ' × (TC de hoy − TC anterior)', fS2(L.fxEffect)], ['Cambio total', fS2(L.dayTot), 'res'],
+            ['Hoy = cambio total ÷ (patrimonio anterior + aportaciones de hoy)', fP(L.dayTotPct)]] },
         { id: 'gan', name: 'Ganancia total', to: L.gain, fmt: fS, sign: true, sub: 'Realizada, no realizada, dividendos y tipo de cambio',
           lines: [['Patrimonio + retiros acumulados − aportaciones acumuladas'], ['Patrimonio', fM2(L.value)], ['+ Retiros acumulados', fM2(L.wd)], ['− Aportaciones acumuladas', fM2(L.dep)], ['Ganancia total', fS2(L.gain), 'res'],
-            ['Desglose: no realizada (valor − costo de lotes abiertos, a su TC)', fS2(L.unrealized)], ['Realizada (ventas − su costo)', fS2(L.realized)], ['Dividendos cobrados', fS2(L.div)],
-            ['Suma del desglose', fS2(L.unrealized + L.realized + L.div)]].concat(AT ? atLines(AT) : []) },
+            ['Desglose: no realizada (valor − costo de lotes abiertos, a su TC)', fS2(L.unrealized)], ['Realizada (ventas − su costo)', fS2(L.realized)], ['Dividendos cobrados', fS2(L.div)]]
+            /* lo que el desglose por posiciones no ve: el efectivo en otra moneda (su tipo de cambio), la conversión al cambiar la
+               moneda del portafolio y los ajustes de cuadre. Antes la suma del desglose no daba la ganancia y no decía por qué. */
+            .concat(Math.abs(L.gain - (L.unrealized + L.realized + L.div)) >= 0.005 ? [['Efectivo: tipo de cambio y ajustes', fS2(L.gain - (L.unrealized + L.realized + L.div))]] : [])
+            .concat([['Suma del desglose', fS2(L.gain)]]).concat(AT ? atLines(AT) : []) },
         { id: 'ren', name: 'Rentabilidad', to: rent, fmt: function (v) { return fP(v); }, sign: true, sub: 'Sobre ' + fM(L.dep) + ' aportados',
           lines: [['Ganancia total ÷ capital aportado'], ['Ganancia total', fS2(L.gain)], ['Capital aportado (Σ aportaciones)', fM2(L.dep)], ['Rentabilidad', fP(rent), 'res'], ['El denominador es todo lo aportado, no solo el costo de lo que sigue abierto.']] },
         { id: 'twr', name: 'TWR · ' + PERIODS[Pi][0], to: tw.val, fmt: function (v) { return fP(v); }, sign: true, sub: 'Ponderado por tiempo, sin efecto de las aportaciones', lines: tw.lines },
@@ -705,6 +723,7 @@
   /* El Inicio cuenta la MISMA historia que el Tracker: D.series.portfolio pasa a ser el índice TWR de Principal (sin el salto
      de aportaciones y retiros), escalado para terminar en su valor de hoy. Se reescribe en sitio antes de que lo lean el
      comparador del acceso, el cargador y las gráficas del Inicio. Antes era una serie aleatoria aparte (+30 % contra +9.7 %). */
+  var inicioStale = false;
   function syncInicio() {
     var T0 = window.CampoTracker, REAL0 = !!window.CAMPO_REAL, P0 = T0 && T0.get && (REAL0 ? { positions: [].concat.apply([], T0.portfolios.map(function (p) { return p.positions || []; })) } : T0.get('principal')), sp = D.series && D.series.portfolio;
     if (!P0 || !sp || sp.length < TOT) return;
@@ -729,13 +748,18 @@
   }
   syncInicio();
   if (window.CampoTracker && window.CampoTracker.on) window.CampoTracker.on('change', function (ev) {
-    if (ev && ev.type === 'tx' && (window.CAMPO_REAL || ev.id === 'principal')) syncInicio();
-    /* producción: el Inicio vive en la moneda del consolidado; se recalcula solo si ESA moneda cambió (no al entrar a un portafolio en otra) */
+    if (ev && ev.type === 'tx' && !window.CAMPO_REAL && ev.id === 'principal') syncInicio();
+    /* producción: el Inicio vive en la moneda del consolidado. Un cambio de datos visto en OTRA moneda (aportar en un portafolio en
+       dólares, mirándolo en dólares) no lo recalcula en ese momento, pero lo deja pendiente: al volver a la moneda del consolidado se
+       recalcula. Antes se perdía (el Inicio quedaba sin la aportación hasta recargar). */
     var T1 = window.CampoTracker;
-    if (window.CAMPO_REAL && ev && (ev.type === 'base' || ev.type === 'tx' || ev.type === 'data') && T1.base === T1.consolidatedCcy() && (D.ccy !== T1.base || ev.type !== 'base')) {
-      syncInicio(); try { document.dispatchEvent(new CustomEvent('campo:inicio')); } catch (e) { }
+    if (window.CAMPO_REAL && ev && (ev.type === 'base' || ev.type === 'tx' || ev.type === 'data')) {
+      if (T1.base !== T1.consolidatedCcy()) { if (ev.type !== 'base') inicioStale = true; return; }
+      if (D.ccy !== T1.base || ev.type !== 'base' || inicioStale) {
+        inicioStale = false; syncInicio(); try { document.dispatchEvent(new CustomEvent('campo:inicio')); } catch (e) { }
+      }
     }
   });
 
-  window.CampoPfResumen = { render: render, calc: { DPS: DPS, clsOf: clsOf, buildLedger: buildLedger, aggregate: aggregate, attrOf: attrOf, mergeAttr: mergeAttr, pairOf: pairOf, twr: twr, twrSeries: twrSeries, xirrOf: xirrOf, solveXirr: solveXirr, npv: npv, benchOf: benchOf } };
+  window.CampoPfResumen = { render: render, calc: { DPS: DPS, clsOf: clsOf, buildLedger: buildLedger, aggregate: aggregate, attrOf: attrOf, mergeAttr: mergeAttr, pairOf: pairOf, twr: twr, twrSeries: twrSeries, den: den, dayR: dayR, xirrOf: xirrOf, solveXirr: solveXirr, npv: npv, benchOf: benchOf } };
 })();

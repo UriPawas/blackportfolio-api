@@ -238,8 +238,9 @@
     var sym = cfg.symbol || 'Tu portafolio', range = cfg.range || '1A', n = 252, i;
     if (sym !== 'Tu portafolio' && !seriesFor(sym)) sym = 'Tu portafolio';
     for (i = 0; i < RANGES.length; i++) if (RANGES[i][0] === range) n = RANGES[i][1];
+    /* 1M = 21 rendimientos (22 cierres), igual que Resumen y Desempeño: antes se tomaban 21 cierres y salía un día menos */
     var all = seriesFor(sym), dates = D.series.dates, L = all.length;
-    n = Math.min(n, L);
+    n = Math.min(n + 1, L);
     var s = rebase(all.slice(L - n)), dts = dates.slice(dates.length - n);
     var benchOn = cfg.bench !== false && hasBench() && sym !== 'S&P 500' && sym !== benchName();
     var bn = benchOn ? rebase(D.series.benchmark.slice(Math.max(0, D.series.benchmark.length - n))) : null;
@@ -564,26 +565,27 @@
     render: watchRender, settings: watchSettings
   });
 
-  /* ================= RISK (réplica de renderRiskWidget de main.js) ================= */
+  /* ================= RISK =================
+     Medidas del portafolio consolidado en el último año, las mismas de Desempeño (no un puntaje inventado): volatilidad anual de
+     los rendimientos diarios (TWR), caída máxima, VaR 95 % de un día y posiciones equivalentes (1 / HHI). Antes, un puntaje de 0 a
+     100 con penalizaciones arbitrarias calificaba 100 % Cetes como "Alto" y ocho memecoins en un día plano como "Controlado", y el
+     texto decía "ninguna pasa del 25 %" junto a una barra de 26 % (cada uno dividía entre un total distinto). Todas las cifras de
+     peso usan aquí el MISMO total: lo invertido en posiciones. */
   function riskModel() {
     var rows = D.positions.filter(function (p) { return p.value > 0; });
     var total = rows.reduce(function (s, r) { return s + r.value; }, 0);
-    var top = rows.reduce(function (m, r) { return r.value > m.value ? r : m; }, { value: 0, ticker: '--' });
-    var topWeight = total > 0 ? top.value / total : 0, missing = 0;
-    var weightedMove = rows.reduce(function (s, r) { return s + Math.abs(r.d1 / 100) * (r.value / total); }, 0);
-    var div = Math.max(0, 8 - rows.length) * 5, conc = Math.max(0, topWeight - 0.25) * 120;
-    var price = rows.length ? missing / rows.length * 15 : 10, move = Math.min(25, weightedMove * 250);
-    var score = Math.max(0, Math.round(100 - div - conc - price - move));
-    var label = score >= 75 ? 'Controlado' : score >= 55 ? 'Moderado' : 'Alto';
-    var ds = [{ k: 'div', pts: div }, { k: 'conc', pts: conc }, { k: 'price', pts: price }, { k: 'move', pts: move }].sort(function (a, b) { return b.pts - a.pts; });
-    var d = ds[0], why;
-    if (d.pts < 0.5) why = 'Sin penalizaciones relevantes: ' + rows.length + ' posiciones y ninguna pasa del 25 %.';
-    else if (d.k === 'conc') why = top.ticker + ' pesa ' + pctNum(topWeight * 100) + ' y supera el 25 %: resta ' + Math.round(d.pts) + ' puntos.';
-    else if (d.k === 'div') why = 'Solo ' + rows.length + ' posiciones: cada una por debajo de 8 resta 5 puntos.';
-    else if (d.k === 'price') why = 'Faltan precios en parte de las posiciones: resta ' + Math.round(d.pts) + ' puntos.';
-    else why = 'Lo que más resta es el movimiento ponderado del día (' + pctNum(weightedMove * 100, 2) + '): ' + Math.round(d.pts) + ' puntos. Ninguna posición pasa del 25 %.';
-    var w = rows.map(function (r) { return { t: r.ticker, w: total ? r.value / total * 100 : 0 }; }).sort(function (a, b) { return b.w - a.w; }).slice(0, 5);
-    return { score: score, label: label, why: why, weights: w };
+    var w = rows.map(function (r) { return { t: r.ticker, w: total ? r.value / total * 100 : 0 }; }).sort(function (a, b) { return b.w - a.w; });
+    var hhi = 0; w.forEach(function (x) { hhi += (x.w / 100) * (x.w / 100); });
+    var st = null, PD = window.CampoPfDesempeno, CM = window.CampoModel, T = window.CampoTracker;
+    try { if (PD && PD.calc && CM && T) { var L = CM.ledger('todos'); if (L) st = PD.calc.stats(PD.calc.context(T, L, 'todos'), 0); } } catch (e) { st = null; }
+    var vol = st && st.vol != null && !st.short ? st.vol : null;
+    var label = vol == null ? 'Sin historia' : vol < 0.10 ? 'Bajo' : vol < 0.20 ? 'Moderado' : 'Alto';
+    var top = w[0] || { t: '--', w: 0 }, effN = hhi ? 1 / hhi : 0, why;
+    if (vol == null) why = 'Aún no hay suficientes días con posiciones para medir el riesgo.';
+    else why = 'En el último año tu portafolio se movió ' + pctNum(vol * 100, 1) + ' al año (volatilidad). ' +
+      (top.w > 25 ? top.t + ' pesa ' + pctNum(top.w) + ' de lo invertido, más del 25 %.' : 'Ninguna posición pasa del 25 % de lo invertido.');
+    return { vol: vol, label: label, why: why, weights: w.slice(0, 5), effN: effN, n: rows.length,
+      mdd: st && st.dr ? st.dr.max : null, var95: st ? st.varPct : null };
   }
   function riskRender(body, ctx) {
     var root = el('div', 'w1-rk'); body.appendChild(root); var R = riskModel(), first = true;
@@ -591,19 +593,21 @@
     function build() {
       var sz = size(); root.dataset.size = sz; strip(root);
       if (!D.positions.some(function (p) { return p.value > 0; })) { root.appendChild(el('p', 'w1-empty', 'Sin posiciones para medir.')); return; }
-      var cls = R.label === 'Alto' ? 'w1-dn' : '';
+      var cls = R.label === 'Alto' ? 'w1-dn' : '', volTxt = R.vol == null ? '—' : D.fmt.num(R.vol * 100, 1), pos = R.vol == null ? 0 : clamp(R.vol / 0.40 * 100, 0, 100);
       var main = el('div', 'w1-rk-main');
-      main.innerHTML = '<div class="w1-rk-top"><div class="w1-rk-sc"><strong>' + R.score + '</strong><span>/100</span></div><em class="w1-rk-lb ' + cls + '">' + R.label + '</em></div>' +
-        '<div class="w1-trk" role="img" aria-label="Puntaje de riesgo ' + R.score + ' de 100, ' + R.label + '"><i class="w1-tk" style="left:55%"></i><i class="w1-tk" style="left:75%"></i><b class="w1-mk-pt"></b></div>' +
-        (sz === 'L' ? '<div class="w1-trk-l"><span style="left:55%">55</span><span style="left:75%">75</span></div>' : '');
+      /* escala de volatilidad anual 0–40 %: marcas en 10 % (bajo/moderado) y 20 % (moderado/alto); el S&P 500 suele andar en 15–20 % */
+      main.innerHTML = '<div class="w1-rk-top"><div class="w1-rk-sc"><strong>' + volTxt + '</strong><span>% al año</span></div><em class="w1-rk-lb ' + cls + '">' + R.label + '</em></div>' +
+        '<div class="w1-trk" role="img" aria-label="Volatilidad anual ' + volTxt + ' %, riesgo ' + R.label + '"><i class="w1-tk" style="left:25%"></i><i class="w1-tk" style="left:50%"></i><b class="w1-mk-pt"></b></div>' +
+        (sz === 'L' ? '<div class="w1-trk-l"><span style="left:25%">10 %</span><span style="left:50%">20 %</span></div>' : '');
       root.appendChild(main);
       var marker = main.querySelector('.w1-mk-pt');
-      if (first && !ctx.reduced()) { marker.style.setProperty('--p', '0'); after(function () { marker.style.setProperty('--p', R.score); }); } else marker.style.setProperty('--p', R.score);
+      if (first && !ctx.reduced()) { marker.style.setProperty('--p', '0'); after(function () { marker.style.setProperty('--p', pos); }); } else marker.style.setProperty('--p', pos);
       first = false;
       if (sz === 'S') return;
       main.appendChild(el('p', 'w1-why', esc(R.why)));
-      var ib = el('button', 'w1-info', 'i'); ib.type = 'button'; ib.setAttribute('aria-label', 'Cómo se calcula el puntaje'); ib.setAttribute('aria-expanded', 'false');
-      var pop = el('div', 'w1-pop', 'Puntaje 0–100: diversificación, concentración mayor a 25 %, precios faltantes y movimiento del día. Controlado desde 75; Moderado desde 55.'); pop.hidden = true; pop.setAttribute('role', 'note');
+      if (R.vol != null) main.appendChild(el('p', 'w1-why', 'Caída máxima del año ' + esc(pctNum(Math.abs(R.mdd || 0) * 100, 1)) + ' · un mal día (VaR 95 %) ' + esc(R.var95 == null ? '—' : pctNum(R.var95 * 100, 1)) + ' · equivale a ' + esc(D.fmt.num(R.effN, 1)) + ' posiciones iguales.'));
+      var ib = el('button', 'w1-info', 'i'); ib.type = 'button'; ib.setAttribute('aria-label', 'Cómo se mide el riesgo'); ib.setAttribute('aria-expanded', 'false');
+      var pop = el('div', 'w1-pop', 'Volatilidad: cuánto se mueve tu portafolio en un año (desviación estándar de sus rendimientos diarios, sin contar aportaciones ni retiros). Bajo: menos de 10 %; moderado: 10–20 %; alto: más de 20 %. VaR 95 %: la pérdida de un día que solo se supera 1 de cada 20 días. Posiciones equivalentes: 1 ÷ Σ pesos² sobre lo invertido.'); pop.hidden = true; pop.setAttribute('role', 'note');
       function tp(o) { pop.hidden = !o; ib.setAttribute('aria-expanded', o ? 'true' : 'false'); }
       ib.addEventListener('click', function () { tp(pop.hidden); });
       ib.addEventListener('keydown', function (e) { if (e.key === 'Escape') tp(false); });
@@ -613,7 +617,7 @@
       R.weights.slice(0, sz === 'L' ? 5 : 3).forEach(function (x) {
         bars.appendChild(el('div', 'w1-wb', '<span>' + esc(x.t) + '</span><div><u style="width:' + clamp(x.w / 40 * 100, 1, 100).toFixed(1) + '%"></u><s style="left:62.5%"></s></div><b>' + esc(pctNum(x.w)) + '</b>'));
       });
-      var bh = el('div', 'w1-k', 'Mayores posiciones <span>· línea = 25 %</span>');
+      var bh = el('div', 'w1-k', 'Mayores posiciones <span>· % de lo invertido · línea = 25 %</span>');
       side.appendChild(bh); side.appendChild(bars);
       root.appendChild(side);
     }
@@ -642,16 +646,18 @@
     var asOf = dv && dv.asOf ? dv.asOf : last, ad = /^\d{4}-\d{2}-\d{2}/.test(asOf || '') ? asOf.slice(0, 10) : new Date().toISOString().slice(0, 10);
     var base = (+ad.slice(0, 4)) * 12 + (+ad.slice(5, 7) - 1) - 11, from = isoAdd(ad, -365);
     for (i = 0; i < 12; i++) { var k = base + i; months.push({ m: k % 12, y: Math.floor(k / 12), amt: 0 }); }
-    var proj = 0;
+    var proj = 0, ttm = 0;
     if (dv) {
+      /* el total de 12 meses cuenta TODO lo cobrado en los últimos 365 días (como Dividendos); las barras son por mes de calendario,
+         así que un pago de hace 363 días cuenta en el total aunque su mes ya no tenga barra. Antes se perdía del total. */
       (dv.received || []).forEach(function (r) {
         if (!(r.date > from) || !isFinite(r.gross)) return;
-        var j = (+r.date.slice(0, 4)) * 12 + (+r.date.slice(5, 7) - 1) - base; if (j < 0 || j > 11) return;
-        months[j].amt += r.gross; per[r.ticker] = (per[r.ticker] || 0) + r.gross;
+        ttm += r.gross; per[r.ticker] = (per[r.ticker] || 0) + r.gross;
+        var j = (+r.date.slice(0, 4)) * 12 + (+r.date.slice(5, 7) - 1) - base; if (j >= 0 && j <= 11) months[j].amt += r.gross;
       });
       proj = dv.totals && isFinite(dv.totals.projected) ? dv.totals.projected : 0;
     }
-    var total = months.reduce(function (s, m) { return s + m.amt; }, 0);
+    var total = ttm;
     var pay = Object.keys(per).map(function (t) { return { ticker: t, annual: per[t] }; }).sort(function (a, b) { return b.annual - a.annual; });
     return { pay: pay, months: months, annual: total, monthly: Math.round(total / 12), proj: proj, has: total > 0 || proj > 0 };
   }

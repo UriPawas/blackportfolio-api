@@ -156,6 +156,22 @@
     if (h && h.d.length) { h.ts = Date.now(); hcSet(key, h); return h; }
     return hc && hc.d ? hc : null; /* sin red: la copia vieja es mejor que nada */
   }
+  /* crisis reales para las pruebas de estrés: lo que hizo cada emisora en 2008, Covid y 2022 (o null si no cotizaba).
+     Una petición para todas y caché de 24 h en este navegador: solo se pide al abrir la prueba de estrés. */
+  var RK = 'campo.replay.v1';
+  async function replay(syms) {
+    var cache = {}; try { cache = JSON.parse(localStorage.getItem(RK) || '{}') || {}; } catch (e) { }
+    var now = Date.now(), need = syms.filter(function (s) { var c = cache[s]; return !c || !(now - c.ts < 864e5); });
+    for (var i = 0; i < need.length; i += 40) {
+      var j = await getJSON(API + '/stress-replay?symbols=' + need.slice(i, i + 40).map(encodeURIComponent).join(','), 2);
+      if (!j || !j.symbols) continue;
+      if (j.windows) cache.__w = j.windows;
+      Object.keys(j.symbols).forEach(function (s) { var x = j.symbols[s] || {}; cache[s] = { ts: now, first: x.first || null, r: x.r || {} }; });
+    }
+    try { localStorage.setItem(RK, JSON.stringify(cache)); } catch (e) { }
+    var out = {}; syms.forEach(function (s) { if (cache[s]) out[s] = cache[s]; });
+    return { windows: cache.__w || null, symbols: out };
+  }
   async function livePrices(syms) {
     var out = {}, chunks = [];
     for (var i = 0; i < syms.length; i += 50) chunks.push(syms.slice(i, i + 50));
@@ -223,8 +239,8 @@
     function toMXN(ccy, idx, iso) {
       ccy = up(ccy) || 'MXN'; if (ccy === 'MXN') return 1;
       if (ccy === 'USD') { if (idx >= 0) return ctx.fx[idx]; var w = lookupW(ctx.fxW, iso); return w > 0 ? w : ctx.fx[0]; }
-      var cr = ctx.cross[ccy]; if (cr) return idx >= 0 ? cr[idx] : cr[0];
-      warn.push('Sin tipo de cambio para ' + ccy + ': se usó el del dólar.'); return idx >= 0 ? ctx.fx[idx] : ctx.fx[0];
+      var cr = ctx.cross[ccy]; if (!cr) { cr = fxFallback(ccy, warn); if (cr) ctx.cross[ccy] = cr; } /* nunca el TC del dólar para otra divisa */
+      return cr ? (idx >= 0 ? cr[idx] : cr[0]) : NaN;
     }
     function dispCcy(c) { return c === 'USD' || c === 'MXN' ? c : 'MXN'; } /* otras monedas se muestran ya convertidas a pesos */
     function hp(tk, name, ccy) {
@@ -256,12 +272,16 @@
       if (firstMs[k] != null && ms > firstMs[k]) { ms = firstMs[k] - 1; d = localDate(new Date(ms).toISOString()); }
       list.push({ t: { type: 'COMPRA', ticker: k, quantity: miss, price: q ? cost / q : 0, commissionPercent: num(x0.commissionPercent) || 0, applyIva: !!x0.applyIva, ivaRate: num(x0.ivaRate) || 0, currency: x0.currency, cashApplied: 0 }, d: d, ms: ms, i: -1, synth: true });
     });
+    /* revaluación del efectivo al cambiar la moneda del portafolio (WRITE.updatePortfolio): no es aportación ni retiro, es
+       ganancia o pérdida cambiaria del efectivo que se tenía en la moneda vieja */
+    (P.cashReval || []).forEach(function (r, i) { var d = localDate(r && r.date); if (d && fin(r.amt) && r.amt !== 0) list.push({ t: { type: 'REVAL' }, reval: r.amt, d: d, ms: Date.parse(r.date) || isoMs(d), i: -2 - i }); });
     list.sort(function (a, b) { return a.ms - b.ms || b.i - a.i; });
 
     /* 3) repetición: efectivo en la moneda del portafolio; costo promedio en pesos por emisora */
     var cash = 0;
     list.forEach(function (o) {
       var t = o.t, typ = TY[t.type], idx = idxOn(o.d), fxP = toMXN(pfCcy, idx, o.d), tk = up(t.ticker), q = num(t.quantity) || 0, px = num(t.price) || 0;
+      if (o.reval != null) { curUid = null; cash += o.reval; add({ t: 'fxc', idx: idx, date: o.d, mxn: r2(o.reval * fxP), cpf: o.reval, note: 'Conversión del efectivo a ' + pfCcy + ' (tipo de cambio)', auto: true }); return; }
       curUid = o.synth || t.id == null ? null : String(t.id);
       if (typ === 'dep' || typ === 'wd') {
         var amt = Math.abs(fin(t.net) ? t.net : px * (q || 1)); if (!(amt > 0)) return;
@@ -346,14 +366,19 @@
       V[t2] = v; usd[t2] = uL;
     }
     for (t2 = 0; t2 < TOT; t2++) { d0 += dA[t2]; w0 += wA[t2]; Dc[t2] = d0; Wc[t2] = w0; }
+    F.dep = dA; /* aportaciones del día: entran al abrir; los retiros salen al cerrar (CampoPfResumen.calc.dayR) */
 
     /* 7) renglones de hoy (cantidad final de los lotes, costo promedio en pesos) */
     var rows = [];
     hs.forEach(function (h) {
       var q = 0; h.lots.forEach(function (l) { q += l.q; }); q = +q.toFixed(8); if (q <= 1e-9) return;
-      var isU = h.ccy === 'USD', pos = (posBy[h.ticker] || [])[0], meta = ctx.paths[h.ticker];
+      var isU = h.ccy === 'USD', pos = (posBy[h.ticker] || [])[0], meta = ctx.paths[h.ticker], exo = h.lc && h.lc !== h.ccy;
+      /* costo promedio en la moneda en que se MUESTRA el renglón (la de price): en EUR, GBP… el precio ya va en pesos y
+         pos.avgPrice sigue en la moneda del activo, así que la ficha decía "Costo 180.00 MXN" junto a "Precio 4,510.00 MXN".
+         Para ellas: costo en pesos al TC de cada compra (con comisión) ÷ títulos. */
+      var avgShown = exo ? (h.avgQ > 0 ? h.avgL / h.avgQ : 0) : pos ? num(pos.avgPrice) || 0 : (h.avgQ > 0 ? h.avgC / h.avgQ : 0);
       rows.push({ ticker: h.ticker, name: h.name, cls: meta ? meta.cls : clsOf(h.ticker, null, h.ccy), qty: q, price: h.price, prev: h.path[LAST - 1], d1: h.d1, ccy: h.ccy, lc: h.lc, isU: isU,
-        cost: r2(h.avgC), lcost: h.avgL, mv: q * h.price * (isU ? ctx.fx[LAST] : 1), local: q * h.price, avg: pos ? num(pos.avgPrice) || 0 : (h.avgQ > 0 ? h.avgC / h.avgQ : 0), stale: !!h.stale,
+        cost: r2(h.avgC), lcost: h.avgL, mv: q * h.price * (isU ? ctx.fx[LAST] : 1), local: q * h.price, avg: avgShown, stale: !!h.stale,
         fx1: isU ? ctx.fx[LAST] : 1, fx0: isU ? ctx.fx[LAST - 1] : 1 }); /* fx1/fx0: unidades de la base por unidad de su moneda, hoy y ayer */
     });
     return { id: P.id, name: sanitize(P.name, 120) || 'Portafolio', events: ev, rows: rows, V: V, F: F, Dc: Dc, Wc: Wc, cashAt: cashAt, usdLocal: usd, dates: grid,
@@ -366,12 +391,30 @@
      cada flujo a su TC, el patrimonio de cada día a su TC, el costo promedio a la suma de compras convertidas en su fecha.
      Así un portafolio en dólares rinde en dólares (no son los pesos divididos entre el TC de hoy). */
   var MX = null; /* { fx, fxW, cross } se fija en load() */
-  function mxnPer(c, i) { c = up(c) || 'MXN'; if (c === 'MXN') return 1; if (c === 'USD') return MX.fx[i]; var cr = MX.cross[c]; return cr ? cr[i] : MX.fx[i]; }
+  /* Divisa cruzada (EUR, GBP, JPY…) que no se pudo traer: NUNCA el TC del dólar. Antes se usaba el USD/MXN (≈ 20), que para el yen
+     (≈ 0.12 pesos) multiplicaba el valor ~166 veces, sin aviso. Ahora: el último TC que se trajo en este navegador o, si no hay,
+     una referencia aproximada; serie plana (sin historia), marcada .missing y con aviso ("sin tipo de cambio" en la lista). */
+  var FX_REF = { EUR: 21.5, GBP: 25, CHF: 23, CAD: 13.5, AUD: 12.5, NZD: 11.5, JPY: 0.125, CNY: 2.65, HKD: 2.45, TWD: 0.6, KRW: 0.014, INR: 0.22, SGD: 14.3,
+    BRL: 3.4, CLP: 0.02, COP: 0.0047, PEN: 5.3, ARS: 0.02, SEK: 1.85, NOK: 1.8, DKK: 2.9, PLN: 5, ZAR: 1.05, ILS: 5.3, TRY: 0.55 };
+  var FX_CK = 'portify-fx-cross';
+  function fxCacheRead() { try { return JSON.parse(W.localStorage.getItem(FX_CK)) || {}; } catch (e) { return {}; } }
+  function fxCacheSave(cross) {
+    try { var o = fxCacheRead(); Object.keys(cross).forEach(function (c) { var a = cross[c]; if (a && !a.missing && a[LAST] > 0) o[c] = { v: a[LAST], at: grid[LAST] }; }); W.localStorage.setItem(FX_CK, JSON.stringify(o)); } catch (e) { }
+  }
+  function fxFallback(c, warnings) {
+    var k = fxCacheRead()[c], v = k && k.v > 0 ? k.v : FX_REF[c]; if (!(v > 0)) return null;
+    var a = new Float64Array(TOT); a.fill(v); a.missing = true;
+    if (warnings) warnings.push('Sin tipo de cambio de ' + c + ': se usó ' + (k && k.v > 0 ? 'el último que se trajo (' + k.at + ')' : 'una referencia aproximada') + ', sin historia.');
+    return a;
+  }
+  function crossOf(c) { var cr = MX.cross[c]; if (!cr) { cr = fxFallback(c, null); if (cr) MX.cross[c] = cr; } return cr; }
+  function mxnPer(c, i) { c = up(c) || 'MXN'; if (c === 'MXN') return 1; if (c === 'USD') return MX.fx[i]; var cr = crossOf(c); return cr ? cr[i] : NaN; }
   function mxnAt(c, idx, iso) {
     if (idx >= 0) return mxnPer(c, idx); c = up(c) || 'MXN'; if (c === 'MXN') return 1;
     if (c === 'USD') { var w = lookupW(MX.fxW, iso); return w > 0 ? w : MX.fx[0]; }
-    var cr = MX.cross[c]; return cr ? cr[0] : MX.fx[0];
+    var cr = crossOf(c); return cr ? cr[0] : NaN;
   }
+  function fxMissing(c) { c = up(c); if (!c || c === 'MXN' || c === 'USD') return false; var a = MX.cross[c]; return !a || !!a.missing; }
   function foreignOf(B) { return B === 'USD' ? 'MXN' : 'USD'; }
   function rebase(L, B) { return withAttr(rebase0(L, B)); }
   function rebase0(L, B) {
@@ -382,6 +425,7 @@
     var V = new Float64Array(TOT), F = new Float64Array(TOT), cashAt = new Float64Array(TOT), Dc = new Float64Array(TOT), Wc = new Float64Array(TOT), usd = new Float64Array(TOT);
     var dA = new Float64Array(TOT), wA = new Float64Array(TOT), d0 = 0, w0 = 0, acc = {};
     for (i = 0; i < TOT; i++) { V[i] = L.V[i] / Rb[i]; F[i] = L.F[i] / Rb[i]; cashAt[i] = L.cashAt[i] / Rb[i]; }
+    if (L.F.dep) { F.dep = new Float64Array(TOT); for (i = 0; i < TOT; i++) F.dep[i] = L.F.dep[i] / Rb[i]; }
     ev.forEach(function (e) {
       if (e.t === 'dep') { if (e.idx < 0) d0 += e.mxn; else dA[e.idx] += e.mxn; }
       else if (e.t === 'wd') { if (e.idx < 0) w0 += e.mxn; else wA[e.idx] += e.mxn; }
@@ -434,8 +478,12 @@
       var q = 0; for (var l = 0; l < h.lots.length; l++) if (h.lots[l].idx <= s) q += h.lots[l].q;
       if (q > 1e-12) { var c = curH(h), o = mk(h.ticker, c); o.q = q; o.cl = q * pxL(h, s); o.cb = o.cl * rt(c, s); }
     });
+    var fxc = 0;
     if (e > s) L.events.forEach(function (ev) {
       if (!(ev.idx <= e && (s < 0 || ev.idx > s))) return;
+      /* conversión del efectivo al cambiar la moneda del portafolio: es "cambio". Con la caja en otra moneda ya queda dentro de
+         cashFx (no se descuenta como flujo); con la caja en la base se suma aparte */
+      if (ev.t === 'fxc') { if (!(L.pfCcy && L.pfCcy !== B)) fxc += ev.mxn; return; }
       if (L.pfCcy && L.pfCcy !== B && ev.cpf) cashFx -= ev.cpf * rt(L.pfCcy, ev.idx, ev.date); /* caja: lo que entró o salió al TC del día */
       if (!ev.tk) return;
       var hx = heldBy[ev.tk], ex = hx ? xo(hx) : null, loc;
@@ -464,7 +512,7 @@
       o.price = o.rp + o.up; o.fx = o.rf + o.uf; o.total = o.price + o.fx + o.dv; o.cost = o.cb;
       price += o.price; fx += o.fx; div += o.dv; byTk[tk] = o;
     });
-    if (L.pfCcy && L.pfCcy !== B) cashFx += (L.cashAt[e] - (s >= 0 ? L.cashAt[s] : 0)); else cashFx = 0;
+    if (L.pfCcy && L.pfCcy !== B) cashFx += (L.cashAt[e] - (s >= 0 ? L.cashAt[s] : 0)); else cashFx = fxc;
     fx += cashFx;
     function G(t) { return L.V[t] - (L.Dc[t] - L.Wc[t]); } /* ganancia acumulada al día t */
     var total = e > s ? G(e) - (s >= 0 ? G(s) : 0) : 0, resid = total - (price + fx + div);
@@ -489,7 +537,7 @@
   function makePath(tk, h, lq, curHint, pfCur, fallback, warnings) {
     var cc = ccyOf(tk, curHint || (h && h.m && h.m.cur), pfCur), fxS = CTX.fx;
     var s = seriesFor(h, lq, fallback), a = s.a, disp = cc === 'USD' || cc === 'MXN' ? cc : 'MXN';
-    if (disp !== cc) { var cr = CTX.cross[cc]; for (var i = 0; i < TOT; i++) a[i] *= cr ? cr[i] : fxS[i]; }
+    if (disp !== cc) { var cr = CTX.cross[cc] || (CTX.cross[cc] = fxFallback(cc, warnings)); for (var i = 0; i < TOT; i++) a[i] *= cr ? cr[i] : NaN; } /* sin TC del dólar como respaldo */
     if (s.stale && warnings) warnings.push(tk + ': sin precio de mercado; se muestra a su costo.');
     var meta = h && h.m;
     return { path: a, ccy: disp, origCcy: cc, name: sanitize((meta && meta.name) || tk, 80), cls: clsOf(tk, meta, cc), price: a[LAST], d1: a[LAST - 1] > 0 ? (a[LAST] / a[LAST - 1] - 1) * 100 : 0, stale: s.stale };
@@ -531,6 +579,20 @@
     delete tks.CASH; delete tks[''];
     var tickers = Object.keys(tks);
     tickers.forEach(function (tk) { var c = ccyOf(tk, null, null); if (c !== 'USD' && c !== 'MXN') ccys[c] = 1; });
+    /* tasa libre de riesgo (con su historia del año) e inflación de cada moneda, en paralelo con los precios; si tardan o fallan,
+       CampoTracker.rates usa una referencia rotulada como tal */
+    var rates = {};
+    function putRate(c, o) { var r = rates[c] = rates[c] || { ccy: c }; Object.keys(o).forEach(function (k) { r[k] = o[k]; }); try { W.dispatchEvent(new CustomEvent('campo:rates', { detail: { ccy: c } })); } catch (e) { } }
+    /* cada dato se guarda al llegar (FRED puede tardar 10 s o más): lo que llegue después del arranque se usa en cuanto llega */
+    var ratesP = Promise.all(['MXN', 'USD'].concat(Object.keys(ccys)).reduce(function (acc, c) {
+      acc.push(getJSON(API + '/risk-free-rate?currency=' + c + '&history=1', 1).then(function (r) {
+        if (r && fin(r.rate)) putRate(c, { rf: r.rate / 100, rfName: r.label, rfSrc: r.source, rfDate: r.date, hist: Array.isArray(r.history) ? r.history.filter(function (p) { return p && fin(p[1]); }) : null });
+      }));
+      acc.push(getJSON(API + '/inflation?currency=' + c, 1).then(function (f) {
+        if (f && fin(f.rate)) putRate(c, { infl: f.rate / 100, inflName: f.label, inflSrc: f.source });
+      }));
+      return acc;
+    }, []));
 
     status('Trayendo precios de hoy…');
     var mk = MKT.concat(EXTRA), crossSyms = Object.keys(ccys).map(function (c) { return c + 'MXN=X'; });
@@ -548,11 +610,11 @@
 
     /* tipo de cambio de cada sesión; hoy, el de ahora */
     var fxS = seriesFor(H['MXN=X'], live['MXN=X'], 18).a, ctx = { fx: fxS, fxW: fxW, cross: {}, paths: {} };
-    Object.keys(ccys).forEach(function (c) { var s = c + 'MXN=X'; if (H[s] || live[s]) ctx.cross[c] = seriesFor(H[s], live[s], null).a; });
-    MX = { fx: fxS, fxW: fxW, cross: ctx.cross }; CTX = ctx;
+    var warnings = [];
+    Object.keys(ccys).forEach(function (c) { var s = c + 'MXN=X'; if (H[s] || live[s]) ctx.cross[c] = seriesFor(H[s], live[s], null).a; else { var fb = fxFallback(c, warnings); if (fb) ctx.cross[c] = fb; } });
+    MX = { fx: fxS, fxW: fxW, cross: ctx.cross }; CTX = ctx; fxCacheSave(ctx.cross);
 
     /* trayectoria de cada emisora en su moneda (o en pesos si es otra moneda) */
-    var warnings = [];
     tickers.forEach(function (tk) {
       var fallback = null, posCur = null, txCur = null, pfCur = null;
       pfs.forEach(function (P) {
@@ -573,9 +635,9 @@
     var currencies = ['MXN', 'USD']; Object.keys(byCcy).forEach(function (c) { if (currencies.indexOf(c) < 0 && (c === 'MXN' || c === 'USD' || ctx.cross[c])) currencies.push(c); });
 
     /* Inicio: todos los portafolios juntos */
-    var agg = { V: new Float64Array(TOT), F: new Float64Array(TOT) }, byTk = {}, rows = [];
+    var agg = { V: new Float64Array(TOT), F: new Float64Array(TOT), dep: new Float64Array(TOT) }, byTk = {}, rows = [];
     specs.forEach(function (s) {
-      for (var i = 0; i < TOT; i++) { agg.V[i] += s.ledger0.V[i]; agg.F[i] += s.ledger0.F[i]; }
+      for (var i = 0; i < TOT; i++) { agg.V[i] += s.ledger0.V[i]; agg.F[i] += s.ledger0.F[i]; agg.dep[i] += s.ledger0.F.dep[i]; }
       s.ledger0.rows.forEach(function (r) {
         var m = byTk[r.ticker]; if (!m) { m = byTk[r.ticker] = { ticker: r.ticker, name: r.name, cls: r.cls, ccy: r.ccy, qty: 0, avg: r.avg, price: r.price, d1: r.d1, value: 0, cost: 0 }; rows.push(m); }
         m.qty += r.qty; m.value += r.mv; m.cost += r.cost;
@@ -585,7 +647,8 @@
     rows.forEach(function (m) { m.pnl = m.value - m.cost; m.pnlPct = m.cost ? (m.value / m.cost - 1) * 100 : 0; m.weight = totV ? m.value / totV * 100 : 0; });
     rows.sort(function (a, b) { return b.value - a.value; });
     var port = new Array(TOT), g = 100; port[0] = 100;
-    for (var t = 1; t < TOT; t++) { var den = agg.V[t - 1] + agg.F[t]; if (den > 0) g *= agg.V[t] / den; port[t] = g; }
+    /* aportaciones al abrir el día, retiros al cerrarlo (misma regla que CampoPfResumen.calc.dayR) */
+    for (var t = 1; t < TOT; t++) { var den = agg.V[t - 1] + agg.dep[t]; if (den > 0) g *= 1 + (agg.V[t] - agg.V[t - 1] - agg.F[t]) / den; port[t] = g; }
     var kk = totV / port[LAST] || 0; for (t = 0; t < TOT; t++) port[t] *= kk;
 
     var markets = mk.map(function (m) {
@@ -624,12 +687,14 @@
       }
     };
     var catalog = tickers.map(function (tk) { var e = ctx.paths[tk]; return { ticker: tk, name: e.name, cls: e.cls, currency: e.ccy, price: e.price, d1: e.d1 }; });
+    await Promise.race([ratesP, sleep(1500)]); /* casi siempre ya llegaron; si no, no se detiene el arranque */
     /* la cuenta demo es de solo lectura en el servidor: la app lo sabe de antemano (sin ofrecer altas que acaban en 403) y lo dice */
     W.CAMPO_REAL = {
       readonly: ME.demo, readonlyMsg: ME.demo ? DEMO_RO : READONLY, demo: ME.demo, plan: normPlan(plan), limit: limits(), write: WRITE,
       portfolios: specs, paths: ctx.paths, catalog: catalog, grid: grid, fx: fxS, warnings: warnings, version: boot0.portfolioVersion || 0,
-      mxnPer: mxnPer, mxnAt: mxnAt, rebase: rebase, attribute: attribute, foreignOf: foreignOf, defaultCcy: defaultCcy, currencies: currencies,
-      extraMarkets: EXTRA.map(function (m) { var s = seriesFor(H[m.y], live[m.y], null), h = Array.prototype.slice.call(s.a); return { sym: m.sym, last: h[LAST], chg: h[LAST - 1] ? (h[LAST] / h[LAST - 1] - 1) * 100 : 0, spark: h.slice(-40).map(function (v) { return v / h[TOT - 40] * 100; }), stale: s.stale }; })
+      mxnPer: mxnPer, mxnAt: mxnAt, fxMissing: fxMissing, rebase: rebase, attribute: attribute, foreignOf: foreignOf, defaultCcy: defaultCcy, currencies: currencies, rates: rates,
+      replay: replay,
+      extraMarkets: EXTRA.map(function (m) { var s = seriesFor(H[m.y], live[m.y], null), h = Array.prototype.slice.call(s.a); return { sym: m.sym, last: h[LAST], hist: s.stale ? null : h, chg: h[LAST - 1] ? (h[LAST] / h[LAST - 1] - 1) * 100 : 0, spark: h.slice(-40).map(function (v) { return v / h[TOT - 40] * 100; }), stale: s.stale }; })
     };
     if (warnings.length && W.console) console.info('[Portify] avisos del adaptador:', warnings);
     doc.documentElement.classList.add('campo-real');
@@ -724,11 +789,12 @@
     if (W.CampoTracker && W.CampoTracker.resetData) W.CampoTracker.resetData(specs);
   }
   function pfById(arr, id) { for (var i = 0; i < arr.length; i++) if (String(arr[i].id) === String(id)) return arr[i]; return null; }
-  /* títulos que tenías en una fecha según tus compras y ventas (sin movimientos: la posición, si ya la tenías) */
+  /* títulos que tenías en una fecha: la parte de la posición que ninguna transacción explica (capturada a mano, si ya la tenías
+     ese día) + compras − ventas hasta esa fecha. Antes, con una sola transacción se ignoraba esa parte: 100 capturados + 10
+     comprados cobraban dividendo sobre 10. */
   function qtyHeldOn(P, tk, d) {
-    var q = 0, any = false;
-    (P.transactions || []).forEach(function (t) { if (up(t.ticker) !== tk || (t.type !== 'COMPRA' && t.type !== 'VENTA')) return; any = true; if ((localDate(t.date) || '') <= d) q += (t.type === 'COMPRA' ? 1 : -1) * (num(t.quantity) || 0); });
-    if (!any) (P.positions || []).forEach(function (x) { if (up(x.ticker) === tk && (!x.purchaseDate || x.purchaseDate <= d)) q += num(x.quantity) || 0; });
+    var b = baselineOf(P, tk), q = (!b.date || b.date <= d) ? b.q : 0;
+    (P.transactions || []).forEach(function (t) { if (!t || up(t.ticker) !== tk || !txKind(t)) return; if ((localDate(t.date) || '') <= d) q += (t.type === 'COMPRA' ? 1 : -1) * (num(t.quantity) || 0); });
     return Math.max(0, q);
   }
   /* intención de un movimiento (mismo formato que main.js); devuelve { error } o { ok, ... } y muta la copia */
@@ -794,9 +860,24 @@
       if (u.t === 'sell') {
         if (!pos) return { error: 'No tienes ' + tk + ' en este portafolio.' };
         if (qty > num(pos.quantity) + 1e-9) return { error: 'Solo tienes ' + num(pos.quantity) + ' de ' + tk + '.' };
+        /* con fecha vieja: lo que tenías ESE día, y que ninguna venta posterior quede vendiendo de más (antes solo se veía la
+           cantidad de hoy y el libro inventaba ajustes para cuadrar) */
+        var heldD = qtyHeldOn(P, tk, d), base0 = baselineOf(P, tk);
+        if (qty > heldD + 1e-9) return { error: 'El ' + d.split('-').reverse().join('/') + ' tenías ' + (+heldD.toFixed(8)) + ' de ' + tk + ': no puedes vender ' + qty + '.' };
         var net = g2 - commCost - ivaCost, netPf = net * conv;
         var eff = num(pos.avgPrice) * (1 + (num(pos.commissionPercent) || 0) / 100 * (1 + (pos.applyIva ? (num(pos.ivaRate) || 0) : 0) / 100)); /* costo por título con comisión e IVA */
+        /* ganancia contra el costo HISTÓRICO en la moneda del portafolio (cada compra a su TC): repetir el libro hasta antes de esta
+           venta. Antes se usaba el costo en la moneda del activo × el TC de HOY: comprar AAPL con el dólar a 19.50 y vender a 20.20
+           mostraba pérdida de −$58 e ISR 0 cuando en pesos se ganaron $643 */
         var realized = (net - qty * eff) * conv;
+        try {
+          var Lh = buildLedger(JSON.parse(JSON.stringify(P)), CTX), ac = { q: 0, c: 0 };
+          Lh.events.forEach(function (e) {
+            if (e.tk !== tk || e.date > d) return;
+            if (e.t === 'buy') { ac.q += e.qty; ac.c -= e.cpf; } else if (e.t === 'sell') { var fs = ac.q > 0 ? Math.min(1, e.qty / ac.q) : 0; ac.c -= ac.c * fs; ac.q -= e.qty; }
+          });
+          if (ac.q > 1e-9) realized = netPf - qty * (ac.c / ac.q);
+        } catch (x) { }
         if (qty >= num(pos.quantity) - 1e-9) P.positions = P.positions.filter(function (x) { return x !== pos; });
         else pos.quantity = parseFloat((num(pos.quantity) - qty).toFixed(10));
         P.cashBalance = cash + netPf;
@@ -804,6 +885,7 @@
         if (ivaCost > 0) { tx2.applyIva = true; tx2.ivaRate = ivaRate; tx2.ivaCost = ivaCost; }
         if (cfx.v) tx2.fxRate = cfx.v;
         tx2.cashApplied = netPf; P.transactions.unshift(tx2);
+        var badS = histError(P, tk, base0); if (badS) return { error: badS };
         var cls = path ? path.cls : '', taxRate = /Cripto/.test(cls) ? 0.30 : /Deuda/.test(cls) ? 0 : 0.10;
         return { ok: true, id: tx2.id, t: 'sell', tk: tk, qty: qty, amount: netPf, ccy: pfCcy, posCcy: posCur, cashBefore: cash, cashAfter: P.cashBalance,
           qtyBefore: qBefore, qtyAfter: Math.max(0, qBefore - qty), realized: realized, taxRate: taxRate, tax: Math.max(0, realized) * taxRate };
@@ -848,10 +930,22 @@
   function cashAvailAt(P, cash, iso, skip) {
     var ms = Date.parse(iso) || 0, later = [];
     (P.transactions || []).forEach(function (t) { if (!t || t === skip) return; var m = Date.parse(t.date) || 0; if (m > ms) later.push({ m: m, e: cashEffect(P, t) }); });
+    revalOf(P).forEach(function (x) { if (x.m > ms) later.push(x); });
     later.sort(function (a, b) { return b.m - a.m; });
     var bal = cash, lo = cash;
     later.forEach(function (x) { bal -= x.e; if (bal < lo) lo = bal; });
     return Math.max(0, lo);
+  }
+  /* revaluaciones del efectivo por cambio de moneda: efecto en caja (moneda del portafolio) en su fecha */
+  function revalOf(P) { return (P.cashReval || []).filter(function (r) { return r && fin(r.amt); }).map(function (r) { return { m: Date.parse(r.date) || 0, e: r.amt }; }); }
+  /* saldo más bajo que tuvo el efectivo en toda la historia y el movimiento tras el que se tocó: se reconstruye el saldo inicial
+     desde el de hoy y se recorre en orden de fecha */
+  function cashLow(P, cash) {
+    var l = revalOf(P); (P.transactions || []).forEach(function (t) { if (t) l.push({ m: Date.parse(t.date) || 0, e: cashEffect(P, t) }); });
+    l.sort(function (a, b) { return a.m - b.m; });
+    var bal = cash; l.forEach(function (x) { bal -= x.e; });
+    var lo = { v: bal, m: null }; l.forEach(function (x) { bal += x.e; if (bal < lo.v) lo = { v: bal, m: x.m }; });
+    return lo;
   }
   /* tasa de IVA del formulario: respeta 0 u otra tasa escrita (frontera 8 %, EE. UU. 0 %); 16 solo si no viene ninguna */
   function ivaRateOf(u) { var v = u && u.ivaRate != null && u.ivaRate !== '' ? num(u.ivaRate) : NaN; return fin(v) && v >= 0 ? v : 16; }
@@ -903,7 +997,7 @@
     var pc = up(P.currency) || 'USD', aff = {}, base = {}, tks, i;
     [oldT, newT].forEach(function (t) { if (t && txKind(t)) aff[up(t.ticker)] = 1; });
     tks = Object.keys(aff); tks.forEach(function (k) { base[k] = baselineOf(P, k); });
-    var cash = num(P.cashBalance) || 0;
+    var cash = num(P.cashBalance) || 0, low0 = cashLow(P, cash);
     if (oldT) cash -= cashEffect(P, oldT);
     if (newT) {
       var ideal = idealCash(P, newT), avail = cashAvailAt(P, cash, newT.date, oldT), kept = keep && fin(newT.cashApplied) ? newT.cashApplied : null;
@@ -918,6 +1012,10 @@
     if (oldT) { var f = txFind(P, oldT.id); if (!f) return { error: 'No encontramos ese movimiento.' }; if (newT) P.transactions[f.i] = newT; else P.transactions.splice(f.i, 1); }
     else if (newT) P.transactions.unshift(newT);
     for (i = 0; i < tks.length; i++) { var bad = histError(P, tks[i], base[tks[i]]); if (bad) return { error: bad }; }
+    /* el efectivo en CADA fecha, no solo el de hoy: borrar una aportación intermedia dejaba en negativo las compras que pagó y el
+       libro inventaba ajustes. Solo se rechaza si el cambio empeora el saldo más bajo (datos viejos ya descuadrados no bloquean). */
+    var low1 = cashLow(P, cash);
+    if (low1.v < -0.005 && low1.v < low0.v - 0.005) return { error: (newT ? 'Con ese movimiento' : 'Sin ese movimiento') + ' tu efectivo quedaría en ' + money(low1.v, pc) + (low1.m ? ' el ' + new Date(low1.m).toISOString().slice(0, 10).split('-').reverse().join('/') : '') + '. Cambia o elimina primero lo que gastó ese dinero.' };
     tks.forEach(function (k) { rebuildPos(P, k, base[k]); });
     P.cashBalance = Math.abs(cash) < 1e-9 ? 0 : cash;
     return { ok: true };
@@ -957,10 +1055,11 @@
   }
   /* divisas cruzadas (EUR, GBP…) que solo se cargaban al arrancar: un portafolio nuevo o con la moneda cambiada las necesita ya */
   async function loadCross(cs) {
-    cs = cs.filter(function (c, i) { return c && c !== 'USD' && c !== 'MXN' && !CTX.cross[c] && cs.indexOf(c) === i; }); if (!cs.length) return;
+    cs = cs.filter(function (c, i) { return c && c !== 'USD' && c !== 'MXN' && (!CTX.cross[c] || CTX.cross[c].missing) && cs.indexOf(c) === i; }); if (!cs.length) return; /* un respaldo aproximado se vuelve a intentar */
     var syms = cs.map(function (c) { return c + 'MXN=X'; }), live = await livePrices(syms), H = {};
     await pool(syms, 3, async function (s) { H[s] = await history(s, '1y', '1d', grid[LAST - 1]); });
     cs.forEach(function (c) { var s = c + 'MXN=X'; if (H[s] || live[s]) CTX.cross[c] = seriesFor(H[s], live[s], null).a; });
+    fxCacheSave(CTX.cross);
   }
   function clone(o) { return JSON.parse(JSON.stringify(o)); }
 
@@ -993,17 +1092,29 @@
         var oc = up(P.currency) || 'USD', nc = want || oc, res = { ok: true };
         if (nc !== oc) {
           /* el efectivo se CONVIERTE, no se redenomina (10 000 USD no pasan a 10 000 MXN); y con él los importes que cada movimiento guardó para poder revertirse */
-          if (nc !== 'USD' && nc !== 'MXN' && !MX.cross[nc]) return { error: 'No pudimos obtener el tipo de cambio de ' + nc + '. La moneda no se cambió, para no redenominar tu efectivo.' };
+          if (fxMissing(nc) || fxMissing(oc)) return { error: 'No pudimos obtener el tipo de cambio de ' + (fxMissing(nc) ? nc : oc) + '. La moneda no se cambió, para no redenominar tu efectivo.' };
           var rate = mxnPer(oc, LAST) / mxnPer(nc, LAST), cash = num(P.cashBalance) || 0;
-          P.cashBalance = cash * rate;
-          /* Las aportaciones y retiros en la moneda vieja la conservan (el libro las lee con el tipo de cambio de su fecha, así la
-             historia no cambia) y guardan el tipo de cambio con el que se convirtió el efectivo: su efecto en caja sigue siendo
-             exactamente cashApplied y al editarlas ya no se lee el monto viejo como si fuera de la moneda nueva. */
+          /* Cada movimiento se pasa a la moneda nueva con el tipo de cambio de SU fecha (el libro lo valúa así). Antes todo se
+             multiplicaba por el de hoy: con el dólar de 20.50 a 18.00, las compras parecían haber gastado menos efectivo del que
+             salió, el libro inventaba aportaciones para cuadrar y la ganancia cambiaba sin que nada pasara.
+             Las aportaciones y retiros conservan su moneda (el libro las lee al TC de su fecha) y guardan ese TC. */
+          var today = todayLocal(), effOld = 0, effNew = 0;
+          function kOn(t) { var d = localDate(t.date) || today, ix = idxOn(d); return mxnAt(oc, ix, d) / mxnAt(nc, ix, d); }
           (P.transactions || []).forEach(function (t) {
-            if (fin(t.cashApplied)) t.cashApplied *= rate;
-            if (fin(t.fxRate)) t.fxRate *= rate;
-            else if ((t.type === 'DEPOSITO' || t.type === 'RETIRO') && (up(t.currency) || oc) === oc) { t.currency = oc; t.fxRate = rate; }
+            if (!t) return; var k = kOn(t), e0 = cashEffect(P, t); effOld += e0; effNew += e0 * k;
+            if (fin(t.cashApplied)) t.cashApplied *= k;
+            if (fin(t.fxRate)) t.fxRate *= k;
+            else if ((t.type === 'DEPOSITO' || t.type === 'RETIRO') && (up(t.currency) || oc) === oc) { t.currency = oc; t.fxRate = k; }
           });
+          /* revaluaciones de cambios anteriores: también al TC de su fecha */
+          (P.cashReval || []).forEach(function (r) { if (!r || !fin(r.amt)) return; var k = kOn(r); effOld += r.amt; r.amt *= k; effNew += r.amt; });
+          /* El efectivo se CONVIERTE hoy, al TC de hoy (10 000 USD no pasan a 10 000 MXN). Lo que separa ese efectivo de la suma de
+             los movimientos convertidos en su fecha es lo que ganó o perdió por tipo de cambio mientras estuvo en la moneda vieja:
+             se registra como revaluación (no como aportación ni retiro, que alterarían la ganancia). */
+          P.cashBalance = cash * rate;
+          /* repetido en la moneda nueva = (cash − effOld)·rate + effNew  →  revaluación = cash·rate − eso = effOld·rate − effNew */
+          var reval = effOld * rate - effNew;
+          if (Math.abs(reval) >= 0.005) { P.cashReval = (P.cashReval || []).concat([{ date: new Date(today + 'T12:00:00').toISOString(), amt: reval, from: oc, to: nc }]); }
           P.currency = nc; res.converted = { from: oc, to: nc, cash: cash, cashAfter: P.cashBalance };
         }
         return res;

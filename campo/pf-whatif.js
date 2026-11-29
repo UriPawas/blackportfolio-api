@@ -40,7 +40,14 @@
   /* frases por alternativa (el "en …" de la oración de resultado) y notas */
   var ALT_SHORT = { sp500: 'S&P 500', nasdaq: 'Nasdaq 100', ipc: 'IPC', cetes: 'Cetes', btc: 'Bitcoin', oro: 'Oro', iguales: 'Pesos iguales' };
   var ALT_IN = { sp500: 'el S&P 500', nasdaq: 'el Nasdaq 100', ipc: 'el S&P/BMV IPC', cetes: 'Cetes a 28 días', btc: 'Bitcoin', oro: 'oro', iguales: 'tus mismas posiciones, en partes iguales' };
-  var ALT_NOTE = { iguales: 'Las posiciones de hoy con el mismo monto en cada una, rebalanceadas a diario.', cetes: 'Rendimiento supuesto de 7 % anual, sin riesgo de mercado.', ipc: 'Índice mexicano.' };
+  var ALT_NOTE = { iguales: 'Las posiciones de hoy con el mismo monto en cada una, rebalanceadas a diario.', ipc: 'Índice mexicano.' };
+  /* Cetes: la tasa REAL de cada subasta (antes decía "7 % supuesto" y calculaba con 7.25 %) */
+  function altNote(id) {
+    if (id !== 'cetes') return ALT_NOTE[id];
+    var T = window.CampoTracker, r = T && T.rates ? T.rates('MXN') : null, hoy = fN((r ? r.rf : M.A.rf) * 100, 2) + ' % anual';
+    return r && r.hist ? 'Cada día rinde la tasa de la última subasta de Cetes a 28 días (Banxico); hoy, ' + hoy + '. Sin riesgo de mercado.'
+      : 'Rinde la tasa de hoy de Cetes a 28 días, ' + hoy + (r && !r.rfLive ? ' (referencia: no llegó el dato de Banxico)' : '') + ', todo el periodo. Sin riesgo de mercado.';
+  }
   var ALT_DEFAULT_NOTE = 'Valuado en tu moneda base con el tipo de cambio de cada día.';
   var PERIODS = [['6M', 126, '6 meses'], ['1A', 251, '1 año']];
 
@@ -217,7 +224,9 @@
     /* ---------- 3 · ¿Y si mañana…? ---------- */
     var SC = M.scenarios, CUS = { spx: -15, ndx: -20, ipc: -10, btc: -40, fx: 8 };
     var SL = [['spx', 'S&P 500', 60, 'S&P 500'], ['ndx', 'Nasdaq 100', 60, 'Nasdaq 100'], ['ipc', 'S&P/BMV IPC', 60, 'IPC'], ['btc', 'Bitcoin', 60, 'Bitcoin'], ['fx', (FW().n === 'peso' ? 'Peso' : 'Dólar') + ' frente ' + FW().vs + ' (' + FW().pair + ')', 40, FW().pair]];
-    function customSh() { var s = {}; SL.forEach(function (x) { s[x[0]] = CUS[x[0]] / 100; }); return s; }
+    /* el deslizador del tipo de cambio mueve la moneda "de fuera" frente a la base, como dice su rótulo (fxBase); antes se leía
+       siempre como USD/MXN y en base USD "peso +10 %" bajaba 9 % lo que estaba en pesos */
+    function customSh() { var s = {}; SL.forEach(function (x) { if (x[0] === 'fx') s.fxBase = CUS.fx / 100; else s[x[0]] = CUS[x[0]] / 100; }); return s; }
     function runCustom() { return M.stress(inp, { id: 'custom', name: 'Tu escenario', sh: customSh() }); }
     var RES = {}; SC.forEach(function (s) { RES[s.id] = M.stress(inp, s.id); });
     var cusRes = runCustom(), sel = 'covid';
@@ -306,7 +315,7 @@
       roll($('[data-rv]', resEl), animate && prev ? prev.real2 : null, c.end, fA, animate ? 320 : 0, 0);
       var rd = $('[data-rd]', resEl); if (rd) roll(rd, animate && prev ? Math.abs(prev.diff.v) : null, dd, fA, animate ? 320 : 0, 0);
       $('[data-altn]').textContent = c.name; $('[data-altn2]').textContent = ALT_SHORT[altId] || c.name;
-      $('[data-meth]').innerHTML = 'Las dos líneas arrancan igual: lo que valía tu portafolio el ' + dTxt(c.start) + '. Aportaciones netas en el periodo: ' + fM(c.flows) + '. ' + esc(ALT_NOTE[altId] || ALT_DEFAULT_NOTE);
+      $('[data-meth]').innerHTML = 'Las dos líneas arrancan igual: lo que valía tu portafolio el ' + dTxt(c.start) + '. Aportaciones netas en el periodo: ' + fM(c.flows) + '. ' + esc(altNote(altId) || ALT_DEFAULT_NOTE);
       prev = vals; prev.real2 = c.end; curCf = c;
       $$('.pwi-chipb').forEach(function (b) { b.setAttribute('aria-pressed', String(b.dataset.a === altId)); });
     }
@@ -320,7 +329,7 @@
     /* ---------- sección 2: minitrazos ---------- */
     closed.forEach(function (c, k) {
       var li = $('[data-c="' + k + '"]'), cv = $('canvas', li), q = c.qty * c.path[LAST], usd = q ? Math.abs(c.valueToday / q - 1) > 1e-6 : false, v = [];
-      for (var t = c.idx; t <= LAST; t++) v.push(c.qty * c.path[t] * (usd ? fxs[t] : 1));
+      for (var t = c.idx; t <= LAST; t++) v.push(c.qty * c.path[t] * (T.rate ? T.rate(c.ccy, t) : (usd ? fxs[t] : 1))); /* TC de su moneda a la base, no el de la moneda "de fuera" */
       sparks.push({ cv: cv, v: v, base: c.proceeds, p: 0, li: li });
     });
     function paintSparks() { sparks.forEach(function (s) { paintSpark(s, s.p); }); }
@@ -337,6 +346,17 @@
       if (loc > 0 && fx < 0) { var g = -fx / loc; return g >= 1 ? FW().bArt + ' más fuerte se come toda la ganancia de tus posiciones en ' + FW().pl + ': de ' + fS(loc) + ' en el mercado a ' + (fS(r.impact) || SYM() + '0') + ' en ' + FW().b + '.' : FW().bArt + ' más fuerte recorta ' + fPu(g * 100, 0) + ' de la ganancia: el mercado suma ' + fA(loc) + ' y en ' + FW().b + ' quedan ' + fA(r.impact) + '.'; }
       if (loc < 0 && fx < 0) return 'Además de la caída del mercado, el tipo de cambio resta ' + fA(fx) + ': pierdes por los dos lados.';
       return 'Además de lo que sube el mercado, el tipo de cambio suma ' + fA(fx) + '.';
+    }
+    /* escenarios históricos: con la historia real de cada posición (precio ajustado por dividendos, en su moneda) o, lo que no
+       cotizaba, proyectado con su clase; la nota lo dice */
+    var rpState = window.CAMPO_REAL && window.CAMPO_REAL.replay ? 'loading' : 'off';
+    function histNote(r) {
+      if (r.kind !== 'Histórico' || rpState === 'off') return '';
+      if (!r.hist) return rpState === 'loading' ? ' Trayendo lo que de verdad hizo cada posición en esa crisis…' : ' Sin la historia real por ahora: cada posición responde con la sensibilidad de su clase.';
+      var p = r.projected, n = r.nReal;
+      if (!p.length) return ' Cada posición, con lo que de verdad hizo en esas fechas (precio ajustado por dividendos).';
+      return ' ' + (n ? (n === 1 ? 'Una posición va' : n + ' posiciones van') + ' con lo que de verdad hizo; ' : '') + p.slice(0, 4).join(', ') + (p.length > 4 ? ' y ' + (p.length - 4) + ' más' : '') +
+        (p.length === 1 ? ' aún no cotizaba: se proyecta' : ' aún no cotizaban: se proyectan') + ' con la sensibilidad de su clase.';
     }
     var detPrev = null;
     function setSplit(key, v, pct, scale, animate, from) {
@@ -360,13 +380,15 @@
       r.rows.forEach(function (x) {
         var n = rowEls[x.ticker]; if (!n) return; var w = clamp(Math.abs(x.impact) / mx, 0, 1).toFixed(3), av = $('[data-av]', n), oldRow = old ? old.rows.filter(function (y) { return y.ticker === x.ticker; })[0] : null;
         $('.pwi-bp', n).style.setProperty('--w', x.impact > 0 ? w : 0); $('.pwi-bn', n).style.setProperty('--w', x.impact < 0 ? w : 0);
-        $('[data-sub]', n).textContent = 'Mercado ' + fP(x.local * 100, 1) + (x.isU && Math.abs(x.mxn - x.local) > 0.0005 ? ' · en ' + FW().b + ' ' + fP(x.mxn * 100, 1) : '');
+        /* de dónde sale la cifra: lo que de verdad hizo en esa crisis, o una proyección con su clase porque aún no cotizaba */
+        var srcTxt = x.src === 'real' ? ' · real' : x.src === 'proj' ? ' · proyectado' + (x.since ? ' (cotiza desde ' + x.since.slice(0, 4) + ')' : ' (sin historia)') : '';
+        $('[data-sub]', n).textContent = 'Mercado ' + fP(x.local * 100, 1) + srcTxt + (x.isU && Math.abs(x.mxn - x.local) > 0.0005 ? ' · en ' + FW().b + ' ' + fP(x.mxn * 100, 1) : '');
         av.className = 'pwi-av num ' + sgnCls(x.impact);
         var fm = function (z) { return fS(z) || SYM() + '0'; };
         if (animate && oldRow) roll(av, oldRow.impact, x.impact, fm, 300, 0); else { av.textContent = fm(x.impact); av._r = ++rollId; }
         n.setAttribute('aria-label', x.ticker + ': ' + fS(x.impact) + ' en ' + FW().b + ', ' + fP(x.mxn * 100, 1) + '. Mercado ' + fP(x.local * 100, 1) + '.');
       });
-      var nt = r.id === 'custom' ? 'Cada posición responde según su sensibilidad estimada (beta) a estos movimientos; no incluye lo propio de cada empresa. Lo que no mueves queda en cero.' : r.note;
+      var nt = r.id === 'custom' ? 'Cada posición responde según su sensibilidad estimada (beta) a estos movimientos; no incluye lo propio de cada empresa. Lo que no mueves queda en cero.' : r.note + histNote(r);
       if (noteEl.textContent !== nt) { noteEl.textContent = nt; if (animate && !reduce() && noteEl.animate && !sameId) noteEl.animate([{ opacity: 0, transform: 'translateY(4px)' }, { opacity: 1, transform: 'none' }], { duration: 240, easing: EXPO }); }
       detPrev = r;
     }
@@ -413,6 +435,12 @@
       });
     }
     applyAlt(false); setSel('covid', false); detEl.classList.remove('is-live');
+    if (rpState === 'loading') M.replayLoad(inp).then(function (rp) {
+      if (dead) return; rpState = rp ? 'ok' : 'fail';
+      SC.forEach(function (s) { RES[s.id] = M.stress(inp, s.id); }); PMAX = maxPct();
+      SC.forEach(function (s) { updateCard(RES[s.id], s.id); }); updateCard(cusRes, 'custom');
+      if (sel !== 'custom') showDetail(RES[sel], true, false);
+    });
     function relayout() { chart.size(); paintSparks(); }
     if (window.ResizeObserver) { var ro = new ResizeObserver(function () { relayout(); if (!started && visible()) start(); }); ro.observe(mount); $$('.pwi-stage, .pwi-sk').forEach(function (s) { ro.observe(s); }); off.push(function () { ro.disconnect(); }); }
     var resz = function () { relayout(); }; window.addEventListener('resize', resz); off.push(function () { window.removeEventListener('resize', resz); });

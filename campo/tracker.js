@@ -138,9 +138,11 @@
     return { id: spec.id, name: spec.name, desc: spec.desc || '', color: 'var(--pf-' + spec.color + ')', slot: spec.color, currency: spec.currency, created: spec.created, benchmark: spec.benchmark,
       positions: pos, cash: cash, value: V[LAST], cost: cash + openCost, realized: real, ledger: L, flows: L.F,
       seedPositions: pos, seedCash: cash, seedRealized: real, userTx: [],
-      day: { amt: amt, pct: V[LAST - 1] + L.F[LAST] ? amt / (V[LAST - 1] + L.F[LAST]) * 100 : 0 },
+      day: { amt: amt, pct: (function () { var d = V[LAST - 1] + (L.F.dep ? L.F.dep[LAST] : L.F[LAST]); return d > 0 ? amt / d * 100 : 0; })() }, /* aportaciones al abrir, retiros al cerrar */
       ret: { amt: V[LAST] + real - cash - openCost, pct: openCost ? (V[LAST] + real - cash - openCost) / openCost * 100 : 0 },
-      share: 0, contrib: amt, series: V, usdLocal: L.usdLocal, fxMissing: 0 };
+      share: 0, contrib: amt, series: V, usdLocal: L.usdLocal,
+      /* divisas de este portafolio sin tipo de cambio de mercado (se usa el último conocido o uno aproximado): la lista lo avisa */
+      fxMissing: REAL.fxMissing ? (L.held || []).filter(function (h) { return REAL.fxMissing(h.lc); }).length + (REAL.fxMissing(spec.currency) ? 1 : 0) : 0 };
   }
   function build(spec) {
     if (spec.ledger0) return buildReal(spec);
@@ -191,11 +193,10 @@
   /* métricas de UN día (i = 0..251): una sola fórmula de rendimiento, (valor + realizado − costo) / costo */
   function metricsAt(i) {
     var ps = T.portfolios, v = 0, vp = 0, cost = 0, real = 0, usdL = 0, effect = 0, fx = fxSeries[i], fxp = fxSeries[Math.max(0, i - 1)];
-    var fl = 0; /* aportaciones y retiros del día no son ganancia ni pérdida */
-    ps.forEach(function (p) { v += p.series[i]; vp += p.series[Math.max(0, i - 1)]; cost += p.cost; real += p.realized; usdL += p.usdLocal[i]; effect += p.usdLocal[Math.max(0, i - 1)] * (fx - fxp); if (p.flows && i > 0) fl += p.flows[i]; });
-    vp += fl;
-    var day = i > 0 ? v - vp : 0, r = v + real - cost;
-    return { value: v, day: day, dayPct: i > 0 && vp ? day / vp * 100 : 0, ret: r, retPct: cost ? r / cost * 100 : 0, fx: fx, usdShare: v ? usdL * fx / v : 0, fxEffect: effect, idx: i };
+    var fl = 0, din = 0; /* aportaciones y retiros del día no son ganancia ni pérdida; las aportaciones entran al abrir (denominador), los retiros al cerrar */
+    ps.forEach(function (p) { v += p.series[i]; vp += p.series[Math.max(0, i - 1)]; cost += p.cost; real += p.realized; usdL += p.usdLocal[i]; effect += p.usdLocal[Math.max(0, i - 1)] * (fx - fxp); if (p.flows && i > 0) { fl += p.flows[i]; din += p.flows.dep ? p.flows.dep[i] : Math.max(0, p.flows[i]); } });
+    var day = i > 0 ? v - vp - fl : 0, r = v + real - cost, dden = vp + din;
+    return { value: v, day: day, dayPct: i > 0 && dden > 0 ? day / dden * 100 : 0, ret: r, retPct: cost ? r / cost * 100 : 0, fx: fx, usdShare: v ? usdL * fx / v : 0, fxEffect: effect, idx: i };
   }
   function recompute() {
     var ps = T.portfolios, tv = 0, cost = 0, real = 0, ser = new Float64Array(TOT);
@@ -404,6 +405,31 @@
     if (!REAL) return ccy === 'USD' ? fxSeries[i] : 1;
     return REAL.mxnPer(ccy, i) / REAL.mxnPer(T.base, i);
   };
+  /* tasa libre de riesgo e inflación de una moneda: las que trajo datos.js (Cetes 28 y UDIS de Banxico, ^IRX y FRED T10YIE,
+     meta del banco central) y, si no llegaron, una referencia rotulada como tal. UNA sola tabla para Desempeño, Informes,
+     Monte Carlo, Metas y What-If: antes había dos, distintas entre sí y fijas (7.25 % y 3.8 % en pesos).
+     rfOver(s, e): promedio de la tasa VIGENTE en cada sesión de (s, e] (la del día de la subasta o del cierre); el Sharpe de un
+     año en que los Cetes bajaron de 9 % a 6 % no se mide contra el 6 % de hoy. */
+  var RATE_REF = { MXN: [0.062, 'Cetes 28 días', 0.03, 'meta de Banxico'], USD: [0.0415, 'T-Bill 13 semanas', 0.02, 'meta de la Fed'], EUR: [0.02, '€STR', 0.02, 'meta del BCE'],
+    GBP: [0.04, 'SONIA', 0.02, 'meta del Banco de Inglaterra'], CAD: [0.025, 'CORRA', 0.02, 'meta del Banco de Canadá'], BRL: [0.1475, 'CDI', 0.03, 'meta del Banco Central de Brasil'] };
+  T.rates = function (ccy) {
+    ccy = ccy || T.base || 'MXN';
+    var ref = RATE_REF[ccy], live = REAL && REAL.rates ? REAL.rates[ccy] : null;
+    var o = { ccy: ccy, rf: ref ? ref[0] : 0, rfName: ref ? ref[1] + ' (referencia)' : 'sin tasa de referencia', rfLive: false,
+      infl: ref ? ref[2] : 0.02, inflName: ref ? ref[3] + ' (referencia)' : 'referencia de 2 %', inflLive: false, hist: null };
+    /* el "fallback" del backend (9 % fijo de cuando Banxico no responde) no es un dato: se queda la referencia rotulada */
+    if (live && live.rf != null && isFinite(live.rf) && live.rfSrc !== 'fallback') { o.rf = live.rf; o.rfName = live.rfName || o.rfName; o.rfLive = live.rfSrc === 'banxico' || live.rfSrc === 'yahoo'; }
+    if (live && live.infl != null && isFinite(live.infl)) { o.infl = live.infl; o.inflName = live.inflName || o.inflName; o.inflLive = live.inflSrc === 'banxico' || live.inflSrc === 'fred'; }
+    var H = live && live.hist && live.hist.length ? live.hist : null;
+    o.hist = H;
+    o.rfAt = function (t) { /* tasa vigente en la sesión t: la última publicada a esa fecha (antes de la primera, la primera) */
+      if (!H) return o.rf; var d = T.dates[t], lo = 0, hi = H.length - 1, k = -1;
+      while (lo <= hi) { var m = (lo + hi) >> 1; if (H[m][0] <= d) { k = m; lo = m + 1; } else hi = m - 1; }
+      return H[Math.max(0, k)][1] / 100;
+    };
+    o.rfOver = function (s, e) { if (!H || !(e > s)) return o.rf; var a = 0; for (var t = s + 1; t <= e; t++) a += o.rfAt(t); return a / (e - s); };
+    return o;
+  };
   function applyFx() { var FOR = REAL.foreignOf(T.base); for (var k = 0; k < TOT; k++) fxSeries[k] = T.rate(FOR, k); T.fx.usdmxn = fxSeries[LAST]; T.fx.foreign = FOR; }
   T.setBase = function (B, quiet) { /* quiet: la ruta pinta el detalle; los demás solo actualizan sus números */
     if (!REAL || !okCcy(B) || B === T.base) return false;
@@ -532,7 +558,7 @@
   var xTicks = { cur: [], prev: [], key: '' }, yTicks = { cur: [], prev: [], key: '' }, tickT0 = 0;
   var hIdx = -1, kbIdx = -1, lastHoverCol = -1, pending = false, rid = 0, tid = 0, lastT = 0;
 
-  function win() { var N = PERIODS[Pi][1]; return { N: N, start: Math.max(0, TOT - N) }; }
+  function win() { var N = PERIODS[Pi][1]; return { N: N, start: Math.max(0, LAST - N) }; } /* N rendimientos (N + 1 cierres), como Resumen y Desempeño */
   function sample(arr, start, j) { var f = start + (LAST - start) * j / (SAMPLES - 1), a = Math.floor(f), b = Math.min(LAST, a + 1), t = f - a; return arr[a] * (1 - t) + arr[b] * t; }
   function niceStep(max, n) {
     var raw = max / n, mag = Math.pow(10, Math.floor(Math.log10(raw))), r = raw / mag, s = r <= 1 ? 1 : r <= 2 ? 2 : r <= 2.5 ? 2.5 : r <= 5 ? 5 : 10; return s * mag;

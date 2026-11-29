@@ -184,17 +184,25 @@
       var oh = others.length ? '<h3 class="pdv-eh">Posiciones de tus otros portafolios que sí pagan</h3><ul class="pdv-el" role="list">' + others.map(function (o, k) {
         return '<li class="pdv-er" style="--i:' + k + '"><span class="pdv-ca">' + mark(o.a.ticker) + '<span class="pdv-cn"><strong>' + esc(o.a.ticker) + '</strong><span>' + esc(o.a.name) + ' · en ' + esc(o.pf) + '</span></span></span><span class="pdv-pm"><b class="num">' + fM(o.a.projected) + '</b><span class="num">' + fPc(o.a.yield * 100, 1) + ' al año</span></span></li>';
       }).join('') + '</ul><p class="pdv-note">Estimado a 12 meses con tus títulos de hoy. Para verlos con detalle, abre ese portafolio o el consolidado “Todos”.</p>' : '';
-      mount.innerHTML = '<div class="pdv"><section class="pdv-s panel pdv-empty" aria-labelledby="' + id + 'e"><h2 id="' + id + 'e">Este portafolio no paga dividendos</h2>' +
-        '<p>Un dividendo es la parte de las utilidades que una empresa reparte en efectivo a sus accionistas, casi siempre cada trimestre. Aquí no hay posiciones que lo hagan: criptomonedas, metales y efectivo ganan o pierden solo por el cambio de precio o de tasa.</p>' + oh + '</section>' + foot + '</div>';
+      /* con acciones, ETFs o FIBRAs no se puede decir que "no paga": en producción la proyección sale de los cobros que registraste,
+         así que sin cobros registrados no hay nada que proyectar. Antes decía "criptomonedas, metales y efectivo" a una cartera de AAPL y WALMEX. */
+      var Lr = null; try { Lr = M.ledger(pf); } catch (e) { Lr = null; }
+      var payers = Lr ? Lr.rows.filter(function (r) { return /Acci|ETF|FIBRA/i.test(r.cls || ''); }).map(function (r) { return r.ticker; }) : [];
+      var emptyH = payers.length ? 'Aún no hay dividendos registrados' : 'Este portafolio no paga dividendos';
+      var emptyP = payers.length
+        ? '<p>' + esc(payers.slice(0, 4).join(', ')) + (payers.length > 4 ? ' y otras' : '') + ' pueden pagar dividendos, pero no hay cobros registrados en este portafolio. Cuando registres uno (Movimientos → Dividendo), aquí verás lo cobrado y lo que podrías cobrar en los próximos 12 meses.</p>'
+        : '<p>Un dividendo es la parte de las utilidades que una empresa reparte en efectivo a sus accionistas, casi siempre cada trimestre. Aquí no hay posiciones que lo hagan: criptomonedas, metales y efectivo ganan o pierden solo por el cambio de precio o de tasa.</p>';
+      mount.innerHTML = '<div class="pdv"><section class="pdv-s panel pdv-empty" aria-labelledby="' + id + 'e"><h2 id="' + id + 'e">' + emptyH + '</h2>' +
+        emptyP + oh + '</section>' + foot + '</div>';
       if (mount.animate && !reduce()) mount.animate([{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }], { duration: 220, easing: EXPO });
       if (!reduce()) $$('.pdv-er').forEach(function (n, i) { if (n.animate) n.animate([{ opacity: 0, transform: 'translateY(6px)' }, { opacity: 1, transform: 'none' }], { duration: 280, delay: 120 + i * 35, easing: OUT, fill: 'backwards' }); });
       return api;
     }
 
     /* ---------- renglón KPI ---------- */
-    var whAmt = tot.ttm - tot.ttmNet, whPct = tot.ttm ? whAmt / tot.ttm * 100 : 0, wMx = fN((A.divWhMx != null ? A.divWhMx : 0.1) * 100, 0), wUs = fN((A.divWhUs != null ? A.divWhUs : 0.1) * 100, 0);
+    var whAmt = tot.ttm - tot.ttmNet, whPct = tot.ttm ? whAmt / tot.ttm * 100 : 0, WH = A.divWh || {}, wMx = fN((WH.mx != null ? WH.mx : 0.1) * 100, 0), wUs = fN((WH.us != null ? WH.us : 0.2) * 100, 0);
     var K = [
-      { id: 'rec', name: 'Recibido en 12 meses', v: tot.ttm, f: fM, sub: 'Neto ' + fM(tot.ttmNet) + ' · ' + d.received.length + ' pagos',
+      { id: 'rec', name: 'Recibido en 12 meses', v: tot.ttm, f: fM, sub: 'Neto ' + fM(tot.ttmNet) + ' · ' + d.received.filter(function (r) { return r.date > P.from; }).length + ' pagos', /* los de los 12 meses, no todos los de la historia */
         def: 'Suma de los dividendos que cobraste del ' + dTxt(P.from) + ' al ' + dTxt(asOf) + ', antes de retención (bruto). El neto es lo que llega a tu cuenta después de la retención estimada. Cada pago se convierte a pesos con el tipo de cambio de su fecha.' },
       { id: 'pro', name: 'Proyectado a 12 meses', v: tot.projected, f: fM, sub: 'Neto ' + fM(tot.projectedNet) + ' · estimado',
         def: 'Lo que cobrarías hasta el ' + dTxt(isoAdd(asOf, 365)) + ' si cada empresa repite ' + (window.CAMPO_REAL ? 'lo que te pagó en los últimos 12 meses.' : 'su dividendo trimestral vigente.') + ' Se calcula con los títulos que tienes hoy y el tipo de cambio de hoy. Es una estimación: las empresas pueden subir, recortar o suspender el dividendo.' },

@@ -22,6 +22,8 @@
   function FXW() { var b = T.base || 'MXN', f = (T.fx && T.fx.foreign) || (b === 'USD' ? 'MXN' : 'USD'); return { n: f === 'MXN' ? 'peso' : 'dólar', pl: f === 'MXN' ? 'pesos' : 'dólares', pair: f + '/' + b, b: b, vs: { MXN: 'al peso', USD: 'al dólar', EUR: 'al euro', GBP: 'a la libra', CAD: 'al dólar canadiense', BRL: 'al real' }[b] || 'a ' + b }; }
   function SYM() { var d = window.PORTIFY_DEMO; return d && d.fmt && d.fmt.sym ? d.fmt.sym() : '$'; }
   function money(v) { var a = Math.round(Math.abs(v)); return (v < 0 && a ? '−' : '') + SYM() + nf0.format(a); }
+  /* umbrales de "vale la pena mencionarlo" en PESOS convertidos a la moneda del informe (300 dólares no son 300 pesos) */
+  function MXB() { return T.rate ? T.rate('MXN') : 1; }
   function smoney(v) { var a = Math.round(Math.abs(v)); return (a ? (v < 0 ? '−' : '+') : '') + SYM() + nf0.format(a); }
   function pct(v, d) { var x = v * 100, f = d === 2 ? nf2 : nf1, a = Math.abs(x); return (a < (d === 2 ? 0.005 : 0.05) ? '' : x < 0 ? '−' : '+') + f.format(a) + ' %'; }
   function pts(v) { var a = Math.abs(v); return (a < 0.05 ? '' : v < 0 ? '−' : '+') + nf1.format(a) + ' pts'; }
@@ -58,34 +60,49 @@
   function periodById(id) { return periods().filter(function (p) { return p.id === id; })[0] || null; }
 
   /* ============================== piezas de cálculo ============================== */
+  /* anualizado solo con un año de calendario (252 sesiones son ~360 días: la regla "≥ 252 sesiones" nunca se cumplía) */
+  function annualOf(r, s, e) { var y = (isoMs(dates[e]) - isoMs(dates[s])) / 864e5 / 365; return y >= 0.95 ? Math.pow(1 + r, 1 / y) - 1 : null; }
   function windowRisk(V, F, b, s, e, crypto) {
     var r = [], rb = [], idx = [];
-    for (var t = s + 1; t <= e; t++) { var den = V[t - 1] + F[t]; if (!(den > 0)) continue; r.push(V[t] / den - 1); rb.push(b[t] / b[t - 1] - 1); idx.push(t); }
+    for (var t = s + 1; t <= e; t++) { var den = C.den(V, F, t); if (!(den > 0)) continue; r.push((V[t] - V[t - 1] - F[t]) / den); rb.push(b[t] / b[t - 1] - 1); idx.push(t); }
     var n = r.length, mean = 0, mb = 0, i; for (i = 0; i < n; i++) { mean += r[i]; mb += rb[i]; } mean /= n || 1; mb /= n || 1;
     var v = 0, cov = 0, vb = 0; for (i = 0; i < n; i++) { v += (r[i] - mean) * (r[i] - mean); cov += (r[i] - mean) * (rb[i] - mb); vb += (rb[i] - mb) * (rb[i] - mb); }
-    var ppy = crypto ? 365 : 252, sd = n > 1 ? Math.sqrt(v / (n - 1)) : 0, vol = sd * Math.sqrt(ppy);
+    /* anualización por el TIEMPO que cubren las observaciones, no por un número fijo: la rejilla es de días hábiles y en cripto
+       cada rendimiento del lunes ya trae el fin de semana. Con √365 sobre 251 rendimientos la volatilidad cripto salía ~20 % más
+       alta, y (1+TWR)^(365/251) elevaba un año completo a la 1.45. Misma base que Desempeño: años = días naturales / 365. */
+    var years = n ? (isoMs(dates[idx[n - 1]]) - isoMs(dates[idx[0] - 1])) / 864e5 / 365 : 0, ppy = years > 0 ? n / years : 252;
+    var sd = n > 1 ? Math.sqrt(v / (n - 1)) : 0, vol = sd * Math.sqrt(ppy);
     var best = -1, worst = -1; for (i = 0; i < n; i++) { if (best < 0 || r[i] > r[best]) best = i; if (worst < 0 || r[i] < r[worst]) worst = i; }
     var g = C.twrSeries(V, F, s), pk = 100, pkI = s, mdd = 0, mp = s, mt = s;
     for (var k = 0; k <= e - s; k++) { var val = g[k]; if (val > pk) { pk = val; pkI = s + k; } var dd = val / pk - 1; if (dd < mdd) { mdd = dd; mp = pkI; mt = s + k; } }
-    var rf = M.A.rf, ann = n ? Math.pow(1 + C.twr(V, F, s, e), ppy / n) - 1 : 0;
-    return { n: n, vol: n >= 15 ? vol : null, beta: n >= 20 && vb ? cov / vb : null,
-      sharpe: n >= 60 && vol ? (ann - rf) / vol : null, /* con menos de ~3 meses el Sharpe es ruido: no se reporta */
+    /* la tasa libre de riesgo vigente en la ventana (la de Desempeño: CampoTracker.rates), no la de hoy ni una fija */
+    var RT = T.rates ? T.rates(T.base || 'MXN') : null, rf = RT ? RT.rfOver(s, e) : M.A.rf, ann = years > 0 ? Math.pow(1 + C.twr(V, F, s, e), 1 / years) - 1 : 0;
+    return { n: n, rf: rf, rfName: RT ? RT.rfName : '', vol: n >= 15 ? vol : null, beta: n >= 20 && vb ? cov / vb : null,
+      /* media ARITMÉTICA anualizada, la misma de Desempeño (antes aquí se usaba la geométrica y los dos Sharpe no coincidían) */
+      sharpe: n >= 60 && vol ? (mean * ppy - rf) / vol : null, /* con menos de ~3 meses el Sharpe es ruido: no se reporta */
       maxDD: mdd, ddPeak: dates[mp], ddTrough: dates[mt],
       best: best >= 0 ? { date: dates[idx[best]], r: r[best] } : null, worst: worst >= 0 ? { date: dates[idx[worst]], r: r[worst] } : null,
       upDays: r.filter(function (x) { return x > 0; }).length };
   }
   /* contribución por activo en (s, e]: misma fórmula que Desempeño, con fin arbitrario. Σ contribuciones = TWR (exacto). */
   function contribs(L, pf, s, e) {
-    var ctx = PD.calc.context(T, L, pf), acc = PD.calc.perAsset(ctx), V = L.V, F = L.F, g = C.twrSeries(V, F, s), keys = Object.keys(acc), out = [], t;
+    /* moneda real de cada activo (EUR, GBP… por su lc) y lo que se movió frente a la base en (s, e]: el rendimiento "en su moneda"
+       se obtiene quitando ESE movimiento. Antes se dividía entre el del dólar/peso a todo lo que pareciera de EE. UU.: en base USD,
+       VOO "subió 24 %" cuando subió 10.5 %. */
+    var ccyOf = {}, Bb = T.base || 'MXN'; (L.parts || [L]).forEach(function (P) { (P.held || []).forEach(function (h) { ccyOf[h.ticker] = h.lc && h.lc !== h.ccy ? h.lc : h.ccy; }); });
+    function fxMove(c) { return !c || c === Bb || !T.rate ? 0 : T.rate(c, e) / T.rate(c, s) - 1; }
+    var ctx = PD.calc.context(T, L, pf), acc = PD.calc.perAsset(ctx), V = L.V, F = L.F, g = C.twrSeries(V, F, s), out = [], t;
+    if (PD.calc.cashAcc) { var cs = PD.calc.cashAcc(ctx, acc); acc = Object.assign({}, acc); acc[cs.tk] = cs; } /* así Σ contribuciones = TWR (efectivo en otra moneda) */
+    var keys = Object.keys(acc);
     var fxe = fxEffects(L, s, e);
     keys.forEach(function (k) {
       var o = acc[k], c = 0, w = 0, n = 0, pnl = 0, flow = 0, div = 0;
       for (t = s + 1; t <= e; t++) {
-        var den = V[t - 1] + F[t]; if (!(den > 0)) continue; var num = o.val[t] - o.val[t - 1] - o.flow[t] + o.div[t];
+        var den = C.den(V, F, t); if (!(den > 0)) continue; var num = o.val[t] - o.val[t - 1] - o.flow[t] + o.div[t];
         c += g[t - 1 - s] / 100 * num / den; w += o.val[t - 1] / den; n++; pnl += num; flow += o.flow[t]; div += o.div[t];
       }
-      var wb = n ? w / n : 0; if (Math.abs(c) < 1e-9 && wb < 1e-6) return;
-      out.push({ ticker: k, name: o.name, cls: o.cls || '', c: c, w: wb, pnl: pnl, fxPnl: fxe[k] || 0, div: div, flow: flow, vStart: o.val[s], vEnd: o.val[e],
+      var wb = n ? w / n : 0; if (Math.abs(c) < 1e-9 && wb < 1e-6) return; if (o.cash && Math.abs(c) < 5e-6) return;
+      out.push({ ticker: k, name: o.name, cls: o.cls || '', cash: !!o.cash, foreign: !!ccyOf[k] && ccyOf[k] !== Bb, fxR: fxMove(ccyOf[k]), c: c, w: wb, pnl: pnl, fxPnl: fxe[k] || 0, div: div, flow: flow, vStart: o.val[s], vEnd: o.val[e],
         ret: o.val[s] > 1 && Math.abs(flow) < 1 ? (o.val[e] + div) / o.val[s] - 1 : (wb > 1e-4 ? c / wb : null), closed: o.val[e] < 0.005 });
     });
     out.sort(function (a, b) { return b.c - a.c; });
@@ -140,10 +157,10 @@
     var mec = '';
     if (x.ret != null && mkt) {
       /* se compara en la MISMA moneda: el activo en dólares contra su mercado en dólares; el peso se cuenta aparte */
-      var usdA = Math.abs(x.fxPnl) > 0.5 || /EE\. UU\.|ETF|Cripto/.test(cls), loc = usdA && fxR ? (1 + x.ret) / (1 + fxR) - 1 : x.ret, diff = loc - mkt.r;
+      var usdA = x.foreign != null ? x.foreign : (Math.abs(x.fxPnl) > 0.5 || /EE\. UU\.|ETF|Cripto/.test(cls)), fr = x.fxR != null ? x.fxR : fxR, loc = usdA && fr ? (1 + x.ret) / (1 + fr) - 1 : x.ret, diff = loc - mkt.r;
       mec = x.ticker + ' ' + (loc >= 0 ? 'subió ' : 'bajó ') + pct(Math.abs(loc)).replace('+', '') + (usdA ? ' en su moneda' : '') + '; ' + mkt.name + ' se movió ' + pct(mkt.r) + '. ' +
         (Math.abs(diff) < 0.02 ? 'Se movió con su mercado.' : diff > 0 ? 'Le fue mejor que a su mercado por ' + pts(diff * 100).replace('+', '') + '.' : 'Le fue peor que a su mercado por ' + pts(diff * 100).replace('−', '') + '.');
-      if (Math.abs(x.fxPnl) > 0.15 * Math.abs(x.pnl) && Math.abs(x.fxPnl) > 500) mec += ' El tipo de cambio ' + (x.fxPnl > 0 ? 'sumó ' : 'restó ') + money(Math.abs(x.fxPnl)) + ' de ese resultado.';
+      if (Math.abs(x.fxPnl) > 0.15 * Math.abs(x.pnl) && Math.abs(x.fxPnl) > 500 * MXB()) mec += ' El tipo de cambio ' + (x.fxPnl > 0 ? 'sumó ' : 'restó ') + money(Math.abs(x.fxPnl)) + ' de ese resultado.';
     } else mec = x.closed ? 'Se vendió dentro del periodo.' : '';
     var impacto = smoney(x.pnl) + ' en el periodo: ' + pts(x.c * 100) + ' del rendimiento del portafolio (pesaba en promedio ' + nf1.format(x.w * 100) + ' %).';
     var up = upcomingFor(x.ticker, asOf, 21), div = null;
@@ -170,26 +187,44 @@
     var P = pfObj(pf); if (!P) return null;
     if (typeof per === 'string') per = periodById(per); if (!per) per = periodById('1m');
     var L = M.ledger(P), s = per.s, e = per.e, V = L.V, F = L.F, asOf = dates[LAST], isRecent = e === LAST;
-    var bench = C.benchOf(T, L.benchmark), b = bench.a, twr = C.twr(V, F, s, e), bret = b[e] / b[s] - 1;
+    /* la referencia arranca cuando el portafolio tiene dinero (como en el Inicio): comparar 10 meses de portafolio contra 12 de
+       S&P 500 no es una comparación */
+    var bst = s; while (bst < e && !(V[bst] > 0)) bst++;
+    var bench = C.benchOf(T, L.benchmark), b = bench.a, twr = C.twr(V, F, s, e), bret = b[e] / b[bst] - 1;
     var dep = 0, wd = 0, divs = [], tx = [], sells = [], buys = [];
     L.events.forEach(function (ev) {
       if (!(ev.idx > s && ev.idx <= e)) return;
       if (ev.t === 'dep') dep += ev.mxn; else if (ev.t === 'wd') wd += ev.mxn; else if (ev.t === 'div') divs.push(ev); else if (ev.t === 'sell') sells.push(ev); else if (ev.t === 'buy') buys.push(ev);
       tx.push(ev);
     });
-    var net = 0, wsum = 0; for (var t = s + 1; t <= e; t++) { net += F[t]; wsum += F[t] * (e - t) / (e - s); }
+    /* Dietz modificado con la convención del libro: la aportación del día t trabaja desde que abre (e − t + 1 sesiones) y el retiro
+       hasta que cierra (e − t). Antes ambos pesaban (e − t), como si todo llegara al cierre */
+    var net = 0, wsum = 0; for (var t = s + 1; t <= e; t++) { var din = F.dep ? F.dep[t] : Math.max(0, F[t]), dout = din - F[t]; net += F[t]; wsum += (din * (e - t + 1) - dout * (e - t)) / (e - s); }
     var gain = V[e] - V[s] - net, mdietz = V[s] + wsum > 0 ? gain / (V[s] + wsum) : null;
-    var realized = 0; sells.forEach(function (sv) { var cost = 0; L.events.forEach(function (bv) { if (bv.t === 'buy' && bv.closed && bv.tk === sv.tk) cost += bv.mxn; }); realized += sv.mxn - cost; });
+    /* ganancia realizada de las ventas del periodo a costo promedio móvil, repitiendo TODO el libro de cada portafolio (el costo
+       viene de compras anteriores al periodo). Antes se buscaban compras marcadas .closed, que en producción no existen: el costo
+       quedaba en 0 y el 100 % de cada venta contaba como ganancia, aunque hubiera sido pérdida. Los ajustes salen a su costo. */
+    var realized = 0;
+    (L.parts || [L]).forEach(function (Lp) {
+      var pos = {};
+      Lp.events.forEach(function (ev) {
+        if (!ev.tk || (ev.t !== 'buy' && ev.t !== 'sell')) return; var o = pos[ev.tk] || (pos[ev.tk] = { q: 0, c: 0 });
+        if (ev.t === 'buy') { o.q += ev.qty; o.c += ev.mxn; return; }
+        var f = o.q > 0 ? Math.min(1, ev.qty / o.q) : 0, cb = o.c * f;
+        if (ev.idx > s && ev.idx <= e && !ev.adj) realized += ev.mxn - cb;
+        o.c -= cb; o.q -= ev.qty;
+      });
+    });
     var crypto = L.rows.length > 0 && L.rows.every(function (r) { return /Cripto/.test(r.cls); });
     var risk = windowRisk(V, F, b, s, e, crypto), contrib = contribs(L, P, s, e), mkts = marketsCtx(s, e);
     var fxE = 0; contrib.forEach(function (c) { fxE += c.fxPnl; });
     var fx = { start: fxs[s], end: fxs[e], r: fxs[e] / fxs[s] - 1, effect: fxE };
     var compS = composition(L, P, s), compE = composition(L, P, e);
     var K = { vStart: V[s], vEnd: V[e], deposits: dep, withdrawals: wd, netFlows: net, gain: gain, twr: twr, mwr: mdietz, bench: bret, benchName: bench.name || L.benchmark, excess: twr - bret,
-      dividends: divs.reduce(function (a, x) { return a + x.mxn; }, 0), realized: realized, cashEnd: L.cashAt ? L.cashAt[e] : 0, annualized: (e - s) >= 252 ? twr : null };
-    var pos = contrib.filter(function (x) { return x.c * 100 >= 0.25; }).slice(0, 3), neg = contrib.filter(function (x) { return x.c * 100 <= -0.25; }).slice(-3).reverse();
+      dividends: divs.reduce(function (a, x) { return a + x.mxn; }, 0), realized: realized, cashEnd: L.cashAt ? L.cashAt[e] : 0, annualized: annualOf(twr, s, e) };
+    var pos = contrib.filter(function (x) { return !x.cash && x.c * 100 >= 0.25; }).slice(0, 3), neg = contrib.filter(function (x) { return !x.cash && x.c * 100 <= -0.25; }).slice(-3).reverse();
     var g = C.twrSeries(V, F, s), series = { dates: [], value: [], index: [], bench: [] };
-    for (var k = 0; k <= e - s; k++) { series.dates.push(dates[s + k]); series.value.push(V[s + k]); series.index.push(g[k]); series.bench.push(b[s + k] / b[s] * 100); }
+    for (var k = 0; k <= e - s; k++) { series.dates.push(dates[s + k]); series.value.push(V[s + k]); series.index.push(g[k]); series.bench.push(b[Math.max(s + k, bst)] / b[bst] * 100); }
     var name = isTodos(P) ? 'Todos los portafolios' : P.name;
     var dv = M.dividends(P), nextDiv = dv.projected.filter(function (x) { return x.date <= addDays(asOf, 45); });
     return {
@@ -200,14 +235,14 @@
       composition: { start: compS, end: compE }, fx: fx, markets: mkts,
       activity: { count: tx.length, deposits: dep, withdrawals: wd, buys: buys.length, sells: sells.length, dividends: divs.map(function (x) { return { date: x.date, ticker: x.tk, amount: x.mxn }; }), events: tx },
       upcoming: { dividends: nextDiv, earnings: contrib.reduce(function (a, x) { return a.concat(upcomingFor(x.ticker, asOf, 30)); }, []) },
-      highlights: highlights(K, risk, compS, mkts, contrib, fx),
+      highlights: highlights(K, risk, compS, mkts, contrib.filter(function (x) { return !x.cash; }), fx),
       footnotes: [
         'Rendimiento ponderado por tiempo (TWR): encadena los rendimientos diarios y quita el efecto de cuándo aportaste o retiraste.',
         'Ganancia = valor final − valor inicial − aportaciones netas del periodo. Incluye dividendos, lo realizado y el tipo de cambio.',
         'Rendimiento ponderado por dinero: Dietz modificado del periodo; sí refleja el momento de tus aportaciones.',
         'Contribución: lo que cada posición aportó al TWR, en puntos; la suma de todas es el TWR.',
         'Efecto del ' + FXW().n + ': la parte del resultado de tus posiciones en ' + FXW().pl + ' que viene del ' + FXW().pair + ', a precio en ' + FXW().pl + ' de cada día.',
-        'Volatilidad anualizada con ' + (crypto ? '365' : '252') + ' días; el Sharpe solo se reporta con 60 sesiones o más (tasa libre de riesgo ' + nf2.format(M.A.rf * 100) + ' %).',
+        'Volatilidad anualizada según el tiempo que cubre el periodo (días naturales ÷ 365, igual en cripto y en bolsa); el Sharpe solo se reporta con 60 sesiones o más (tasa libre de riesgo ' + nf2.format(risk.rf * 100) + ' %' + (risk.rfName ? ', ' + risk.rfName : '') + ', promedio de la vigente en el periodo).',
         (window.CAMPO_REAL ? 'Este informe describe lo que pasó con tus datos; no es una recomendación de inversión.' : 'Datos de muestra. Este informe describe lo que pasó; no es una recomendación de inversión.')
       ]
     };
@@ -233,7 +268,7 @@
         d: comp.top ? comp.top.ticker + ' pesa ' + nf0.format(comp.top.w * 100) + ' %; tu portafolio se comporta como ' + nf1.format(comp.effN) + ' posiciones iguales.' : '' },
       { id: 'ref', k: 'Frente a ' + (bench.name || L.benchmark) + ', 1 mes', v: Math.abs(m1 - bm1) < 0.0025 ? 'A la par' : m1 > bm1 ? 'Por delante' : 'Por detrás', tone: 'flat', d: 'Tú ' + pct(m1) + ', tu referencia ' + pct(bm1) + '.' }
     ];
-    var top = contrib.slice().sort(function (a, c) { return Math.abs(c.c) - Math.abs(a.c); }).slice(0, 2);
+    var top = contrib.filter(function (x) { return !x.cash; }).sort(function (a, c) { return Math.abs(c.c) - Math.abs(a.c); }).slice(0, 2);
     var held = {}; L.rows.forEach(function (r) { held[r.ticker] = r; });
     var news = (D.news || []).filter(function (n) { return held[n.ticker]; }).slice(0, 3).map(function (n) { return { ticker: n.ticker, title: n.title, source: n.source, kind: n.kind, mins: n.mins }; });
     var earn = ((D.events && D.events.earnings) || []).filter(function (x) { return held[x.t] && x.off <= 14; }).map(function (x) { return { kind: 'Resultados', ticker: x.t, date: addDays(asOf, x.off), when: x.when, off: x.off }; });
@@ -249,7 +284,7 @@
       var nw = newsFor(x.ticker)[0];
       return x.ticker + ' ' + (x.c >= 0 ? 'sumó ' : 'restó ') + pts(Math.abs(x.c * 100)).replace('+', '') + ' (' + smoney(x.pnl) + ')' + (nw ? '; en las noticias: «' + nw.title + '»' : '') + '.';
     }).join(' ');
-    if (comp.usdShare > 0.15 && Math.abs(fxE) > 300) exp += ' El ' + FXW().n + ' ' + (fx.r >= 0 ? 'subió ' : 'bajó ') + pct(Math.abs(fx.r)).replace('+', '') + ' frente ' + FXW().vs + ' y eso ' + (fxE >= 0 ? 'sumó ' : 'restó ') + money(Math.abs(fxE)) + ' a tus posiciones en ' + FXW().pl + '.';
+    if (comp.usdShare > 0.15 && Math.abs(fxE) > 300 * MXB()) exp += ' El ' + FXW().n + ' ' + (fx.r >= 0 ? 'subió ' : 'bajó ') + pct(Math.abs(fx.r)).replace('+', '') + ' frente ' + FXW().vs + ' y eso ' + (fxE >= 0 ? 'sumó ' : 'restó ') + money(Math.abs(fxE)) + ' a tus posiciones en ' + FXW().pl + '.';
     var viene = ahead.length ? ahead.map(function (a) {
       var when = a.off === 0 ? 'hoy' : a.off === 1 ? 'mañana' : 'el ' + dShort(a.date);
       return a.kind === 'Resultados' ? a.ticker + ' reporta resultados ' + when : a.kind === 'Dato económico' ? a.name + ' (' + a.country + ') ' + when : 'Dividendo estimado de ' + a.ticker + ' ' + when + ' (≈ ' + money(a.amount) + ')';

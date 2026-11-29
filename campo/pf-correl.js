@@ -37,7 +37,9 @@
         if (!(q > 1e-9)) return;
         var f = h.ccy === 'USD', val = q * h.path[LAST] * (T.rate ? T.rate(h.ccy) : (f ? fxs[LAST] : 1)), o = by[h.ticker];
         if (!o) {
-          var p = new Float64Array(TOT); for (var t = 0; t < TOT; t++) p[t] = h.path[t] * (f ? fxs[t] : 1);
+          /* a la moneda de la vista con el TC de CADA fecha (T.rate), igual que val: fxs es el TC de la moneda "de fuera", que con
+             base USD es el MXN/USD, así que en esa base los activos en dólares se multiplicaban por ~0.05 y los de pesos quedaban sin convertir */
+          var p = new Float64Array(TOT); for (var t = 0; t < TOT; t++) p[t] = h.path[t] * (T.rate ? T.rate(h.ccy, t) : (f ? fxs[t] : 1));
           o = by[h.ticker] = { tk: h.ticker, name: h.ticker, cls: '', ccy: h.ccy, p: p, v: 0 }; list.push(o);
         }
         o.v += val;
@@ -82,7 +84,13 @@
     for (i = 0; i < n; i++) sumWS += w[i] * sg[i];
     for (i = 0; i < n; i++) { Sw[i] = 0; for (j = 0; j < n; j++) Sw[i] += w[j] * (M[i][j].r == null ? 0 : M[i][j].r) * sg[i] * sg[j]; varP += w[i] * Sw[i]; }
     var sigP = Math.sqrt(Math.max(0, varP)), avgS = pairs.length ? sc / pairs.length : null, avgW = sw > 0 ? sws / sw : null;
-    var score = avgS == null ? null : Math.round((1 - Math.max(0, avgS)) * 100);
+    /* score desde el ratio de diversificación: la correlación promedio que IMPLICA la volatilidad real del portafolio, con cada par
+       ponderado por w_i·σ_i·w_j·σ_j: ρ* = [(σp ÷ Σwσ)² − H] ÷ (1 − H), H = Σ(wσ)² ÷ (Σwσ)². Cuenta los pesos, las volatilidades y las
+       coberturas (ρ < 0 suma). Antes era el promedio SIMPLE de los pares, sin pesos y con las negativas en cero: un 1 % en un activo
+       pesaba lo mismo que un 60 %. */
+    var Hh = 0; for (i = 0; i < n; i++) Hh += Math.pow(w[i] * sg[i], 2); Hh = sumWS > 0 ? Hh / (sumWS * sumWS) : 1;
+    var rhoImp = sumWS > 0 && sigP > 0 && 1 - Hh > 1e-9 && pairs.length ? (Math.pow(sigP / sumWS, 2) - Hh) / (1 - Hh) : null;
+    var score = rhoImp == null ? null : Math.round(clamp(1 - rhoImp, 0, 1) * 100);
     var byR = pairs.slice().sort(function (x, y) { return y.r - x.r; });
     var byAbs = pairs.slice().sort(function (x, y) { return Math.abs(y.r) - Math.abs(x.r); });
     var rhoP = [], rhoB = [], rc = [];
@@ -92,7 +100,7 @@
       rhoB.push(corr(A.ret[i], A.bench.r, s));
       rc.push({ i: i, weight: w[i] * 100, risk: varP > 0 ? w[i] * Sw[i] / varP * 100 : 0, sigmaAnn: sg[i] * ANN * 100 });
     }
-    return { s: s, n: n, W: LAST - s, N: pairs.length ? minN : 0, M: M, sg: sg, w: w, pairs: pairs, partial: partial, avgS: avgS, avgW: avgW, score: score,
+    return { s: s, n: n, W: LAST - s, N: pairs.length ? minN : 0, M: M, sg: sg, w: w, pairs: pairs, partial: partial, avgS: avgS, avgW: avgW, rhoImp: rhoImp, score: score,
       scoreLbl: score == null ? '—' : score >= 70 ? 'Bien diversificado' : score >= 45 ? 'Diversificación media' : 'Concentrado / correlacionado',
       sumWS: sumWS, sigP: sigP, dr: sigP > 0 ? sumWS / sigP : null, volP: sigP * ANN * 100, volNo: sumWS * ANN * 100,
       saving: sumWS > 0 ? Math.max(0, (1 - sigP / sumWS) * 100) : 0, hi: byR[0] || null, lo: byR[byR.length - 1] || null, top: byAbs.slice(0, 6), rhoP: rhoP, rhoB: rhoB, rc: rc };
@@ -156,7 +164,7 @@
     /* ---------- bloque 1: resumen de diversificación ---------- */
     var cardDefs = [
       { k: 'avw', name: 'Correlación promedio ponderada', tip: 'Promedio de las correlaciones de todos los pares, cada par ponderado por el peso de sus dos activos. Rango −1 a +1; menor es mejor.' },
-      { k: 'scr', name: 'Score de diversificación', tip: 'De 0 a 100 a partir de la correlación promedio simple de los pares: 100 si no hay correlación positiva.' },
+      { k: 'scr', name: 'Score de diversificación', tip: 'De 0 a 100: 100 × (1 − la correlación promedio que implica la volatilidad real del portafolio, con cada par ponderado por su peso y su volatilidad). Las coberturas suman; 100 si en conjunto no hay correlación positiva.' },
       { k: 'dr', name: 'Ratio de diversificación', tip: 'Suma ponderada de las volatilidades de cada activo ÷ volatilidad del portafolio. 1× = sin beneficio; más alto, más diversificado.' },
       { k: 'hi', name: 'Par más correlacionado', tip: 'El par con la correlación más alta. Un valor alto indica comportamiento muy parecido y posible redundancia.' },
       { k: 'lo', name: 'Par menos correlacionado', tip: 'El par con la correlación más baja: el que más aporta a diversificar.' }];
@@ -168,7 +176,8 @@
         ['Peso w<sub>i</sub> = valor actual de la posición ÷ valor de las ' + n + ' posiciones'],
         ['ρ̄<sub>pond</sub> = Σ<sub>i&lt;j</sub> w<sub>i</sub>w<sub>j</sub>ρ<sub>ij</sub> ÷ Σ<sub>i&lt;j</sub> w<sub>i</sub>w<sub>j</sub>'],
         ['Promedio ponderado de pares', S.avgW == null ? '—' : fR(S.avgW)], ['Promedio simple de pares (' + S.pairs.length + ')', S.avgS == null ? '—' : fR(S.avgS)],
-        ['Score = 100 × (1 − máx[0, promedio simple])', S.score == null ? '—' : S.score + ' / 100'],
+        ['ρ* = [(σ<sub>p</sub> ÷ Σ w<sub>i</sub>σ<sub>i</sub>)² − H] ÷ (1 − H) · H = Σ (w<sub>i</sub>σ<sub>i</sub>)² ÷ (Σ w<sub>i</sub>σ<sub>i</sub>)²', S.rhoImp == null ? '—' : fR(S.rhoImp)],
+        ['Score = 100 × (1 − ρ*), entre 0 y 100', S.score == null ? '—' : S.score + ' / 100'],
         ['σ<sub>p</sub> = √(Σ<sub>i</sub>Σ<sub>j</sub> w<sub>i</sub>w<sub>j</sub>ρ<sub>ij</sub>σ<sub>i</sub>σ<sub>j</sub>) · σ<sub>i</sub> diaria del periodo'],
         ['Σ w<sub>i</sub>σ<sub>i</sub> (anualizada, √252)', fN(S.volNo, 1) + ' %'], ['σ<sub>p</sub> (anualizada, √252)', fN(S.volP, 1) + ' %'],
         ['Ratio = Σ w<sub>i</sub>σ<sub>i</sub> ÷ σ<sub>p</sub>', S.dr == null ? '—' : fN(S.dr, 2) + '×', 'res'],

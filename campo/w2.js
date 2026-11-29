@@ -54,14 +54,35 @@
     var m = ok(src);
     return { id: id, name: name, val: m ? m.last : null, chg: m && isFinite(m.chg) ? m.chg : null, dec: dec, unit: unit, spark: m && m.spark && m.spark.length > 1 ? m.spark : null, rule: rule, tag: tag };
   }
+  /* Cortes RELATIVOS al último año de cada indicador (percentiles 25 y 75 de sus cierres diarios), no números fijos: "VIX 15/25",
+     "USD/MXN 18/20" o "WTI 60/80" pierden sentido cuando cambia el régimen. En el oro, el cambio del día contra 1.5 desviaciones de
+     sus cambios diarios del año. Sin historia suficiente (menos de 60 cierres) no se etiqueta. */
+  function qtl(s, q) { var p = (s.length - 1) * q, i = Math.floor(p); return s[i] + (s[Math.min(i + 1, s.length - 1)] - s[i]) * (p - i); }
+  function histOf(src) { var h = src && src.hist; return h ? Array.prototype.filter.call(h, function (v) { return isFinite(v) && v > 0; }) : []; }
+  function bands(src, dec, unit, lo, mid, hi) {
+    var h = histOf(src).sort(function (a, b) { return a - b; });
+    if (h.length < 60) return ['Sin historia suficiente para ubicarlo en su rango del último año', function () { return ''; }];
+    var p25 = qtl(h, 0.25), p75 = qtl(h, 0.75), f = function (v) { return fmtNum(v, dec) + unit; };
+    return ['Frente a su último año · menor a ' + f(p25) + ' (percentil 25): ' + lo.toLowerCase() + ' · ' + f(p25) + ' a ' + f(p75) + ': ' + mid.toLowerCase() + ' · mayor a ' + f(p75) + ' (percentil 75): ' + hi.toLowerCase(),
+      function (v) { return v < p25 ? lo : v <= p75 ? mid : hi; }];
+  }
+  function moveBands(src) {
+    var h = histOf(src), r = [], i; for (i = 1; i < h.length; i++) r.push((h[i] / h[i - 1] - 1) * 100);
+    if (r.length < 60) return ['Sin historia suficiente para comparar el movimiento del día', function () { return ''; }];
+    var m = 0; r.forEach(function (x) { m += x; }); m /= r.length; var v = 0; r.forEach(function (x) { v += (x - m) * (x - m); }); var cut = 1.5 * Math.sqrt(v / (r.length - 1));
+    return ['Cambio del día de +' + fmtNum(cut, 1) + ' % o más (1.5 desviaciones de sus cambios del último año): demanda de refugio · de −' + fmtNum(cut, 1) + ' % o menos: salida de refugio · en medio: sin sobresaltos',
+      function (v2, c) { return c >= cut ? 'Demanda de refugio' : c <= -cut ? 'Salida de refugio' : 'Sin sobresaltos'; }];
+  }
+  function rowB(id, name, src, dec, unit, b) { return row(id, name, src, dec, unit, b[0], b[1]); }
   var MACRO = (function () {
+    var vix = xm('VIX'), dxy = xm('Índice dólar (DXY)'), us10 = mk('Bono 10a EE. UU.'), wti = xm('Petróleo WTI'), gold = mk('Oro'), fx = mk('USD/MXN');
     return [
-      row('vix', 'VIX', xm('VIX'), 1, '', 'VIX menor a 15: volatilidad baja · 15 a 25: normal · mayor a 25: tensión', sig([[function (v) { return v < 15; }, 'Volatilidad baja'], [function (v) { return v <= 25; }, 'Normal'], [function () { return true; }, 'Tensión']])),
-      row('dxy', 'Índice dólar (DXY)', xm('Índice dólar (DXY)'), 2, '', 'DXY menor a 100: dólar débil · 100 a 105: estable · mayor a 105: dólar fuerte', sig([[function (v) { return v < 100; }, 'Dólar débil'], [function (v) { return v <= 105; }, 'Estable'], [function () { return true; }, 'Dólar fuerte']])),
-      row('us10', 'Bono 10a EE. UU.', mk('Bono 10a EE. UU.'), 2, ' %', 'Rendimiento menor a 3.5 %: bajo · 3.5 % a 4.5 %: moderado · mayor a 4.5 %: alto', sig([[function (v) { return v < 3.5; }, 'Rendimiento bajo'], [function (v) { return v <= 4.5; }, 'Moderado'], [function () { return true; }, 'Rendimiento alto']])),
-      row('wti', 'Petróleo WTI', xm('Petróleo WTI'), 2, '', 'WTI menor a 60 USD: barato · 60 a 80 USD: rango medio · mayor a 80 USD: caro', sig([[function (v) { return v < 60; }, 'Barato'], [function (v) { return v <= 80; }, 'Rango medio'], [function () { return true; }, 'Caro']])),
-      row('gold', 'Oro', mk('Oro'), 1, '', 'Cambio del día de +1 % o más: demanda de refugio · de −1 % o menos: salida de refugio · en medio: sin sobresaltos', sig([[function (v, c) { return c >= 1; }, 'Demanda de refugio'], [function (v, c) { return c <= -1; }, 'Salida de refugio'], [function () { return true; }, 'Sin sobresaltos']])),
-      row('fx', 'USD/MXN', mk('USD/MXN'), 2, '', 'USD/MXN menor a 18: peso fuerte · 18 a 20: rango habitual · mayor a 20: peso débil', sig([[function (v) { return v < 18; }, 'Peso fuerte'], [function (v) { return v <= 20; }, 'Rango habitual'], [function () { return true; }, 'Peso débil']]))
+      rowB('vix', 'VIX', vix, 1, '', bands(vix, 1, '', 'Volatilidad baja', 'Normal', 'Tensión')),
+      rowB('dxy', 'Índice dólar (DXY)', dxy, 2, '', bands(dxy, 2, '', 'Dólar débil', 'Estable', 'Dólar fuerte')),
+      rowB('us10', 'Bono 10a EE. UU.', us10, 2, ' %', bands(us10, 2, ' %', 'Rendimiento bajo', 'Moderado', 'Rendimiento alto')),
+      rowB('wti', 'Petróleo WTI', wti, 2, '', bands(wti, 2, ' USD', 'Barato', 'Rango medio', 'Caro')),
+      rowB('gold', 'Oro', gold, 1, '', moveBands(gold)),
+      rowB('fx', 'USD/MXN', fx, 2, '', bands(fx, 2, '', 'Peso fuerte', 'Rango habitual', 'Peso débil'))
     ];
   })();
   function sparkSvg(arr, w, hh, cls) {

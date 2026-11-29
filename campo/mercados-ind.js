@@ -106,10 +106,13 @@
     return { k: kk, d: sma(kk, d) };
   }
 
-  function vwap(high, low, close, volume, t) {
-    var out = nulls(close.length), pv = 0, vv = 0, day = null;
+  /* la sesión se reinicia con el DÍA DE LA BOLSA (su zona horaria), no el del navegador: en México o Asia el cambio de fecha local
+     a medianoche partía una sesión intradía de Nueva York en dos */
+  function vwap(high, low, close, volume, t, tz) {
+    var out = nulls(close.length), pv = 0, vv = 0, day = null, fmt = null;
+    try { fmt = new Intl.DateTimeFormat('en-CA', { timeZone: tz || 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' }); } catch (e) { fmt = null; }
     for (var i = 0; i < close.length; i++) {
-      var dayKey = new Date(t[i]).toDateString();
+      var dayKey = fmt ? fmt.format(new Date(t[i])) : new Date(t[i]).toDateString();
       if (dayKey !== day) { day = dayKey; pv = 0; vv = 0; }
       if (!ok(high[i]) || !ok(low[i]) || !ok(close[i]) || !ok(volume[i])) continue;
       pv += (high[i] + low[i] + close[i]) / 3 * volume[i];
@@ -141,8 +144,8 @@
     },
     {
       key: 'vwap', label: 'VWAP (solo 1D y 5D)', group: 'Bandas', kind: 'overlay', intraday: true, colors: ['C'],
-      compute: function (bars) {
-        return { key: 'vwap', color: 'C', values: vwap(col(bars, 'h'), col(bars, 'l'), col(bars, 'c'), col(bars, 'v'), col(bars, 't')) };
+      compute: function (bars, tz) {
+        return { key: 'vwap', color: 'C', values: vwap(col(bars, 'h'), col(bars, 'l'), col(bars, 'c'), col(bars, 'v'), col(bars, 't'), tz) };
       }
     },
     {

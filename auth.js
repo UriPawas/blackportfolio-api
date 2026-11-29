@@ -41,6 +41,8 @@
   async function _2faApi(path, method, body) {
     const user = firebaseAuth.currentUser;
     if (!user) return { _status: 0, detail: "no_auth" };
+    /* la cuenta demo es de solo lectura en el servidor: no se intenta escribir su perfil (cada carga hacía PATCH → 403) */
+    if (method !== "GET" && path === "/account/profile" && isDemoEmail(user.email)) return { _status: 204, detail: "demo_readonly" };
     let idToken;
     try { idToken = await user.getIdToken(); }
     catch { return { _status: 0, detail: "no_token" }; }

@@ -69,6 +69,10 @@ button.who:active { transform: scale(0.97); }
 .st-row-l b { display: block; font-weight: 500; }
 .st-row-l > span { display: block; font-size: 13.5px; color: var(--text-3); margin-top: 1px; }
 .st-row-r { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+/* retención de dividendos: un campo corto de porcentaje, alineado a la derecha como las cifras */
+.st-wh { display: inline-flex; align-items: center; gap: 6px; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.st-wh input { width: 5.5em; min-height: 36px; padding: 6px 10px; text-align: right; font: inherit; color: var(--text); background: var(--s2); border: 1px solid var(--line); border-radius: var(--r-sm); }
+.st-wh input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .st-note { font-size: 13.5px; color: var(--text-3); margin-top: 12px; }
 .st-note[data-k="warn"] { color: var(--text-2); }
 .st-sub { font-size: 13.5px; color: var(--text-3); }

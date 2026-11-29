@@ -63,7 +63,7 @@
   /* motor: la distribución depende de (meta, plazo, parte, pesos de hoy) y `when` del aporte; pAt(c) sirve para cualquier aporte */
   var engCache = {}, engN = 0;
   function engine(inp, g, real) {
-    var start = g.share / 100 * inp.value, key = inp.id + '|' + g.target + '|' + g.years + '|' + g.monthly + '|' + Math.round(start) + '|' + (real ? 1 : 0);
+    var start = g.share / 100 * inp.value, key = inp.uid + '|' + g.target + '|' + g.years + '|' + g.monthly + '|' + Math.round(start) + '|' + (real ? 1 : 0);
     if (engCache[key]) return engCache[key];
     if (++engN > 40) { engCache = {}; engN = 0; }
     return (engCache[key] = CM.goal(inp, { target: g.target, years: g.years, monthly: g.monthly, real: real, start: start }));

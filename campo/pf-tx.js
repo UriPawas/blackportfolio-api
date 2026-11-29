@@ -8,7 +8,7 @@
   var doc = typeof document !== 'undefined' ? document : null;
   var rmq = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : { matches: false };
   var EXPO = 'cubic-bezier(0.23, 1, 0.32, 1)';
-  var TYPES = { dep: 'Aportación', buy: 'Compra', sell: 'Venta', div: 'Dividendo', wd: 'Retiro' };
+  var TYPES = { dep: 'Aportación', buy: 'Compra', sell: 'Venta', div: 'Dividendo', wd: 'Retiro', fxc: 'Cambio de moneda' };
   var CHIPS = [['all', 'Todos'], ['dep', 'Aportaciones'], ['buy', 'Compras'], ['sell', 'Ventas'], ['div', 'Dividendos'], ['wd', 'Retiros']];
   var MESL = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
   var MESC = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
@@ -35,8 +35,9 @@
   function slugOf(s) { return String(s || 'portafolio').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'portafolio'; }
 
   function norm(ev, k, saved) {
+    var fxc = ev.t === 'fxc'; /* revaluación del efectivo al cambiar la moneda del portafolio: su signo va en el importe */
     return { t: ev.t, date: ev.date, tk: ev.tk || '', name: ev.name || ev.tk || '', qty: +ev.qty || 0, px: +ev.px || 0,
-      ccy: ev.ccy || '', fx: ev.fx, mxn: +ev.mxn || 0, sign: signOf(ev.t), saved: saved, k: k,
+      ccy: ev.ccy || '', fx: ev.fx, mxn: fxc ? Math.abs(+ev.mxn || 0) : +ev.mxn || 0, sign: fxc ? ((+ev.mxn || 0) < 0 ? -1 : 1) : signOf(ev.t), saved: saved, k: k,
       user: !!ev.user, real: !!ev.real, pf: ev.pf, uid: ev.uid, auto: !!ev.auto, note: ev.note || '' };
   }
 

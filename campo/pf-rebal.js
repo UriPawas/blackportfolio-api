@@ -67,7 +67,7 @@
     var order = as.map(function (a, i) { return i; }).sort(function (a, b) { return as[b].w - as[a].w; }); /* orden fijo del bloque de deriva */
     var curW = as.map(function (a) { return a.w; });
     var custom = curW.map(function (w) { return Math.round(w * 1000) / 10; }); /* % con un decimal; arranca en los pesos de hoy */
-    var S = { sel: byId[DEFAULT_SEL] ? DEFAULT_SEL : TG[1].id, mode: 'full', extra: 0, minTrade: 500 };
+    var S = { sel: byId[DEFAULT_SEL] ? DEFAULT_SEL : TG[1].id, mode: 'full', extra: 0, minTrade: Math.max(1, Math.round(500 * (T.rate ? T.rate('MXN') : 1))) }; /* 500 pesos en la moneda de la vista */
     var axis = 0.1, R = null;
     (function () { var mx = 0; TG.forEach(function (t) { for (var i = 0; i < k; i++) mx = Math.max(mx, t.w[i]); }); curW.forEach(function (w) { mx = Math.max(mx, w); }); axis = Math.min(1, Math.max(0.1, Math.ceil(mx * 10 + 0.0001) / 10)); })();
 

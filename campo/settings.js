@@ -185,8 +185,25 @@
       card('stH-ccy', 'Moneda de los totales', null, row('Inicio y lista de portafolios', 'Los totales consolidados se muestran en <span data-base>' + esc(ccyNow()) + '</span>. Cada portafolio conserva la suya.', '<div id="stCcy"></div>')) +
       /* restablecer vive en el modo de edición del Inicio (donde se ve el resultado); aquí solo se llega a él */
       card('stH-inicio', 'Inicio', null,
-        row('Widgets del Inicio', 'Muévelos, quítalos o vuelve a un preajuste desde «Editar inicio».', cbtn('homeEdit', 'Editar el Inicio', 'btn-secondary btn-sm')));
+        row('Widgets del Inicio', 'Muévelos, quítalos o vuelve a un preajuste desde «Editar inicio».', cbtn('homeEdit', 'Editar el Inicio', 'btn-secondary btn-sm'))) +
+      /* retención de dividendos por tipo de activo (CampoModel.A.divWh): antes 10 % fijo a todo, también a las FIBRAs */
+      card('stH-wh', 'Retención de dividendos', 'Lo que se descuenta de cada dividendo en Dividendos y en las proyecciones. Depende de tu residencia fiscal; ajústalo a lo que te retiene tu casa de bolsa.',
+        whRows());
   }
+  function whRows() {
+    var M = window.CampoModel, A = M && M.A ? M.A.divWh : { mx: 0.1, fibra: 0.3, us: 0.2, intl: 0.2 };
+    return [['mx', 'Emisoras de la BMV', 'ISR de 10 % sobre el dividendo'], ['fibra', 'FIBRAs', '30 % sobre el resultado fiscal; el reembolso de capital no retiene'],
+      ['us', 'Estados Unidos', '10 % allá con W-8BEN + 10 % de ISR en México'], ['intl', 'Otros países', 'Referencia; varía según el tratado']].map(function (x) {
+      return row(x[1], x[2], '<label class="st-wh"><input type="number" inputmode="decimal" min="0" max="60" step="0.5" data-wh="' + x[0] + '" value="' + Math.round((A[x[0]] || 0) * 1000) / 10 + '" aria-label="Retención para ' + x[1] + ', en por ciento"> %</label>');
+    }).join('');
+  }
+  document.addEventListener('change', function (e) {
+    var el = e.target && e.target.closest ? e.target.closest('input[data-wh]') : null; if (!el) return;
+    var v = parseFloat(String(el.value).replace(',', '.')); if (!isFinite(v)) return; v = Math.max(0, Math.min(60, v)); el.value = v;
+    var M = window.CampoModel, key = (M && M.WH_KEY) || 'campo.divwh.v1', cur = {}; try { cur = JSON.parse(localStorage.getItem(key) || '{}') || {}; } catch (x) { }
+    cur[el.dataset.wh] = v / 100; try { localStorage.setItem(key, JSON.stringify(cur)); } catch (x) { }
+    try { window.dispatchEvent(new CustomEvent('campo:divwh')); } catch (x) { }
+  });
 
   function bDatos() {
     return backBtn() + ct('Datos y privacidad') +
