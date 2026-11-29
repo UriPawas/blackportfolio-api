@@ -571,6 +571,48 @@ def info(request: Request, symbol: str):
     except Exception as e:
         raise _safe_error(e)
 
+# ── Múltiplos de toda la cartera en una petición (radiografía de riesgo) ─────
+_FUND_CACHE = _TTLCache(maxsize=400, ttl=86400)  # 24 h
+_ALL_CACHES.append(_FUND_CACHE)
+_FUND_KEYS = {"pe": "trailingPE", "fpe": "forwardPE", "pb": "priceToBook", "roe": "returnOnEquity", "de": "debtToEquity",
+              "dy": "dividendYield", "beta": "beta", "sector": "sector", "industry": "industry", "type": "quoteType",
+              "ccy": "currency", "name": "shortName", "country": "country"}
+
+
+def _fund_symbol(sym: str) -> dict:
+    cached = _FUND_CACHE.get(sym)
+    if cached is not None:
+        return cached
+    try:
+        d = _INFO_CACHE.get(sym) or yf.Ticker(sym).info or {}
+    except Exception:
+        return {}
+    out = {}
+    for k, src in _FUND_KEYS.items():
+        v = d.get(src)
+        if isinstance(v, float) and v != v:
+            v = None
+        if v is not None and (isinstance(v, (int, float)) or isinstance(v, str)):
+            out[k] = v
+    if out:
+        _FUND_CACHE.set(sym, out)
+    return out
+
+
+@app.get("/api/fundamentals")
+@limiter.limit("6/minute")
+def fundamentals(request: Request, symbols: str = ""):
+    """{symbols: {SYM: {pe, fpe, pb, roe, de, dy, beta, sector, industry, type, ccy, name, country}}} (lo que Yahoo tenga)."""
+    syms = [s for s in dict.fromkeys(x.strip().upper() for x in (symbols or "").split(","))
+            if s and len(s) <= 20 and all(c.isalnum() or c in "^.-=_" for c in s)][:40]
+    res = {}
+    if syms:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=min(4, len(syms))) as pool:
+            res = dict(zip(syms, pool.map(_fund_symbol, syms)))
+    return {"symbols": res}
+
+
 @app.get("/api/financials/{symbol}")
 @limiter.limit("20/minute")
 def financials(request: Request, symbol: str):
@@ -2564,6 +2606,96 @@ def inflation(currency: str = "MXN"):
     return out
 
 
+# ── Índice de precios por divisa (poder adquisitivo real) ────────────────────
+# MXN: valor diario de las UDIS (SP68257), que siguen al INPC día a día. USD: IPC
+# mensual de EE. UU. (CPI-U, CUUR0000SA0) de la API pública v1 de la BLS, sin
+# llave; FRED (CPIAUCSL) de respaldo. Cada mes se fecha a su día 15. El cliente
+# interpola por fecha y, después del último dato, extrapola con la inflación
+# de los últimos 12 meses.
+_PI_CACHE = _TTLCache(maxsize=10, ttl=43200)       # 12 h
+_PI_FAIL_CACHE = _TTLCache(maxsize=10, ttl=3600)   # 1 h
+_ALL_CACHES.extend([_PI_CACHE, _PI_FAIL_CACHE])
+
+
+def _pi_usd():
+    try:
+        res = _HTTP_SESSION.get("https://api.bls.gov/publicAPI/v1/timeseries/data/CUUR0000SA0", headers={"User-Agent": "rates-client/1.0"}, timeout=(3, 8))
+        if res.status_code == 200:
+            data = ((res.json().get("Results") or {}).get("series") or [{}])[0].get("data") or []
+            pts = []
+            for d in data:
+                p = str(d.get("period") or "")
+                if p.startswith("M") and p != "M13":
+                    try:
+                        pts.append((f"{int(d['year']):04d}-{int(p[1:]):02d}-15", float(d["value"])))
+                    except (KeyError, ValueError):
+                        continue
+            pts.sort()
+            if len(pts) >= 13:
+                return {"points": pts, "label": "Índice de precios al consumidor de EE. UU. (BLS)", "freq": "M", "source": "bls"}
+    except Exception:
+        pass
+    try:
+        desde = _time_module.strftime("%Y-%m-%d", _time_module.gmtime(_time_module.time() - 800 * 86400))
+        res = _HTTP_SESSION.get("https://fred.stlouisfed.org/graph/fredgraph.csv", params={"id": "CPIAUCSL", "cosd": desde}, headers={"User-Agent": "rates-client/1.0"}, timeout=(3, 5))
+        if res.status_code == 200:
+            pts = []
+            for ln in res.text.strip().splitlines()[1:]:
+                f = ln.split(",")
+                if len(f) == 2 and f[1].strip() not in ("", "."):
+                    pts.append((f[0][:8] + "15", float(f[1])))
+            if len(pts) >= 13:
+                return {"points": pts, "label": "Índice de precios al consumidor de EE. UU. (FRED)", "freq": "M", "source": "fred"}
+    except Exception:
+        pass
+    return None
+
+
+@app.get("/api/price-index")
+def price_index(currency: str = "MXN", kind: str = ""):
+    """{currency, label, freq ('D' o 'M'), source, points: [[fecha ISO, valor]]} de unos dos años, o points vacío.
+    kind=inpc (solo MXN): el INPC mensual oficial de 12 años (SP1, fechado al día 1 de cada mes) para actualizar costos
+    fiscales; si la serie no responde o no es la esperada, las UDIS."""
+    cur = (currency or "MXN").strip().upper()[:3]
+    inpc = cur == "MXN" and (kind or "").lower() == "inpc"
+    key = cur + ("|inpc" if inpc else "")
+    cached = _PI_CACHE.get(key) or _PI_FAIL_CACHE.get(key)
+    if cached is not None:
+        return cached
+    got = None
+    if inpc:
+        hoy = _time_module.strftime("%Y-%m-%d", _time_module.gmtime())
+        ini = _time_module.strftime("%Y-%m-%d", _time_module.gmtime(_time_module.time() - 4400 * 86400))
+        b = _banxico("SP1", ini, hoy)
+        if b and "precios al consumidor" in b[0].lower() and len(b[1]) >= 24:
+            out = {"currency": cur, "label": "INPC (INEGI, vía Banxico)", "freq": "M", "source": "banxico-inpc", "points": [[d, v] for d, v in b[1]]}
+            _PI_CACHE.set(key, out)
+            return out
+        b = _banxico("SP68257", ini, hoy)
+        if b and "udi" in b[0].lower() and len(b[1]) > 300:
+            out = {"currency": cur, "label": "UDIS de Banxico (en lugar del INPC, que no respondió)", "freq": "D", "source": "banxico-udis", "points": [[d, v] for d, v in b[1]]}
+            _PI_CACHE.set(key, out)
+            return out
+        out = {"currency": cur, "label": "Sin INPC por ahora", "freq": None, "source": "none", "points": []}
+        _PI_FAIL_CACHE.set(key, out)
+        return out
+    if cur == "MXN":
+        hoy = _time_module.strftime("%Y-%m-%d", _time_module.gmtime(_time_module.time() + 40 * 86400))  # las UDIS se publican por adelantado
+        ini = _time_module.strftime("%Y-%m-%d", _time_module.gmtime(_time_module.time() - 800 * 86400))
+        b = _banxico("SP68257", ini, hoy)
+        if b and "udi" in b[0].lower() and len(b[1]) > 300:
+            got = {"points": b[1], "label": "UDIS de Banxico (siguen al INPC)", "freq": "D", "source": "banxico"}
+    elif cur == "USD":
+        got = _pi_usd()
+    if got:
+        out = {"currency": cur, "label": got["label"], "freq": got["freq"], "source": got["source"], "points": [[d, v] for d, v in got["points"]]}
+        _PI_CACHE.set(cur, out)
+    else:
+        out = {"currency": cur, "label": f"Sin índice de precios para {cur}", "freq": None, "source": "none", "points": []}
+        _PI_FAIL_CACHE.set(cur, out)
+    return out
+
+
 # ── Crisis reales para las pruebas de estrés ─────────────────────────────────
 # El escenario aplicaba betas por clase a choques de índice, y a lo que no
 # existía (Bitcoin y FIBRAs en 2008) un número supuesto, sin avisar. Aquí se
@@ -2574,6 +2706,7 @@ _REPLAY_WINDOWS = {
     "gfc": ("2008-09-01", "2009-03-09"),
     "covid": ("2020-02-19", "2020-03-23"),
     "y2022": ("2021-12-31", "2022-12-30"),
+    "y2015": ("2015-08-10", "2016-02-11"),  # devaluación china, petróleo y el peso a 19
 }
 _REPLAY_P1, _REPLAY_P2 = 1217980800, 1673395200  # 2008-08-06 … 2023-01-11
 _REPLAY_CACHE = _TTLCache(maxsize=500, ttl=86400)
@@ -2611,6 +2744,69 @@ def _replay_symbol(sym: str) -> dict:
                 out["r"][k] = round(pb_all[-1][1] / pa - 1, 5)
     _REPLAY_CACHE.set(sym, out)
     return out
+
+
+# ── Historia mensual multianual (Desempeño: 3, 5 y 10 años) ─────────────────
+# Cierres mensuales ajustados por dividendos y splits de hasta 10 años por
+# emisora, en su moneda, en UNA petición: el cliente arma con ellos el mapa de
+# calor mensual y los rendimientos rodantes de la mezcla de hoy.
+_MONTHLY_CACHE = _TTLCache(maxsize=500, ttl=86400)
+_ALL_CACHES.append(_MONTHLY_CACHE)
+
+
+def _monthly_symbol(sym: str) -> dict:
+    cached = _MONTHLY_CACHE.get(sym)
+    if cached is not None:
+        return cached
+    out = {"ccy": None, "points": []}
+    if sym == "CETES28":  # tasa (% anual), no precio: la última subasta de Cetes 28 de cada mes, para el Sharpe en pesos
+        hoy = _time_module.strftime("%Y-%m-%d", _time_module.gmtime())
+        ini = _time_module.strftime("%Y-%m-%d", _time_module.gmtime(_time_module.time() - 3700 * 86400))
+        b = _banxico("SF60633", ini, hoy)
+        if b and "cetes" in b[0].lower() and b[1]:
+            pts = {}
+            for d, v in b[1]:
+                if 0 < v < 60:
+                    pts[d[:7]] = v
+            out = {"ccy": "MXN", "rate": True, "points": sorted([[m, v] for m, v in pts.items()])}
+            _MONTHLY_CACHE.set(sym, out)
+        return out
+    try:
+        res = _HTTP_SESSION.get(_YF_CHART_URL + quote(sym, safe=""), timeout=(3, 15),
+                                params={"range": "10y", "interval": "1mo", "events": "div,splits"})
+        if res.status_code != 200:
+            if res.status_code == 404:
+                _MONTHLY_CACHE.set(sym, out)
+            return out
+        r = ((res.json().get("chart") or {}).get("result") or [None])[0] or {}
+        ind = r.get("indicators") or {}
+        adj = ((ind.get("adjclose") or [{}])[0] or {}).get("adjclose") or ((ind.get("quote") or [{}])[0] or {}).get("close") or []
+        pts = {}
+        for t, v in zip(r.get("timestamp") or [], adj):
+            if isinstance(v, (int, float)) and v > 0:
+                # la barra mensual viene fechada al inicio del mes en hora LOCAL de la bolsa (en Europa, 22:00 UTC del día anterior);
+                # el gmtoffset de hoy no sirve para fechas pasadas (horario de verano: octubre caía en noviembre). +12 h cae
+                # dentro del día 1 en cualquier zona horaria.
+                pts[_time_module.strftime("%Y-%m", _time_module.gmtime(t + 43200))] = round(float(v), 6)  # una cifra por mes (la última)
+        out = {"ccy": (r.get("meta") or {}).get("currency"), "points": sorted([[m, v] for m, v in pts.items()])}
+    except Exception:
+        return out
+    _MONTHLY_CACHE.set(sym, out)
+    return out
+
+
+@app.get("/api/history-monthly")
+@limiter.limit("10/minute")
+def history_monthly(request: Request, symbols: str = ""):
+    """{symbols: {SYM: {ccy, points: [["AAAA-MM", cierre ajustado]]}}}, hasta 10 años."""
+    syms = [s for s in dict.fromkeys(x.strip().upper() for x in (symbols or "").split(","))
+            if s and len(s) <= 20 and all(c.isalnum() or c in "^.-=_" for c in s)][:45]
+    res = {}
+    if syms:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=min(6, len(syms))) as pool:
+            res = dict(zip(syms, pool.map(_monthly_symbol, syms)))
+    return {"symbols": res}
 
 
 @app.get("/api/stress-replay")

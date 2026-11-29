@@ -128,6 +128,36 @@ def test_replay_por_emisora_y_null_si_no_cotizaba(client, red):
     j = client.get("/api/stress-replay?symbols=VIEJO,NUEVO,NOEXISTE,<script>").json()
     s = j["symbols"]
     assert set(s) == {"VIEJO", "NUEVO", "NOEXISTE"}  # el símbolo con caracteres raros se descarta
-    assert s["VIEJO"]["r"] == {"gfc": -0.47, "covid": round(200 / 300 - 1, 5), "y2022": -0.2}
+    assert {k: s["VIEJO"]["r"][k] for k in ("gfc", "covid", "y2022")} == {"gfc": -0.47, "covid": round(200 / 300 - 1, 5), "y2022": -0.2}
+    assert s["VIEJO"]["r"]["y2015"] is None  # sin cierres dentro de la ventana
     assert s["NUEVO"]["r"]["gfc"] is None and s["NUEVO"]["r"]["y2022"] == -0.6
     assert s["NOEXISTE"]["first"] is None and j["windows"]["covid"] == {"start": "2020-02-19", "end": "2020-03-23"}
+
+
+def test_indice_de_precios_usd_de_la_bls(client, red):
+    datos = [{"year": "2026", "period": f"M{m:02d}", "value": str(320 + m)} for m in range(1, 11)] + \
+            [{"year": "2025", "period": f"M{m:02d}", "value": str(310 + m)} for m in range(1, 13)] + [{"year": "2025", "period": "M13", "value": "999"}]
+    red.rutas = [("api.bls.gov", {"status": "REQUEST_SUCCEEDED", "Results": {"series": [{"data": datos}]}})]
+    j = client.get("/api/price-index?currency=USD").json()
+    assert j["source"] == "bls" and j["freq"] == "M" and len(j["points"]) == 22
+    assert j["points"][0] == ["2025-01-15", 311.0] and j["points"][-1] == ["2026-10-15", 330.0]  # M13 (promedio anual) fuera
+
+
+def test_inpc_oficial_y_respaldo_udis(client, red):
+    meses = [(f"01/{m:02d}/{y}", str(100 + i)) for i, (y, m) in enumerate([(y, m) for y in range(2016, 2027) for m in range(1, 13)])]
+    red.rutas = [("SP1/datos/", _bmx("Índice Nacional de Precios al Consumidor", meses))]
+    j = client.get("/api/price-index?currency=MXN&kind=inpc").json()
+    assert j["source"] == "banxico-inpc" and j["freq"] == "M" and j["points"][0][0] == "2016-01-01"
+    api._PI_CACHE._store.clear(); api._PI_FAIL_CACHE._store.clear()
+    dias = [time.strftime("%d/%m/%Y", time.gmtime(_ts("2025-01-01") + k * 86400)) for k in range(400)]
+    red.rutas = [("SP1/datos/", _bmx("Otra serie", meses)), ("SP68257", _bmx("Valor de UDIS", [(d, "8.5") for d in dias]))]
+    j = client.get("/api/price-index?currency=MXN&kind=inpc").json()
+    assert j["source"] == "banxico-udis" and j["freq"] == "D"
+
+
+def test_historia_mensual_y_cetes(client, red):
+    red.rutas = [("VIEJO", _chart([("2024-01-31", 100.0), ("2024-02-29", 110.0), ("2024-02-29", 111.0)])),
+                 ("SF60633/datos/", _bmx("Cetes a 28 días", [("04/01/2024", "11.2"), ("25/01/2024", "11.3"), ("01/02/2024", "11.1")]))]
+    j = client.get("/api/history-monthly?symbols=VIEJO,CETES28").json()["symbols"]
+    assert j["VIEJO"]["points"] == [["2024-01", 100.0], ["2024-02", 111.0]]
+    assert j["CETES28"]["rate"] is True and j["CETES28"]["points"] == [["2024-01", 11.3], ["2024-02", 11.1]]

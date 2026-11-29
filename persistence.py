@@ -546,7 +546,7 @@ def portfolio_checksum(portfolios: list[dict[str, Any]]) -> str:
 
 # Longitud maxima por campo de texto libre. Un nombre de 1 MB cabia de sobra en
 # el limite de 5 MB del snapshot y reventaba el layout de quien lo abriera.
-_TEXT_LIMITS = {"name": 120, "description": 500, "ticker": 40, "note": 2000, "type": 20}
+_TEXT_LIMITS = {"name": 120, "description": 500, "ticker": 40, "note": 2000, "type": 20, "household": 80}
 
 
 def _strip_markup(value: Any, limit: int) -> Any:
@@ -574,7 +574,7 @@ def sanitize_portfolios(portfolios: list[Any]) -> list[Any]:
     for portfolio in portfolios:
         if not isinstance(portfolio, dict):
             continue
-        for key in ("name", "description"):
+        for key in ("name", "description", "household"):  # household: cliente u hogar (agrupación en la app)
             if key in portfolio:
                 portfolio[key] = _strip_markup(portfolio[key], _TEXT_LIMITS[key])
         for position in (portfolio.get("positions") or []):
