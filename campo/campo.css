@@ -353,7 +353,7 @@ input[aria-invalid="true"] { border-color: var(--loss); }
 .side-nav button { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 12px; border: 0; background: none; border-radius: var(--r-pill); color: var(--text-2); font-size: 15px; font-weight: 500; text-align: left; transition: background-color 150ms var(--ease-out), color 150ms var(--ease-out), transform 120ms var(--ease-out); }
 .side-nav button:active { transform: scale(0.97); }
 .side-nav button.on { background: var(--accent-soft); color: var(--accent-ink); font-weight: 600; }
-@media (hover: hover) { .side-nav button:hover { background: var(--s2); color: var(--text); } }
+@media (hover: hover) { .side-nav button:not(.on):hover { background: var(--s2); color: var(--text); } } /* el activo conserva su color bajo el puntero */
 .side-foot { margin-top: auto; display: grid; gap: 4px; }
 .who { font-size: 12.5px; color: var(--text-3); padding: 0 8px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* desplegables nativos: mismo tema y tipografía que la app (en oscuro salían blancos con letra del sistema) */
@@ -374,7 +374,7 @@ html { scroll-padding: 12px 0; }
 .app-grid { display: grid; grid-template-columns: minmax(0, 1fr) 372px; gap: 16px; align-items: start; }
 .col-main, .col-side { display: grid; gap: 16px; min-width: 0; }
 
-.ledger { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0; padding: 0; overflow: hidden; }
+.ledger { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0; padding: 0; } /* sin overflow:hidden: recortaba el filo iluminado (inset -1px) de fx.css */
 .lg-cell { padding: 16px 20px; display: grid; gap: 4px; align-content: start; position: relative; }
 .lg-cell + .lg-cell::before { content: ""; position: absolute; left: 0; top: 16px; bottom: 16px; width: 1px; background: var(--line); }
 .lg-k { font-size: 13px; color: var(--text-3); }
@@ -420,6 +420,14 @@ html { scroll-padding: 12px 0; }
 .dock-seg { min-width: 232px; }
 .toast { position: fixed; left: 50%; bottom: calc(84px + env(safe-area-inset-bottom)); transform: translate(-50%, 8px); z-index: 60; background: var(--primary); color: var(--on-primary); padding: 12px 18px; border-radius: var(--r-pill); box-shadow: var(--sh-2); font-size: 14px; font-weight: 500; opacity: 0; pointer-events: none; transition: opacity 180ms var(--ease-out), transform 180ms var(--ease-out); max-width: calc(100vw - 32px); }
 .toast.on { opacity: 1; transform: translate(-50%, 0); }
+/* avisos de auth.js (window.showToast: "Tu sesión cerrará en 1 minuto por inactividad"). Sus estilos viven en styles.css,
+   que la app no carga: salían como texto suelto al pie de la página. Mismo aspecto que .toast; un clic lo cierra. */
+#toast-container { position: fixed; left: 50%; bottom: calc(84px + env(safe-area-inset-bottom)); translate: -50% 0; z-index: 61; display: grid; justify-items: center; gap: 8px; width: max-content; max-width: calc(100vw - 32px); pointer-events: none; }
+.bp-toast { display: flex; align-items: center; gap: 10px; padding: 12px 18px; border-radius: var(--r-pill); background: var(--primary); color: var(--on-primary); box-shadow: var(--sh-2); font-size: 14px; font-weight: 500; cursor: pointer; pointer-events: auto;
+  transition: opacity 180ms var(--ease-out), translate 180ms var(--ease-out); }
+@starting-style { .bp-toast { opacity: 0; translate: 0 8px; } }
+.bp-toast.toast-hiding { opacity: 0; translate: 0 8px; }
+.bp-toast-icon { flex: none; font-size: 12px; line-height: 1; }
 
 ::view-transition-old(root), ::view-transition-new(root) { animation-duration: 240ms; animation-timing-function: var(--ease-out); }
 
@@ -447,14 +455,14 @@ html { scroll-padding: 12px 0; }
   :root { --tabbar-h: 64px; }
   html { scroll-padding-bottom: calc(var(--tabbar-h) + 16px + env(safe-area-inset-bottom)); } /* el foco por teclado no queda tapado por la barra inferior */
   .side { position: fixed; z-index: 45; left: 0; right: 0; bottom: 0; top: auto; height: auto; flex-direction: row; align-items: stretch; padding: 6px 8px calc(6px + env(safe-area-inset-bottom)); border-right: 0; border-top: 1px solid var(--line); gap: 0; overflow: visible; }
-  .side .brand, .side-foot, .side-nav [data-create] { display: none; }
+  .side .brand, .side-foot { display: none; }
   .side-nav { flex: 1; min-width: 0; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 2px; }
   .side-nav button { flex-direction: column; justify-content: center; gap: 3px; min-height: 52px; padding: 4px 2px; border-radius: var(--r-md); font-size: 11.5px; line-height: 1.1; text-align: center; }
   .side-nav button .ic { width: 22px; height: 22px; }
   .side-nav button span { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .app-main { padding: 16px 12px calc(var(--tabbar-h) + 28px + env(safe-area-inset-bottom)); }
   /* los avisos flotantes que iban a 20 px del borde quedarían bajo la barra */
-  body[data-view="app"] :is(.txs-toast, .inf-toast, .pmt-toast, .hub-toast, .mk-toast, .st-undo, .toast) { bottom: calc(var(--tabbar-h) + 12px + env(safe-area-inset-bottom)); }
+  body[data-view="app"] :is(.txs-toast, .inf-toast, .pmt-toast, .hub-toast, .mk-toast, .st-undo, .toast, #toast-container) { bottom: calc(var(--tabbar-h) + 12px + env(safe-area-inset-bottom)); }
   /* "¿Descartar lo que escribiste?" en un formulario EN LA PÁGINA (metas): pegado a bottom:0 quedaba debajo de la barra
      inferior (z-index 45) y no se podía pulsar. Dentro de las hojas modales (agregadas a body) se queda donde estaba. */
   .app-main .cg-bar { bottom: calc(var(--tabbar-h) + 8px + env(safe-area-inset-bottom)); z-index: 46; }
@@ -503,6 +511,7 @@ html { scroll-padding: 12px 0; }
   .wbar i { transition: none; }
   .toast { transform: translateX(-50%); }
   .toast.on { transform: translateX(-50%); }
+  .bp-toast, .bp-toast.toast-hiding { translate: none; }
   ::view-transition-old(root), ::view-transition-new(root) { animation-duration: 120ms; }
 }
 

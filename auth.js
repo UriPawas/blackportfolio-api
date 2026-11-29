@@ -681,6 +681,8 @@
     if (!container) {
       container = document.createElement("div");
       container.id = "toast-container";
+      container.setAttribute("role", "status");
+      container.setAttribute("aria-live", "polite");
       document.body.appendChild(container);
     }
     return container;
@@ -701,8 +703,11 @@
     c.appendChild(toast);
 
     function dismiss() {
+      if (toast.classList.contains("toast-hiding")) return;
       toast.classList.add("toast-hiding");
       toast.addEventListener("transitionend", () => toast.remove(), { once: true });
+      /* sin transición (movimiento reducido o una página sin estos estilos) transitionend no llega: el aviso se quedaba para siempre */
+      setTimeout(() => toast.remove(), 400);
     }
 
     const timer = setTimeout(dismiss, duration);

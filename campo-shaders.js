@@ -133,6 +133,18 @@
     if (io) io.observe(host); else inst.vis = true;
     if (ro) ro.observe(host);
   }
+  /* mueve un lienzo (y su contexto, que sobrevive a la mudanza: no se recompila) a otro contenedor */
+  function rehome(s, h) {
+    if (s.host === h) return;
+    var old = s.host, arr = old._sh || [], i = arr.indexOf(s);
+    if (i >= 0) arr.splice(i, 1);
+    if (!arr.length) { if (io) io.unobserve(old); if (ro) ro.unobserve(old); }
+    old.classList.remove('sh-on');
+    s.host = h; (h._sh = h._sh || []).push(s); s.vis = !io;
+    if (io) io.observe(h); if (ro) ro.observe(h);
+    h.appendChild(s.cv); if (!s.lost) h.classList.add('sh-on');
+    s.resize(); s.dirty = true;
+  }
 
   /* opciones: kind, cls, scale (fracción de la resolución), op (opacidad clara/oscura), extra (uniforms), parent */
   function GL(host, o) {
@@ -160,8 +172,9 @@
       return true;
     }
     if (!build()) { stats.failed++; return null; }
-    cv.addEventListener('webglcontextlost', function (e) { e.preventDefault(); self.lost = true; stats.lost++; host.classList.remove('sh-on'); });
-    cv.addEventListener('webglcontextrestored', function () { self.lost = false; if (build()) { self.resize(); self.dirty = true; host.classList.add('sh-on'); kick(); } });
+    /* self.host y no host: el fondo de la app se muda de encabezado al cambiar de sección (rehome) */
+    cv.addEventListener('webglcontextlost', function (e) { e.preventDefault(); self.lost = true; stats.lost++; self.host.classList.remove('sh-on'); });
+    cv.addEventListener('webglcontextrestored', function () { self.lost = false; if (build()) { self.resize(); self.dirty = true; self.host.classList.add('sh-on'); kick(); } });
     /* se llama desde el ResizeObserver (layout ya resuelto) y al crear el lienzo: también deja la caja cacheada */
     self.resize = function () {
       var r = measure(cv, self.b), k = DPR * self.scale * (level >= 1 ? 0.65 : 1);
@@ -292,7 +305,9 @@
     var any = false, renderedGL = false, cost = 0;
     for (var i = 0; i < list.length; i++) {
       var s = list[i];
-      if (!s.host.isConnected) {   /* contenedor reemplazado (p. ej. la gráfica de Mercados al reconstruirse): se suelta su contexto */
+      /* la aurora de la app no se suelta: su encabezado se reconstruyó (Mercados, Portafolios) y scan() la muda al nuevo */
+      if (s === appSh && !s.host.isConnected) { s.vis = false; continue; }
+      if (!s.host.isConnected) {   /* contenedor reemplazado: se suelta su contexto */
         list.splice(i--, 1); if (io) io.unobserve(s.host); if (ro) ro.unobserve(s.host);
         if (s.gl) { var lc = s.gl.getExtension('WEBGL_lose_context'); if (lc) lc.loseContext(); }
         continue;
@@ -359,11 +374,17 @@
     mount(plans, function (p) { return GL(p, { kind: 'silk', cls: 'sh-band', scale: LOWQ ? 0.35 : 0.5, op: [0.27, 0.32], cap: [0.19, 0.3], oct: 1, t0: 40 }); });
     var foot = doc.getElementById('siteFoot');
     mount(foot, function (f) { return GL(f, { kind: 'flow', cls: 'sh-foot', scale: LOWQ ? 0.4 : 0.5, op: [0.26, 0.42], cap: [0.15, 0.26], oct: 3, t0: 80 }); });
-    /* app */
-    var head = doc.querySelector('.app-main > .app-head, .app-main > div:not([hidden]) > .app-head');
-    mount(head, function (h) { return GL(h, { kind: 'aurora', cls: 'sh-apphead', scale: 0.4, op: [0.26, 0.42], cap: [0.15, 0.26], low: true, t0: 20 }); });
+    /* app: UNA aurora que se muda al encabezado de la sección visible (Inicio, Portafolios, Mercados, Informes, Ajustes).
+       Antes se montaba solo en el primero que existía (#secHome) y las demás secciones nunca la tenían; un lienzo por
+       sección habrían sido cinco contextos WebGL. */
+    var head = doc.querySelector(APP_HEADS);
+    if (head && !(appSh && list.indexOf(appSh) >= 0)) appSh = null;   /* el bucle soltó el anterior (su encabezado se reconstruyó) */
+    if (head && appSh) rehome(appSh, head);
+    else if (head) appSh = GL(head, { kind: 'aurora', cls: 'sh-apphead', scale: 0.4, op: [0.26, 0.42], cap: [0.15, 0.26], low: true, t0: 20 });
     kick();
   }
+  var APP_HEADS = ['.app-head', '.st-head', '.inf-head'].map(function (c) { return '.app-main > div:not([hidden]) > ' + c; }).join(', ') +
+    ', .app-main > div:not([hidden]) > * > .inf-head', appSh = null;
   var sq = 0;
   function queue() { if (!sq) sq = setTimeout(function () { sq = 0; scan(); }, 250); }
 
@@ -371,14 +392,20 @@
     level: function () { return level; }, frozen: function () { return frozen; } };
 
   /* Antes se observaba todo document.body (subárbol): cada onda, cada OHLC y cada cruz de la gráfica disparaba un scan.
-     Lo único que aparece después de la carga es el encabezado de la sección activa de la app (hijo directo de .app-main);
-     Mercados además llama a CampoShaders.scan() al reconstruirse. En la portada todo existe ya al arrancar. */
+     En la app solo importa qué sección se ve (atributo hidden de los hijos de .app-main) y cuándo pinta su encabezado
+     (hijos directos de cada sección); Mercados además llama a CampoShaders.scan() al reconstruirse.
+     En la portada todo existe ya al arrancar. */
   function start() {
     scan();
     var am = doc.querySelector('.app-main');
-    if (am && W.MutationObserver) new MutationObserver(function (ms) {
-      for (var i = 0; i < ms.length; i++) if (ms[i].addedNodes.length) { queue(); return; }
-    }).observe(am, { childList: true });
+    if (!am || !W.MutationObserver) return;
+    var mo = new MutationObserver(function (ms) {
+      for (var i = 0; i < ms.length; i++) if (ms[i].type === 'attributes' || ms[i].addedNodes.length) { queue(); return; }
+    });
+    function watch(el) { if (el.nodeType === 1 && el.tagName === 'DIV') mo.observe(el, { childList: true, attributes: true, attributeFilter: ['hidden'] }); }
+    Array.prototype.forEach.call(am.children, watch);
+    /* secciones que se crean después (settings.js las añade si faltan en el HTML) */
+    new MutationObserver(function (ms) { ms.forEach(function (m) { Array.prototype.forEach.call(m.addedNodes, watch); }); queue(); }).observe(am, { childList: true });
   }
   /* tras el primer pintado: no compite con el LCP */
   function idle() { if (W.requestIdleCallback) requestIdleCallback(start, { timeout: 1200 }); else setTimeout(start, 200); }

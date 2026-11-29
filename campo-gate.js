@@ -436,7 +436,11 @@
     function again() { if (hold.on && !hold.exiting) swapHold(!!(cur && cur.css)); }
     window.addEventListener('resize', function () { clearTimeout(hold.rz); hold.rz = setTimeout(again, 150); });
     doc.addEventListener('visibilitychange', function () { if (!doc.hidden) startIdle(); });
-    if (doc.readyState === 'loading') doc.addEventListener('DOMContentLoaded', again);
+    /* montada desde <head> (sin <body> todavía) la cubierta cuelga de <html>: al llegar el <body> solo se muda allí.
+       Antes se rehacía entera (programa y atlas WebGL2 compilados dos veces al entrar); mover el lienzo conserva su contexto. */
+    if (doc.readyState === 'loading') doc.addEventListener('DOMContentLoaded', function () {
+      if (hold.on && !hold.exiting && cur && cur.el && doc.body && cur.el.parentNode !== doc.body) doc.body.appendChild(cur.el);
+    });
     try { if (window.MutationObserver) new MutationObserver(again).observe(root, { attributes: true, attributeFilter: ['data-theme'] }); } catch (e) { /* nada */ }
   }
   /* la app puede estar lista antes de que el nombre termine de escribirse: se espera lo que falte (más una pausa corta) para que se vea completo */

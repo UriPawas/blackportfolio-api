@@ -95,6 +95,8 @@
 .w2-ta { flex: 1; width: 100%; min-height: 80px; padding: 0; font: inherit; font-size: 14px; line-height: 1.5; color: var(--text); background: none; border: 0; box-shadow: none; border-radius: 0; resize: none; outline: none; }
 .w2-ta::placeholder { color: var(--text-3); }
 .w2-ta:focus-visible { outline: none; box-shadow: none; }
+/* el área de texto no lleva borde propio: el foco se marca en su contenedor (antes no se veía en ningún lado) */
+.w2-nbody:focus-within { outline: 2px solid var(--accent-ink); outline-offset: 4px; border-radius: var(--r-sm); }
 .w2-saved { position: absolute; right: 0; bottom: 0; font-size: 12px; color: var(--text-3); opacity: 0; transition: opacity 400ms var(--ease-out); pointer-events: none; }
 .w2-saved[data-on] { opacity: 1; transition-duration: 120ms; }
 .w2-kpi { flex: 1; display: flex; flex-direction: column; justify-content: center; gap: 6px; min-width: 0; }

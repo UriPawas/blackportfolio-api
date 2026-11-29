@@ -63,14 +63,25 @@
     return { st: st, pr: pr, br: br, vs: pr - br };
   }
   var ledger = $('#ledger');
+  /* las cuatro cifras (#lgTotal…) se crean UNA vez: fx.js las convierte en odómetros al cargar y reemplazarlas con innerHTML
+     los destruía (las cifras caían a texto plano). Después solo se reescriben la etiqueta y la línea de abajo de cada celda. */
   function paintLedger() {
     var vb = vsBench();
-    ledger.innerHTML = [
+    var rows = [
       ['Valor total', 'lgTotal', '<span>Aportado neto ' + mxn0(D.invested != null ? D.invested : D.cost) + '</span>'],
-      ['Ganancia total', 'lgPnl', '<span class="delta" data-id="lgPnlD"></span>'],
-      ['Cambio del día', 'lgDay', '<span class="delta" data-id="lgDayD"></span>'],
+      ['Ganancia total', 'lgPnl', null],
+      ['Cambio del día', 'lgDay', null],
       [vb.st > 0 ? 'Contra S&P 500, desde el ' + fdate(S.dates[vb.st]) : 'Contra S&P 500, 1 año', 'lgVs', '<span>Portafolio ' + F.pct(vb.pr) + '</span>']
-    ].map(function (r) { return '<div class="lg-cell"><span class="lg-k">' + r[0] + '</span><b class="lg-v num" id="' + r[1] + '">–</b><span class="lg-d">' + r[2] + '</span></div>'; }).join('');
+    ];
+    if (!$('#lgTotal', ledger)) {
+      ledger.innerHTML = rows.map(function (r) { return '<div class="lg-cell"><span class="lg-k">' + r[0] + '</span><b class="lg-v num" id="' + r[1] + '">–</b><span class="lg-d">' + (r[2] || '<span class="delta" data-id="' + r[1] + 'D"></span>') + '</span></div>'; }).join('');
+      return vb;
+    }
+    rows.forEach(function (r) {
+      var cell = $('#' + r[1], ledger).parentNode, k = $('.lg-k', cell);
+      if (k.textContent !== r[0]) k.textContent = r[0];
+      if (r[2]) $('.lg-d', cell).innerHTML = r[2];
+    });
     return vb;
   }
   function runKpis(instant) {

@@ -106,11 +106,23 @@
       seg.setAttribute('data-fit', '');
       seg.style.setProperty('--fx-x', (a.offsetLeft - 3) + 'px'); seg.style.setProperty('--fx-w', a.offsetWidth + 'px');
     }
-    new MutationObserver(measure).observe(seg, { attributes: true, attributeFilter: ['aria-pressed'], subtree: true });
-    new ResizeObserver(measure).observe(seg);
+    /* childList: los segmentados que se repintan (periodos, monedas) cambian de botones sin cambiar de contenedor */
+    new MutationObserver(measure).observe(seg, { attributes: true, attributeFilter: ['aria-pressed'], childList: true, subtree: true });
+    /* la medida va al cuadro siguiente: escribir --fx-w dentro del callback del ResizeObserver disparaba
+       "ResizeObserver loop completed with undelivered notifications" al cambiar de tema o de ancho */
+    var q = 0; new ResizeObserver(function () { if (!q) q = raf(function () { q = 0; measure(); }); }).observe(seg);
     measure();
   }
   $$('.seg').forEach(segFit);
+  /* segmentados que se pintan después de cargar (Tracker, Mercados, pestañas, Ajustes): antes nunca se ajustaba su pastilla */
+  var segRoot = $('#view-app');
+  if (segRoot) new MutationObserver(function (rs) {
+    for (var i = 0; i < rs.length; i++) for (var j = 0; j < rs[i].addedNodes.length; j++) {
+      var n = rs[i].addedNodes[j]; if (n.nodeType !== 1) continue;
+      if (n.classList.contains('seg')) segFit(n);
+      if (n.firstElementChild) { var c = n.getElementsByClassName('seg'); for (var k = 0; k < c.length; k++) segFit(c[k]); }
+    }
+  }).observe(segRoot, { childList: true, subtree: true });
 
   /* ---------- R6: odómetro. count() de campo.js escribe textContent en cada cuadro del resorte; se intercepta
      esa escritura en la propia instancia: se salta al valor final y el rodillo hace la transición. ---------- */
@@ -199,8 +211,20 @@
     });
   }
   title2tip(document);
-  new MutationObserver(function (rs) { rs.forEach(function (r) { var t = r.target; if (t.nodeType === 1 && t.hasAttribute('title') && !t.closest('svg')) title2tip(t.parentNode || t); }); })
-    .observe(document.body, { attributes: true, attributeFilter: ['title'], subtree: true });
+  /* también lo que se pinta después (atribución, acciones de movimientos, Mercados): antes solo se miraba el atributo y los
+     nodos nuevos con title salían con el tooltip nativo. Las cruces de las gráficas añaden nodos en cada movimiento del puntero:
+     se mira solo el nodo nuevo (y su subárbol si tiene hijos) y la conversión se agrupa en una tarea. */
+  var tipQ = [], tipT = 0;
+  function tipLater(n) { tipQ.push(n); if (!tipT) tipT = setTimeout(function () { tipT = 0; var q = tipQ; tipQ = []; q.forEach(function (x) { if (x.isConnected) title2tip(x.parentNode || x); }); }, 0); }
+  new MutationObserver(function (rs) {
+    rs.forEach(function (r) {
+      if (r.type === 'attributes') { var t = r.target; if (t.nodeType === 1 && t.hasAttribute('title') && !t.closest('svg')) tipLater(t); return; }
+      for (var i = 0; i < r.addedNodes.length; i++) {
+        var n = r.addedNodes[i]; if (n.nodeType !== 1 || n.namespaceURI !== 'http://www.w3.org/1999/xhtml') continue;
+        if (n.hasAttribute('title') || (n.firstElementChild && n.querySelector('[title]'))) tipLater(n);
+      }
+    });
+  }).observe(document.body, { attributes: true, attributeFilter: ['title'], childList: true, subtree: true });
   var TIP = '[data-tip], .icon-btn[aria-label], .pw-btn[aria-label]';
   var tip = document.body.appendChild(Object.assign(document.createElement('div'), { className: 'tip', id: 'bp-tip' }));
   tip.setAttribute('role', 'tooltip');

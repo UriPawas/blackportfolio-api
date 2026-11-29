@@ -32,8 +32,10 @@
 
 /* fondos WebGL de la app (campo-shaders.js). Sin WebGL no existe el lienzo ni .sh-on y nada cambia. */
 .sh-cv { position: absolute; pointer-events: none; display: block; }
-.app-head.sh-on { position: relative; isolation: isolate; }
-.sh-apphead { z-index: -1; top: -40px; left: -48px; width: calc(100% + 96px); height: calc(100% + 72px);
+/* la aurora se muda al encabezado de la sección visible: Inicio, Portafolios y Mercados (.app-head), Ajustes (.st-head), Informes (.inf-head) */
+.app-main .sh-on { position: relative; isolation: isolate; }
+/* hasta el borde del área de contenido (padding de .app-main = 24 px), no más: con -48 px se pintaba 24 px sobre el menú lateral */
+.sh-apphead { z-index: -1; top: -16px; left: -24px; width: calc(100% + 48px); height: calc(100% + 48px);
   -webkit-mask-image: radial-gradient(70% 100% at 22% 40%, #000 25%, transparent 80%); mask-image: radial-gradient(70% 100% at 22% 40%, #000 25%, transparent 80%); }
 /* retícula de puntos detrás de las gráficas: CSS puro (antes un contexto WebGL por gráfica) */
 #appChart .cv-wrap, .app-main .mkt-cv { isolation: isolate; }

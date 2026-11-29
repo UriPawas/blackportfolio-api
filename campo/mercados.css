@@ -165,9 +165,9 @@
 .mk-state[data-k="none"] { display: none; }
 .mk-state[data-k="load"] { background: none; place-content: stretch; padding: 0; }
 .mk-skel { display: flex; align-items: flex-end; gap: 6px; height: 100%; padding: 24px 8px 28px; }
-.mk-skel i { flex: 1; border-radius: var(--r-sm); background: linear-gradient(100deg, var(--s2) 30%, var(--s3) 50%, var(--s2) 70%); background-size: 220% 100%; animation: shimmer 1.3s linear infinite; }
+.mk-skel i { flex: 1; border-radius: var(--r-sm); } /* fondo y barrido (transform en ::after) vienen de fx.css: el degradado con background-position de aquí ganaba por orden y repintaba cada cuadro */
 .mk-skel i:nth-child(1) { height: 38%; } .mk-skel i:nth-child(2) { height: 52%; } .mk-skel i:nth-child(3) { height: 44%; } .mk-skel i:nth-child(4) { height: 66%; } .mk-skel i:nth-child(5) { height: 58%; } .mk-skel i:nth-child(6) { height: 74%; }
-.mk-sk { display: inline-block; width: var(--w, 48px); height: 14px; border-radius: var(--r-pill); vertical-align: middle; background: linear-gradient(100deg, var(--s2) 30%, var(--s3) 50%, var(--s2) 70%); background-size: 220% 100%; animation: shimmer 1.3s linear infinite; }
+.mk-sk { display: inline-block; width: var(--w, 48px); height: 14px; border-radius: var(--r-pill); vertical-align: middle; }
 
 /* ---------- estadísticas ---------- */
 .mk-statg { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 20px; margin: 0; padding-top: 14px; border-top: 1px solid var(--line); }
