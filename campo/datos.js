@@ -326,7 +326,7 @@
       } else if (typ === 'div') {
         var amtL = fin(t.net) && t.net > 0 ? t.net : gross, dPf = fin(t.cashApplied) && t.cashApplied > 0 ? t.cashApplied : amtL * fxL / fxP;
         if (!(dPf > 0)) return; cash += dPf;
-        add({ t: 'div', idx: idx, date: o.d, mxn: r2(dPf * fxP), cpf: dPf, tk: tk, name: h.name, qty: q, px: pxD, ccy: h.ccy, fx: fxD, note: 'Dividendo ' + tk });
+        add({ t: 'div', idx: idx, date: o.d, mxn: r2(dPf * fxP), cpf: dPf, tk: tk, name: h.name, qty: q, px: pxD, ccy: h.ccy, fx: fxD, note: 'Dividendo ' + tk, roc: isRoc(P, tk) });
       }
     });
 
@@ -807,6 +807,12 @@
     if (W.CampoTracker && W.CampoTracker.resetData) W.CampoTracker.resetData(specs);
   }
   function pfById(arr, id) { for (var i = 0; i < arr.length; i++) if (String(arr[i].id) === String(id)) return arr[i]; return null; }
+  /* reembolso de capital: la FIBRA lo reparte sin retención de ISR (no es resultado fiscal). Se marca por emisora y vale en todos
+     los portafolios: P.capitalReturn es una lista de tickers que el servidor guarda tal cual (no hace falta migrar la base) */
+  function isRoc(P, tk) {
+    function has(x) { return !!x && Array.isArray(x.capitalReturn) && x.capitalReturn.indexOf(tk) >= 0; }
+    return has(P) || (RAW || []).some(has);
+  }
   /* títulos que tenías en una fecha: la parte de la posición que ninguna transacción explica (capturada a mano, si ya la tenías
      ese día) + compras − ventas hasta esa fecha. Antes, con una sola transacción se ignoraba esa parte: 100 capturados + 10
      comprados cobraban dividendo sobre 10. */
@@ -1232,8 +1238,82 @@
       });
       return out;
     },
-    ensureTicker: async function (tk, hint) { tk = up(tk); var h = {}; h[tk] = hint || {}; await ensure([tk], h); return CTX.paths[tk] || null; }
+    ensureTicker: async function (tk, hint) { tk = up(tk); var h = {}; h[tk] = hint || {}; await ensure([tk], h); return CTX.paths[tk] || null; },
+    isCapitalReturn: function (tk) { return isRoc(null, up(tk)); },
+    /* marca (o desmarca) una emisora como reembolso de capital en cada portafolio que la tiene o la tuvo */
+    setCapitalReturn: function (tk, on) {
+      tk = up(tk);
+      return commit(function (arr) {
+        var n = 0;
+        arr.forEach(function (P) {
+          var l = Array.isArray(P.capitalReturn) ? P.capitalReturn.filter(function (x) { return x !== tk; }) : [];
+          var has = (P.positions || []).some(function (x) { return x && up(x.ticker) === tk; }) || (P.transactions || []).some(function (t) { return t && up(t.ticker) === tk; });
+          if (on && has) { l.push(tk); n++; }
+          if (l.length) P.capitalReturn = l; else delete P.capitalReturn;
+        });
+        if (on && !n) return { error: 'No tienes ' + tk + ' en ningún portafolio.' };
+        return { ok: true };
+      });
+    }
   };
+
+  /* ============================== dividendos automáticos ==============================
+     La app anterior (syncDividends en main.js) abonaba sola cada dividendo que Yahoo reporta; Campo no lo hacía, así que un pago
+     nuevo no aparecía hasta abrir la versión anterior o capturarlo a mano. Mismas reglas: la fecha es la ex-dividendo (la que da
+     Yahoo), los títulos son los que tenías al cierre del día anterior (quien compra el mismo día ex ya no cobra), se respeta
+     autoSyncDividends === false y sin tipo de cambio no se abona nada. Un dividendo ya registrado de esa emisora con la misma
+     fecha, o capturado a mano entre 5 días antes y 25 después (la fecha de PAGO), cuenta como el mismo pago y no se duplica. */
+  function divSyncIntent(H) {
+    return function (arr) {
+      var added = [];
+      arr.forEach(function (P) {
+        if (!P || P.autoSyncDividends === false) return;
+        var pc = up(P.currency) || 'USD';
+        (P.positions || []).forEach(function (pos) {
+          var tk = up(pos && pos.ticker); if (!H[tk] || !(num(pos.quantity) > 0)) return;
+          var cur = ccyOf(tk, pos.currency, pc), used = {};
+          var have = (P.transactions || []).filter(function (t) { return t && t.type === 'DIVIDENDO' && up(t.ticker) === tk; }).map(function (t) { return localDate(t.date); });
+          /* primero las fechas exactas (así un pago capturado a mano no le roba su registro a otro que coincide al día) */
+          var exact = H[tk].map(function (dv) { var i = have.indexOf(dv.date); if (i >= 0 && !used[i]) { used[i] = 1; return true; } return false; });
+          H[tk].forEach(function (dv, k) {
+            if (exact[k]) return;
+            var d = dv.date, hit = -1, best = 1e9;
+            have.forEach(function (h, i) { if (!h || used[i]) return; var g = (isoMs(h) - isoMs(d)) / 864e5; if (g >= -5 && g <= 25 && Math.abs(g) < best) { best = Math.abs(g); hit = i; } });
+            if (hit >= 0) { used[hit] = 1; return; }
+            var qd = qtyHeldOn(P, tk, isoAdd(d, -1)); if (!(qd > 0)) return;
+            var ix = idxOn(d), conv = mxnAt(cur, ix, d) / mxnAt(pc, ix, d); if (!(conv > 0) || !isFinite(conv)) return;
+            var per = num(dv.amount), gross = per * qd, gPf = gross * conv;
+            P.transactions = P.transactions || [];
+            P.transactions.unshift({ id: 'div_' + tk + '_' + d, date: new Date(d + 'T12:00:00').toISOString(), type: 'DIVIDENDO', ticker: tk, quantity: qd, price: per, commissionPercent: 0, commCost: 0, net: gross, currency: cur, cashApplied: gPf });
+            P.cashBalance = (num(P.cashBalance) || 0) + gPf;
+            have.push(d); added.push({ tk: tk, d: d }); /* sin marcar como usado: Yahoo a veces repite un pago a 2 días y así no se abona dos veces */
+          });
+        });
+      });
+      return { ok: true, added: added };
+    };
+  }
+  async function syncDividends() {
+    if (ME.demo || !RAW) return;
+    var today = todayLocal(), tks = {};
+    RAW.forEach(function (P) {
+      if (!P || P.autoSyncDividends === false) return;
+      (P.positions || []).forEach(function (x) { var k = up(x && x.ticker); if (k && k !== 'CASH' && num(x.quantity) > 0 && !isCrypto(k)) tks[k] = 1; });
+    });
+    var H = {};
+    await pool(Object.keys(tks), 3, async function (tk) {
+      var j = await getJSON(API + '/dividends/' + encodeURIComponent(tk), 1);
+      var h = ((j && j.history) || []).filter(function (x) { return x && /^\d{4}-\d{2}-\d{2}$/.test(x.date) && x.date <= today && num(x.amount) > 0; });
+      if (h.length) H[tk] = h.sort(function (a, b) { return a.date < b.date ? -1 : 1; });
+    });
+    if (!Object.keys(H).length || !divSyncIntent(H)(clone(RAW)).added.length) return; /* nada nuevo: no se guarda */
+    var res = await commit(divSyncIntent(H));
+    if (!res || res.error || !res.added.length) return;
+    var by = {}; res.added.forEach(function (a) { by[a.tk] = 1; });
+    var t = doc.getElementById('toast'); if (!t) return;
+    t.textContent = (res.added.length === 1 ? 'Se registró 1 dividendo' : 'Se registraron ' + res.added.length + ' dividendos') + ' de ' + Object.keys(by).join(', ') + ' (fecha ex-dividendo, según Yahoo).';
+    t.classList.add('on'); setTimeout(function () { t.classList.remove('on'); }, 5000);
+  }
 
   /* ============================== carga de los módulos ============================== */
   function loadScripts(list) {
@@ -1252,7 +1332,10 @@
       if (!ok) return new Promise(function () { }); /* redirigiendo al login: no cargues nada */
       status('Dibujando…');
       return loadScripts((W.CAMPO_MODULES || []).slice());
-    }).then(function () { if (boot) boot.dataset.state = 'done'; doc.dispatchEvent(new CustomEvent('campo:ready')); })
+    }).then(function () {
+      if (boot) boot.dataset.state = 'done'; doc.dispatchEvent(new CustomEvent('campo:ready'));
+      syncDividends().catch(function (e) { if (W.console) console.warn('[Portify] dividendos automáticos:', e); });
+    })
       .catch(function (e) { if (W.console) console.error(e); if (!boot || boot.dataset.state !== 'error') fail('Algo falló al preparar la app. Tus datos están a salvo.'); })
   };
 })();

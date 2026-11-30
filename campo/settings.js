@@ -192,7 +192,7 @@
   }
   function whRows() {
     var M = window.CampoModel, A = M && M.A ? M.A.divWh : { mx: 0.1, fibra: 0.3, us: 0.2, intl: 0.2 };
-    return [['mx', 'Emisoras de la BMV', 'ISR de 10 % sobre el dividendo'], ['fibra', 'FIBRAs', '30 % sobre el resultado fiscal; el reembolso de capital no retiene'],
+    return [['mx', 'Emisoras de la BMV', 'ISR de 10 % sobre el dividendo'], ['fibra', 'FIBRAs', '30 % sobre el resultado fiscal; el reembolso de capital no retiene (márcalo por emisora en Dividendos → Por activo)'],
       ['us', 'Estados Unidos', '10 % allá con W-8BEN + 10 % de ISR en México'], ['intl', 'Otros países', 'Referencia; varía según el tratado']].map(function (x) {
       return row(x[1], x[2], '<label class="st-wh"><input type="number" inputmode="decimal" min="0" max="60" step="0.5" data-wh="' + x[0] + '" value="' + Math.round((A[x[0]] || 0) * 1000) / 10 + '" aria-label="Retención para ' + x[1] + ', en por ciento"> %</label>');
     }).join('');

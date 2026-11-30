@@ -99,6 +99,9 @@
 .pdv-an { display: block; font-size: 11.5px; color: var(--text-3); line-height: 1.3; font-weight: 400; }
 .pdv-sbt { display: block; height: 4px; margin-top: 6px; border-radius: 2px; background: var(--s2); overflow: hidden; }
 .pdv-sb { display: block; height: 100%; border-radius: 2px; background: var(--accent-ink); transform-origin: left center; }
+.pdv-roc { display: flex; align-items: center; gap: 8px; min-height: 32px; margin-top: 4px; font-size: 12.5px; color: var(--text-2); cursor: pointer; }
+.pdv .pdv-roc input[type="checkbox"] { width: 16px; height: 16px; min-height: 0; padding: 0; margin: 0; flex: none; accent-color: var(--accent-ink); box-shadow: none; }
+@media (pointer: coarse) { .pdv-roc { min-height: 44px; } }
 
 /* ---------- estado vacío ---------- */
 .pdv-empty { padding: 20px; max-width: 70ch; }

@@ -211,7 +211,7 @@
       { id: 'yoc', name: 'Rendimiento sobre costo', v: tot.yoc * 100, f: function (v) { return fPc(v, 2); }, sub: 'Sobre lo que pagaste',
         def: 'Dividendo proyectado a 12 meses ÷ costo de adquisición de tus posiciones. Si compraste barato y la empresa sube su dividendo, este número crece aunque el precio no se mueva.' },
       { id: 'ret', name: 'Retención estimada', v: whAmt, f: fM, sub: fPc(whPct, 1) + ' del bruto · últimos 12 meses',
-        def: 'Impuesto que se descuenta en origen: ' + wMx + ' % en dividendos de México y ' + wUs + ' % en EE. UU. con formato W-8BEN. Es un supuesto y no es tu ISR final: en tu declaración anual pueden cambiar el cálculo y los acreditamientos.' }
+        def: 'Impuesto que se descuenta en origen: ' + wMx + ' % en dividendos de México y ' + wUs + ' % en EE. UU. con formato W-8BEN. Las FIBRAs que marques como reembolso de capital no retienen. Es un supuesto y no es tu ISR final: en tu declaración anual pueden cambiar el cálculo y los acreditamientos.' }
     ];
     var ledHTML = '<div class="pdv-led panel-less" data-led>' + K.map(function (k, n) {
       return '<article class="pdv-k" data-k="' + n + '"><div class="pdv-kh"><h3 class="pdv-kn">' + esc(k.name) + '</h3><button type="button" class="pdv-i" aria-expanded="false" aria-controls="' + id + '-def" data-i="' + n + '" aria-label="Qué significa: ' + esc(k.name) + '">' + ICON_I + '</button></div>' +
@@ -242,13 +242,19 @@
         '<p class="pdv-note">No hay pagos estimados: ninguna posición actual reparte dividendos.</p>') + '</section>';
 
     /* ---------- por activo ---------- */
+    /* FIBRAs: la distribución puede ser reembolso de capital, que no retiene ISR. Se marca por emisora (datos.js, setCapitalReturn) */
+    var RW = window.CAMPO_REAL && !window.CAMPO_REAL.readonly && window.CAMPO_REAL.write && window.CAMPO_REAL.write.setCapitalReturn ? window.CAMPO_REAL.write : null;
+    function rocHTML(a) {
+      if (!RW || !/FIBRA/i.test(a.cls || '')) return '';
+      return '<label class="pdv-roc"><input type="checkbox" data-roc="' + esc(a.ticker) + '"' + (RW.isCapitalReturn(a.ticker) ? ' checked' : '') + '><span>Reembolso de capital · sin retención</span></label>';
+    }
     var perA = d.perAsset, sumTtm = 0, sumPj = 0, sumMv = 0, sumCost = 0, sumPay = 0; perA.forEach(function (a) { sumTtm += a.ttm; sumPj += a.projected; sumMv += a.mv; sumCost += a.cost; sumPay += a.payments; });
     var shareBase = sumPj || sumTtm || 1;
     var assetHTML = '<section class="pdv-s panel" aria-labelledby="' + id + 'h4"><div class="panel-head"><h2 id="' + id + 'h4">Por activo</h2><span class="muted">Quién genera tu ingreso</span></div>' +
       '<div class="pdv-tw" tabindex="0" role="region" aria-label="Tabla de dividendos por activo, desplazable"><table class="pdv-tb"><thead><tr><th scope="col">Activo</th><th scope="col">12 meses</th><th scope="col">Proyectado</th><th scope="col">Rendimiento</th><th scope="col">Sobre costo</th><th scope="col">Pagos al año</th></tr></thead><tbody>' +
       perA.map(function (a, k) {
         var sh = (sumPj ? a.projected : a.ttm) / shareBase;
-        return '<tr style="--i:' + k + '"><th scope="row"><span class="pdv-ca">' + mark(a.ticker) + '<span class="pdv-cn"><strong>' + esc(a.ticker) + '</strong><span>' + esc(a.name) + '</span></span></span><span class="pdv-sbt" title="' + fN(sh * 100, 0) + ' % de tu ingreso por dividendos"><i class="pdv-sb" style="width:' + (sh * 100).toFixed(1) + '%"></i></span></th>' +
+        return '<tr style="--i:' + k + '"><th scope="row"><span class="pdv-ca">' + mark(a.ticker) + '<span class="pdv-cn"><strong>' + esc(a.ticker) + '</strong><span>' + esc(a.name) + '</span></span></span><span class="pdv-sbt" title="' + fN(sh * 100, 0) + ' % de tu ingreso por dividendos"><i class="pdv-sb" style="width:' + (sh * 100).toFixed(1) + '%"></i></span>' + rocHTML(a) + '</th>' +
           '<td class="num">' + fM(a.ttm) + '</td><td class="num"><b>' + fM(a.projected) + '</b><span class="pdv-an">' + fN(sh * 100, 0) + ' % del total</span></td><td class="num">' + fPc(a.yield * 100, 2) + '</td><td class="num">' + fPc(a.yoc * 100, 2) + '</td><td class="num">' + a.payments + '</td></tr>';
       }).join('') +
       '</tbody><tfoot><tr><th scope="row">Total de las que pagan</th><td class="num">' + fM(sumTtm) + '</td><td class="num">' + fM(sumPj) + '</td><td class="num">' + fPc(sumMv ? sumPj / sumMv * 100 : 0, 2) + '</td><td class="num">' + fPc(sumCost ? sumPj / sumCost * 100 : 0, 2) + '</td><td class="num">' + sumPay + '</td></tr></tfoot></table></div>' +
@@ -291,6 +297,16 @@
       if (defOn === n) { defOn = -1; defEl.removeAttribute('data-open'); return; }
       var was = defOn >= 0; defOn = n; b.setAttribute('aria-expanded', 'true'); defT.innerHTML = '<b>' + esc(K[n].name) + '.</b> ' + esc(K[n].def); defEl.setAttribute('data-open', '');
       if (was && !reduce() && defT.animate) defT.animate([{ opacity: 0, transform: 'translateY(3px)' }, { opacity: 1, transform: 'none' }], { duration: 200, easing: OUT });
+    });
+
+    /* ---------- reembolso de capital: guarda y la pestaña se vuelve a pintar con los datos nuevos ---------- */
+    mount.addEventListener('change', function (e) {
+      var c = e.target && e.target.closest ? e.target.closest('input[data-roc]') : null; if (!c || !RW) return;
+      var on = c.checked; c.disabled = true;
+      RW.setCapitalReturn(c.dataset.roc, on).then(function (r) {
+        if (dead) return; c.disabled = false;
+        if (r && r.error) { c.checked = !on; var t = doc.getElementById('toast'); if (t) { t.textContent = r.error; t.classList.add('on'); setTimeout(function () { t.classList.remove('on'); }, 4000); } }
+      });
     });
 
     /* ---------- colapsables ---------- */

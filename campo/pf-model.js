@@ -648,7 +648,8 @@
       if (c === 'USD' || ck === 'eq-us' || ck === 'bond') return t.us;
       return c === 'MXN' ? t.mx : t.intl;
     }
-    var rec = L.events.filter(function (e) { return e.t === 'div'; }).map(function (e) { var w = e.mxn * wh(e.tk, e.ccy); return { date: e.date, ticker: e.tk, name: e.name, qty: e.qty, dps: e.px, ccy: e.ccy, fx: e.fx, gross: e.mxn, withholding: w, net: e.mxn - w }; });
+    /* e.roc: la emisora está marcada como reembolso de capital (datos.js, P.capitalReturn): no retiene ISR */
+    var rec = L.events.filter(function (e) { return e.t === 'div'; }).map(function (e) { var w = e.roc ? 0 : e.mxn * wh(e.tk, e.ccy); return { date: e.date, ticker: e.tk, name: e.name, qty: e.qty, dps: e.px, ccy: e.ccy, fx: e.fx, gross: e.mxn, withholding: w, net: e.mxn - w, roc: !!e.roc }; });
     var last = {}; rec.forEach(function (r) { if (!last[r.ticker] || r.date > last[r.ticker]) last[r.ticker] = r.date; });
     var proj = [], per = {};
     /* producción: sin tabla de dividendos fija. Se repite, un año después, cada pago que recibiste en los últimos 12 meses
@@ -662,8 +663,8 @@
         if (x.ticker !== r.ticker || x.date <= from || !(x.dps > 0)) return;
         var pk = x.ticker + '|' + x.date + '|' + x.dps; if (seenPay[pk]) return; seenPay[pk] = 1;
         var d = isoAddDays(x.date, 365); if (d <= asOf || d > to) return;
-        var amt = r.qty * x.dps * rNow(r);
-        proj.push({ date: d, ticker: r.ticker, name: r.name, qty: r.qty, dps: x.dps, ccy: r.ccy, gross: amt, withholding: amt * wh(r.ticker, r.ccy), net: amt * (1 - wh(r.ticker, r.ccy)), estimated: true });
+        var amt = r.qty * x.dps * rNow(r), w = x.roc ? 0 : wh(r.ticker, r.ccy);
+        proj.push({ date: d, ticker: r.ticker, name: r.name, qty: r.qty, dps: x.dps, ccy: r.ccy, gross: amt, withholding: amt * w, net: amt * (1 - w), estimated: true, roc: x.roc });
       });
     });
     else L.rows.forEach(function (r) {
@@ -672,7 +673,7 @@
       for (var q = 0; q < 6; q++) { d = isoAddDays(d, 91); if (d <= asOf) continue; if (d > to) break; proj.push({ date: d, ticker: r.ticker, name: r.name, qty: r.qty, dps: DPS[r.ticker], ccy: r.ccy, gross: amt, withholding: amt * wh(r.ticker, r.ccy), net: amt * (1 - wh(r.ticker, r.ccy)), estimated: true }); }
     });
     proj.sort(function (a, b) { return a.date < b.date ? -1 : 1; });
-    L.rows.forEach(function (r) { per[r.ticker] = { ticker: r.ticker, name: r.name, mv: r.mv, cost: r.cost, ttm: 0, projected: 0, payments: 0 }; });
+    L.rows.forEach(function (r) { per[r.ticker] = { ticker: r.ticker, name: r.name, cls: r.cls, mv: r.mv, cost: r.cost, ttm: 0, projected: 0, payments: 0 }; });
     var ttm = 0, ttmNet = 0, pj = 0, pjNet = 0, bm = {};
     rec.forEach(function (r) { var k = r.date.slice(0, 7); if (r.date > from) { ttm += r.gross; ttmNet += r.net; if (per[r.ticker]) per[r.ticker].ttm += r.gross; } bm[k] = bm[k] || { month: k, received: 0, projected: 0 }; bm[k].received += r.gross; });
     proj.forEach(function (r) { var k = r.date.slice(0, 7); pj += r.gross; pjNet += r.net; if (per[r.ticker]) { per[r.ticker].projected += r.gross; per[r.ticker].payments++; } bm[k] = bm[k] || { month: k, received: 0, projected: 0 }; bm[k].projected += r.gross; });
