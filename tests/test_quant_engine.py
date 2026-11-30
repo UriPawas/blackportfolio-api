@@ -86,3 +86,28 @@ def test_endpoints_quant_no_esperan_la_calibracion_y_validan_emisoras(monkeypatc
     finally:
         api.app.dependency_overrides.clear()
         api._QUANT_STATE.update({"regime": None, "at": 0.0})
+
+
+def test_regresion_cuantilica_lp_recupera_cuantiles():
+    rng = np.random.default_rng(5)
+    x = rng.uniform(0, 1, 400)
+    y = 1 + 2 * x + (0.5 + x) * rng.standard_normal(400)
+    b50 = qe.quantile_lp(x[:, None], y, 0.5)
+    b90 = qe.quantile_lp(x[:, None], y, 0.9)
+    assert abs(b50[0] - 1) < 0.3 and abs(b50[1] - 2) < 0.5
+    assert b90[1] > b50[1]                                            # heterocedástica: el p90 crece más rápido
+    assert abs(np.mean(y <= b90[0] + b90[1] * x) - 0.9) < 0.02         # cobertura del 90 %
+
+
+def test_modelo_tactico_con_agrupamiento_de_volatilidad_tiene_habilidad():
+    rng = np.random.default_rng(6)
+    h, e, r = 1e-4, 0.0, []
+    for _ in range(3200):
+        h = 2e-6 + (0.05 + (0.12 if e < 0 else 0)) * e * e + 0.86 * h
+        e = math.sqrt(h) * rng.standard_normal()
+        r.append(e)
+    m = qe.tactical_model(np.array(r))
+    assert m and m["qlike"]["gain"] > 0                               # HAR mejor que la volatilidad de 63 días
+    q = m["ddQuantiles"]
+    assert q["0.5"] <= q["0.75"] <= q["0.9"] <= q["0.95"]
+    assert "10" in m["pDrawdown"] and 0 <= m["pDrawdown"]["10"]["p"] <= 1

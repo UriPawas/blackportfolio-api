@@ -377,7 +377,8 @@
     var asmHTML = '<section class="pmc-s panel pmc-asm" aria-labelledby="' + id + 'h4"><div class="panel-head"><h2 id="' + id + 'h4">Supuestos por activo</h2><span class="muted" data-asub></span></div>' +
       '<div class="pmc-tw" tabindex="0" role="region" aria-label="Tabla de supuestos por activo, desplazable"><table class="pmc-tb"><thead><tr><th scope="col">Activo</th><th scope="col">Peso</th><th scope="col">Prior de largo plazo</th><th scope="col">Último año</th><th scope="col">Usado</th><th scope="col">Volatilidad (σ)</th></tr></thead><tbody data-atb></tbody></table></div>' +
       '<p class="pmc-expl" data-expl></p></section>';
-    mount.innerHTML = '<div class="pmc" data-pmc>' + ctrlHTML + chartHTML + ledHTML + asmHTML + '<p class="pmc-foot">Simulación con supuestos · no es asesoría de inversión</p></div>';
+    var tacHTML = TR.tactical ? '<section class="pmc-s panel pmc-tac" aria-labelledby="' + id + 'h6"><div class="panel-head"><h2 id="' + id + 'h6">Riesgo próximos 90 días</h2><span class="muted" data-tacsub>Calculando con la historia de tu mezcla…</span></div><div data-tac aria-live="polite"></div></section>' : '';
+    mount.innerHTML = '<div class="pmc" data-pmc>' + ctrlHTML + chartHTML + ledHTML + tacHTML + asmHTML + '<p class="pmc-foot">Simulación con supuestos · no es asesoría de inversión</p></div>';
 
     /* ---------- cifras animadas ---------- */
     var reg = {}, rolls = [], timers = [];
@@ -579,6 +580,20 @@
     if (Mod.quantLoad) Mod.quantLoad(inp).then(function () { if (!dead) paintReg(); }); /* si llegó algo nuevo, 'campo:quant' vuelve a simular */
     var onQ = function () { if (dead) return; paintReg(); queue(); }; window.addEventListener('campo:quant', onQ); off.push(function () { window.removeEventListener('campo:quant', onQ); });
     paintReg();
+    /* riesgo táctico: volatilidad y caída de los próximos 90 días, cada cifra con su validación fuera de muestra */
+    function paintTac(j) {
+      var el = $('[data-tac]'), sub = $('[data-tacsub]'); if (!el || dead) return;
+      if (!j || j.error || !j.pDrawdown) { sub.textContent = ''; el.innerHTML = '<p class="pmc-tacn">' + esc(j && j.error || 'No se pudo calcular el riesgo táctico ahora; vuelve a intentar más tarde.') + '</p>'; return; }
+      var p10 = j.pDrawdown['10'], q = j.ddQuantiles || {}, pp = p10 ? (p10.useful ? p10.p : p10.base) : null, ql = j.qlike && j.qlike.gain;
+      sub.textContent = 'Con ' + fN(j.years || 0, 0) + ' años de historia de tu mezcla actual · datos al ' + (j.asOf || '');
+      function cell(v, l, h) { return '<div class="pmc-tc"><p class="pmc-tacv num">' + v + '</p><p class="pmc-tacl">' + l + '</p><p class="pmc-tacs">' + h + '</p></div>'; }
+      el.innerHTML = '<div class="pmc-tacg">' +
+        cell(pp == null ? '—' : fN(pp * 100, 0) + ' %', 'Probabilidad de una caída mayor a 10 %', p10 ? (p10.useful ? 'Lo normal para tu mezcla es <b class="num">' + fN(p10.base * 100, 0) + ' %</b>: hoy está ' + (p10.p > p10.base ? 'por encima' : 'por debajo') + '.' : 'Es la frecuencia histórica de tu mezcla: el modelo no la mejora con claridad fuera de muestra, así que no se presume más.') : '') +
+        cell(j.volForecast == null ? '—' : fPu(j.volForecast * 100, 1), 'Volatilidad esperada, anualizada', 'Mediana histórica <b class="num">' + fPu(j.volHistMedian * 100, 1) + '</b>' + (j.volPercentile != null ? '; más alta que en el ' + fN(j.volPercentile * 100, 0) + ' % de los días' : '')) +
+        cell(q['0.5'] == null ? '—' : fPu(-q['0.5'] * 100, 1), 'Caída máxima típica en 90 días', q['0.9'] != null ? '1 de cada 10 veces pasa de <b class="num">' + fPu(-q['0.9'] * 100, 1) + '</b>' : '') + '</div>' +
+        '<p class="pmc-tacn">Volatilidad por HAR-RV' + (ql != null ? ' (' + (ql > 0 ? fN(ql * 100, 0) + ' % mejor' : 'no mejor') + ' que la de los últimos 3 meses, medido fuera de muestra)' : '') + ' y caídas por regresión cuantílica. Es riesgo, no un pronóstico de precio.</p>';
+    }
+    if (TR.tactical && Mod.tactical) Mod.tactical(inp).then(paintTac, function () { paintTac(null); });
     if (mount.animate && !reduce()) mount.animate([{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }], { duration: 220, easing: EASE });
     if (window.ResizeObserver) { var ro_ = new ResizeObserver(function () { chart.size(); if (!started && visible()) start(); }); ro_.observe($('[data-stage]')); ro_.observe(mount); off.push(function () { ro_.disconnect(); }); }
     var resz = function () { chart.size(); }; window.addEventListener('resize', resz); off.push(function () { window.removeEventListener('resize', resz); });

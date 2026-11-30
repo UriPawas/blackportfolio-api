@@ -431,6 +431,16 @@
   function regimeReady() { return !!(QD.regime && QD.regime.regime && tier().regime); }
   function regimeInfo() { return regimeReady() ? QD.regime : null; }
   function quantVersion() { return QD.v; }
+  /* riesgo táctico a 90 días (servidor: HAR-RV + regresión cuantílica + logística con validación fuera de muestra) */
+  var TAC = {};
+  function tactical(inp) {
+    var R0 = window.CAMPO_REAL; if (!R0 || !R0.quant || !R0.quant.volForecast || !tier().tactical) return Promise.resolve(null);
+    var as = inp.assets.filter(function (a) { return a.ck !== 'debt' && a.w > 0; });
+    if (!as.length) return Promise.resolve(null);
+    var body = { tickers: as.map(function (a) { return a.ticker; }), weights: as.map(function (a) { return +a.w.toFixed(4); }), ccys: as.map(function (a) { return a.lc || a.ccy || ''; }), base: T.base || 'MXN' };
+    var key = JSON.stringify(body);
+    return TAC[key] || (TAC[key] = R0.quant.volForecast(body).then(function (j) { if (!j) delete TAC[key]; return j; }));
+  }
   function lnr(x) { return Math.log(Math.max(1e-9, x)); }
   /* convierte un paquete v1 en uno del modo 'regime' */
   function toRegime(P, inp, o) {
@@ -761,7 +771,7 @@
 
   function irr(V0, flows, VT, M) { return Q.irr(V0, flows, VT, M); }
   window.CampoModel = { A: A, CLS: CLS, ledger: ledger, inputs: inputs, stats: stats, targets: targets, rebalance: rebalance, mc: mc, goal: goal,
-    mcAsync: mcAsync, goalAsync: goalAsync, mcBundle: mcBundle, tier: tier, MC_DEF: MC_DEF, hrp: hrpW, quantLoad: quantLoad, regimeInfo: regimeInfo, regimeReady: regimeReady, quantVersion: quantVersion,
+    mcAsync: mcAsync, goalAsync: goalAsync, mcBundle: mcBundle, tier: tier, MC_DEF: MC_DEF, hrp: hrpW, quantLoad: quantLoad, regimeInfo: regimeInfo, regimeReady: regimeReady, quantVersion: quantVersion, tactical: tactical,
     alternatives: ALTS, counterfactual: counterfactual, closed: closed, scenarios: SCENARIOS, stress: stress, replayLoad: replayLoad, dividends: dividends, irr: irr,
     WH_DEF: WH_DEF, WH_KEY: WH_K };
 })();

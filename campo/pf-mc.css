@@ -198,3 +198,13 @@
 .pmc-regl dd.pmc-regh { grid-column: 1 / -1; text-align: left; font-size: 12.5px; color: var(--text-3); }
 .pmc-md { max-width: 260px; }
 @container (min-width: 620px) { .pmc-regl { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 20px; } }
+
+/* ---------- riesgo próximos 90 días (Capa 3) ---------- */
+.pmc-tacg { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1px; background: var(--line); border: 1px solid var(--line); border-radius: var(--r-md); overflow: clip; }
+.pmc-tc { background: var(--s1); padding: 12px; display: grid; gap: 4px; align-content: start; }
+.pmc-tacv { margin: 0; font-size: 24px; font-weight: 600; color: var(--text); line-height: 1.15; }
+.pmc-tacl { margin: 0; font-size: 14px; font-weight: 500; color: var(--text-2); }
+.pmc-tacs { margin: 0; font-size: 13px; line-height: 1.45; color: var(--text-3); }
+.pmc-tacs b { color: var(--text-2); font-weight: 600; }
+.pmc-tacn { margin: 0; font-size: 13px; line-height: 1.5; color: var(--text-3); max-width: 75ch; }
+@container (min-width: 600px) { .pmc-tacg { grid-template-columns: repeat(3, minmax(0, 1fr)); } }

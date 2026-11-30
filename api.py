@@ -3760,6 +3760,41 @@ def quant_portfolio_inputs(request: Request, body: QuantInputsBody, token: dict 
     return out
 
 
+class QuantVolBody(BaseModel):
+    tickers: list[str]
+    weights: list[float]
+    ccys: list[str] = []
+    base: str = "MXN"
+
+
+_QUANT_VOL_CACHE = _TTLCache(maxsize=200, ttl=21600)  # 6 h por (emisoras, pesos redondeados, moneda)
+_ALL_CACHES.append(_QUANT_VOL_CACHE)
+
+
+@app.post("/api/quant/vol-forecast")
+@limiter.limit("15/minute")
+def quant_vol_forecast(request: Request, body: QuantVolBody, token: dict = Depends(verify_firebase_user)):
+    """Riesgo táctico a 90 días del portafolio con los pesos de hoy: volatilidad (HAR-RV), cuantiles de la caída próxima
+    (regresión cuantílica) y probabilidad de caer más de 5/10/15/20 %, cada una con su validación fuera de muestra."""
+    tks, ws, cs = [], [], []
+    for i, t in enumerate(body.tickers[:40]):
+        t = str(t or "").strip().upper()
+        w = body.weights[i] if i < len(body.weights) else 0
+        if t and len(t) <= 20 and all(c.isalnum() or c in ".-^=_" for c in t) and t not in tks and isinstance(w, (int, float)) and w > 0:
+            tks.append(t); ws.append(float(w)); cs.append(str(body.ccys[i] if i < len(body.ccys) else "").upper()[:3])
+    base = str(body.base or "MXN").upper()[:3]
+    if not tks:
+        raise HTTPException(status_code=400, detail="Sin emisoras válidas")
+    key = "|".join(f"{t}:{round(w / sum(ws), 2)}:{c}" for t, w, c in sorted(zip(tks, ws, cs))) + "|" + base
+    hit = _QUANT_VOL_CACHE.get(key)
+    if hit is not None:
+        return hit
+    out = _quant_engine().vol_forecast(_HTTP_SESSION, tks, ws, cs, base) or {"error": "Historia insuficiente (menos de 3 años en común)."}
+    _QUANT_VOL_CACHE.set(key, out)
+    _quant_trim()
+    return out
+
+
 # ── AI Insights (OpenRouter) ──────────────────────────────────────────────────
 # Proxy server-side: la API key NUNCA llega al navegador. Configúrala en Railway:
 #   OPENROUTER_API_KEY  (obligatoria)

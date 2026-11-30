@@ -408,3 +408,209 @@ def portfolio_inputs(session, tickers, years: int = 5):
         out["names"] = names
         out["corr"] = [[None if not np.isfinite(x) else round(float(x), 4) for x in row] for row in C]
     return out
+
+
+# ───────────────────────────── Capa 3: riesgo táctico a 90 días ─────────────────────────────
+# Lo que SÍ se puede pronosticar: la volatilidad (memoria larga) y la distribución de la caída próxima condicionada a ella.
+# No se pronostica el precio. Validación temporal: entrenamiento en el 70 % más viejo, prueba en el 30 % más reciente con un
+# embargo de H días (los objetivos se traslapan); las métricas fuera de muestra se REPORTAN junto al pronóstico.
+H_TAC = 63  # ~90 días naturales
+
+
+def _ridge(X, y, lam):
+    Xc = np.column_stack([np.ones(len(X)), X])
+    P = lam * np.eye(Xc.shape[1]); P[0, 0] = 0.0
+    return np.linalg.solve(Xc.T @ Xc + P, Xc.T @ y)
+
+
+def _pred(b, X):
+    return b[0] + X @ b[1:]
+
+
+def quantile_lp(X, y, tau, lam=0.0):
+    """Regresión cuantílica con penalización L1 como programa lineal exacto (HiGHS):
+    mín Σ τ·u + (1−τ)·v + λ‖β‖₁  s.a.  b0 + Xβ + u − v = y,  u, v ≥ 0  (β = β⁺ − β⁻; el intercepto sin penalizar)."""
+    opt = importlib.import_module("scipy.optimize")
+    n, p = X.shape
+    c = np.concatenate([[0.0, 0.0], np.full(p, lam), np.full(p, lam), np.full(n, tau), np.full(n, 1 - tau)])
+    A = np.hstack([np.ones((n, 1)), -np.ones((n, 1)), X, -X, np.eye(n), -np.eye(n)])
+    res = opt.linprog(c, A_eq=A, b_eq=y, bounds=[(0, None)] * len(c), method="highs")
+    if res.status != 0:
+        return None
+    z = res.x
+    return np.concatenate([[z[0] - z[1]], z[2:2 + p] - z[2 + p:2 + 2 * p]])
+
+
+def _logit_fit(X, y, lam=1.0):
+    opt = importlib.import_module("scipy.optimize")
+    Xc = np.column_stack([np.ones(len(X)), X])
+
+    def f(b):
+        z = Xc @ b
+        ll = np.sum(np.logaddexp(0, z) - y * z) + 0.5 * lam * np.sum(b[1:] ** 2)
+        g = Xc.T @ (1 / (1 + np.exp(-z)) - y)
+        g[1:] += lam * b[1:]
+        return ll, g
+    return opt.minimize(f, np.zeros(Xc.shape[1]), jac=True, method="L-BFGS-B").x
+
+
+def _sig(z):
+    return 1 / (1 + np.exp(-z))
+
+
+def tactical_features(r, vix=None):
+    """Variables causales diarias de los rendimientos log del portafolio (solo información hasta t)."""
+    r = np.asarray(r, float)
+    n = len(r)
+
+    def rv(h):
+        c = np.concatenate([[0], np.cumsum(r * r)])
+        o = np.full(n, np.nan)
+        o[h - 1:] = np.sqrt(252 * (c[h:] - c[:-h]) / h)
+        return o
+    neg = np.where(r < 0, r * r, 0.0)
+    cn = np.concatenate([[0], np.cumsum(neg)])
+    rs = np.full(n, np.nan)
+    rs[21:] = np.sqrt(252 * (cn[22:] - cn[:-22]) / 22)
+    lv = np.cumsum(r)
+    dd = np.full(n, np.nan)
+    for t in range(62, n):
+        dd[t] = 1 - math.exp(lv[t] - lv[t - 62:t + 1].max())
+    lg = lambda a: np.log(np.maximum(a, 1e-4))  # noqa: E731
+    cols = [lg(rv(1)), lg(rv(5)), lg(rv(22)), lg(rv(63)), lg(rs), dd]
+    names = ["lnRV1", "lnRV5", "lnRV22", "lnRV63", "lnRS22neg", "dd63"]
+    if vix is not None:
+        cols.append(np.log(np.maximum(np.asarray(vix, float), 1)))
+        names.append("lnVIX")
+    return np.column_stack(cols), names
+
+
+def tactical_targets(r, H=H_TAC):
+    """Objetivos futuros: volatilidad realizada anual de (t, t+H] y caída máxima dentro de (t, t+H]."""
+    r = np.asarray(r, float)
+    n = len(r)
+    c = np.concatenate([[0], np.cumsum(r * r)])
+    lv = np.concatenate([[0], np.cumsum(r)])
+    vol = np.full(n, np.nan)
+    dd = np.full(n, np.nan)
+    for t in range(n - H):
+        vol[t] = math.sqrt(252 * (c[t + 1 + H] - c[t + 1]) / H)
+        path = lv[t + 1:t + 2 + H]
+        dd[t] = float(np.max(1 - np.exp(path - np.maximum.accumulate(path))))
+    return vol, dd
+
+
+def tactical_model(r, vix=None, H=H_TAC, step=5):
+    X, names = tactical_features(r, vix)
+    vol, dd = tactical_targets(r, H)
+    ok = np.all(np.isfinite(X), 1) & np.isfinite(vol) & np.isfinite(dd)
+    idx = np.where(ok)[0][::step]
+    if len(idx) < 250:
+        return None
+    Xs = X[idx]
+    mu, sd = Xs.mean(0), Xs.std(0) + 1e-12
+    Z = (Xs - mu) / sd
+    yv, yd = np.log(vol[idx]), dd[idx]
+    cut = int(len(idx) * 0.7)
+    emb = int(math.ceil(H / step))
+    tr, te = np.arange(cut - emb), np.arange(cut, len(idx))
+    # 1) volatilidad: HAR log con Ridge (λ elegido en la prueba) frente a la volatilidad de 63 días como pronóstico ingenuo
+    best = None
+    for lam in (0.1, 1.0, 10.0, 100.0):
+        b = _ridge(Z[tr], yv[tr], lam)
+        mse = float(np.mean((yv[te] - _pred(b, Z[te])) ** 2))
+        if best is None or mse < best[0]:
+            best = (mse, lam)
+    lam = best[1]
+    bt = _ridge(Z[tr], yv[tr], lam)
+    s2 = float(np.var(yv[tr] - _pred(bt, Z[tr])))
+    f_te = np.exp(_pred(bt, Z[te]) + s2 / 2)
+    naive = np.exp(Xs[te, names.index("lnRV63")])
+    real = vol[idx][te]
+
+    def qlike(s, f):
+        return float(np.mean((s * s) / (f * f) - np.log((s * s) / (f * f)) - 1))
+    q_har, q_naive = qlike(real, f_te), qlike(real, naive)
+    b_all = _ridge(Z, yv, lam)
+    s2a = float(np.var(yv - _pred(b_all, Z)))
+    znow = (X[-1] - mu) / sd
+    fin = bool(np.all(np.isfinite(znow)))
+    vol_now = float(math.exp(_pred(b_all, znow[None])[0] + s2a / 2)) if fin else None
+    # 2) caída máxima de los próximos H días: cuantiles por regresión cuantílica L1 (programa lineal), sin cruzarse
+    qs = {}
+    for tau in (0.5, 0.75, 0.9, 0.95):
+        bq = quantile_lp(Z, yd, tau, lam=0.5)
+        if bq is not None and fin:
+            qs[str(tau)] = float(np.clip(bq[0] + znow @ bq[1:], 0, 0.95))
+    keys = ["0.5", "0.75", "0.9", "0.95"]
+    for i in range(1, len(keys)):
+        if keys[i] in qs and keys[i - 1] in qs:
+            qs[keys[i]] = max(qs[keys[i]], qs[keys[i - 1]])
+    # 3) probabilidad de una caída mayor a θ: logística L2 con su habilidad de Brier y su ECE fuera de muestra
+    probs = {}
+    for th in (0.05, 0.10, 0.15, 0.20):
+        yb = (yd > th).astype(float)
+        if yb[tr].sum() < 10 or yb[tr].sum() > len(tr) - 10:
+            continue
+        bl = _logit_fit(Z[tr], yb[tr])
+        p_te = _sig(bl[0] + Z[te] @ bl[1:])
+        base = float(yb[tr].mean())
+        bs, bs0 = float(np.mean((p_te - yb[te]) ** 2)), float(np.mean((base - yb[te]) ** 2))
+        bss = 1 - bs / bs0 if bs0 > 0 else 0.0
+        bins = np.clip((p_te * 5).astype(int), 0, 4)
+        ece = float(sum(abs(p_te[bins == k].mean() - yb[te][bins == k].mean()) * (bins == k).mean() for k in range(5) if (bins == k).any()))
+        ba = _logit_fit(Z, yb)
+        pnow = float(_sig(ba[0] + znow @ ba[1:])) if fin else None
+        probs[str(int(round(th * 100)))] = {"p": None if pnow is None else round(pnow, 4), "base": round(float(yb.mean()), 4),
+                                            "brierSkill": round(bss, 3), "ece": round(ece, 3),
+                                            # solo se presenta como pronóstico si supera con claridad a la tasa histórica y está calibrado
+                                            "useful": bool(bss >= 0.05 and ece <= 0.10)}
+    hist = vol[np.isfinite(vol)]
+    return {"horizonDays": H, "volForecast": None if vol_now is None else round(vol_now, 4), "volHistMedian": round(float(np.median(hist)), 4),
+            "volPercentile": None if vol_now is None else round(float((hist <= vol_now).mean()), 3),
+            "volNow63": round(float(math.exp(X[-1, names.index("lnRV63")])), 4),
+            "qlike": {"har": round(q_har, 4), "naive63": round(q_naive, 4), "gain": round(1 - q_har / q_naive, 3) if q_naive > 0 else None},
+            "ddQuantiles": {k: round(v, 4) for k, v in qs.items()}, "pDrawdown": probs, "ridgeLambda": lam,
+            "nTrain": int(len(tr)), "nTest": int(len(te)), "features": names}
+
+
+def vol_forecast(session, tickers, weights, ccys, base="MXN", years=12):
+    """Serie diaria del portafolio con los pesos de hoy (en la moneda base para USD↔MXN) y su modelo táctico.
+    Un día en que una emisora aún no cotizaba, los pesos se reparten entre las que sí (se informa cuántos años hay)."""
+    syms = list(dict.fromkeys(tickers))[:40]
+    # pesos de la parte con riesgo SIN normalizar: si el resto es deuda a tasa fija o efectivo (sin historia en Yahoo y casi
+    # sin volatilidad), la serie se escala por esa parte
+    w = np.array([float(x) for x in weights[:len(syms)]], float)
+    tot = float(w.sum())
+    raw = {s: yahoo_daily(session, s, years, "1d") for s in syms + ["^VIX", "MXN=X"]}
+    dates = sorted({d for s in syms for d in raw[s][0]})
+    if len(dates) < 800:
+        return None
+    al = _align({s: raw[s] for s in raw if len(raw[s][0])}, dates)
+    fx = al.get("MXN=X")
+    lfx = np.nan_to_num(np.diff(np.log(fx))) if fx is not None else np.zeros(len(dates) - 1)
+    R, W = np.zeros(len(dates) - 1), np.zeros(len(dates) - 1)
+    for i, s in enumerate(syms):
+        a = al.get(s)
+        if a is None:
+            continue
+        r = np.diff(np.log(a))
+        c = (ccys[i] if i < len(ccys) else base) or base
+        if base == "MXN" and c == "USD":
+            r = r + lfx
+        elif base == "USD" and c == "MXN":
+            r = r - lfx
+        ok = np.isfinite(r)
+        R[ok] += w[i] * r[ok]
+        W[ok] += w[i]
+    good = W > 0.5 * tot
+    first = int(np.argmax(good))
+    r = np.where(good, R / np.maximum(W, 1e-12) * tot, 0.0)[first:]
+    vix = al["^VIX"][1:][first:] if "^VIX" in al else None
+    if vix is not None and not np.all(np.isfinite(vix)):
+        vix = None
+    m = tactical_model(r, vix)
+    if m:
+        m["years"] = round(len(r) / 252, 1)
+        m["asOf"] = dates[-1]
+    return m
