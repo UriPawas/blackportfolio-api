@@ -60,13 +60,20 @@
   function valueOf(pf) { try { var i = CM.inputs(pf); return i ? i.value : 0; } catch (e) { return 0; } }
   function save(id, st) { try { if (window.localStorage) localStorage.setItem('campo.metas.' + id, JSON.stringify({ goals: st.goals, real: st.real })); } catch (e) { } }
 
-  /* motor: la distribución depende de (meta, plazo, parte, pesos de hoy) y `when` del aporte; pAt(c) sirve para cualquier aporte */
-  var engCache = {}, engN = 0;
-  function engine(inp, g, real) {
+  /* motor: el MISMO del Monte Carlo (CampoModel.goal/goalAsync), con sus supuestos por omisión — con todo el portafolio, la misma
+     meta, plazo y aporte, la probabilidad es la misma que la del Monte Carlo. La corrida completa va al Worker; mientras llega, la
+     tarjeta se pinta con las primeras 400 trayectorias de esa misma corrida (un subconjunto exacto) y luego se afina sola. */
+  var engCache = {}, engN = 0, engWait = {};
+  function engine(inp, g, real, onReady) {
     var start = g.share / 100 * inp.value, key = inp.uid + '|' + g.target + '|' + g.years + '|' + g.monthly + '|' + Math.round(start) + '|' + (real ? 1 : 0);
-    if (engCache[key]) return engCache[key];
-    if (++engN > 40) { engCache = {}; engN = 0; }
-    return (engCache[key] = CM.goal(inp, { target: g.target, years: g.years, monthly: g.monthly, real: real, start: start }));
+    var spec = { target: g.target, years: g.years, monthly: g.monthly, real: real, start: start };
+    if (engCache[key] && !engCache[key]._pv) return engCache[key];
+    if (!engCache[key]) { if (++engN > 40) { engCache = {}; engN = 0; } engCache[key] = CM.goal(inp, Object.assign({ n: 400 }, spec)); engCache[key]._pv = true; }
+    if (!engWait[key] && CM.goalAsync) {
+      engWait[key] = 1;
+      CM.goalAsync(inp, spec, 'meta:' + key, function (e) { delete engWait[key]; engCache[key] = e; if (onReady) onReady(e); });
+    }
+    return engCache[key];
   }
 
   /* ============================== fechas ============================== */
@@ -233,7 +240,7 @@
       var diff = Math.abs(cv - c.g.monthly) > 0.5; c.reset.hidden = !diff; c.keep.hidden = !diff;
     }
     function paintCard(c, animate, delay) {
-      var g = c.g, eng = engine(inp, g, st.real); c.eng = eng; var start = g.share / 100 * inp.value;
+      var g = c.g, eng = engine(inp, g, st.real, function () { if (!dead && cards[g.id] === c && c.g === g) paintCard(c, true, 0); }); c.eng = eng; var start = g.share / 100 * inp.value;
       c.el.querySelector('[data-name]').textContent = g.name;
       c.el.querySelector('[data-meta]').innerHTML = '<span class="num">' + fM(g.target) + '</span> en ' + realTxt() + ' · ' + when(g.years) + ' (' + g.years + (g.years === 1 ? ' año' : ' años') + ') · ' + g.share + ' % del portafolio (<span class="num">' + fM(start) + '</span> hoy)';
       c.el.querySelector('[data-edit]').setAttribute('aria-label', 'Editar la meta ' + g.name); c.el.querySelector('[data-del]').setAttribute('aria-label', 'Eliminar la meta ' + g.name);

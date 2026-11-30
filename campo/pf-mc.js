@@ -329,7 +329,7 @@
       '<details class="pmc-adv"><summary><span>Supuestos avanzados</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg></summary><div class="pmc-advb"><div class="pmc-advg">' +
       sel('dist', 'Distribución de rendimientos', [['normal', 'Normal'], ['t', 't de Student (colas gruesas)'], ['block', 'Bootstrap por bloques (meses reales)']], P.dist) +
       sel('drift', 'Deriva (rendimiento esperado)', [['blend', 'Mixta: prior de largo plazo y último año'], ['prior', 'Solo prior de largo plazo'], ['sample', 'Solo el último año']], P.drift) +
-      sel('reb', 'Rebalanceo', [['annual', 'Anual'], ['quarterly', 'Trimestral'], ['band', 'Por bandas de ±5 %'], ['none', 'Ninguno']], P.reb) +
+      sel('reb', 'Rebalanceo', [['annual', 'Anual'], ['quarterly', 'Trimestral'], ['band', 'Por bandas de ±5 %'], ['contrib', 'Solo con aportes (sin vender: sin ISR)'], ['none', 'Ninguno']], P.reb) +
       '<div class="pmc-f"><label for="' + id + '-fee">Comisión anual (%)</label><input type="number" id="' + id + '-fee" min="0" max="5" step="0.05" inputmode="decimal" value="' + P.fee + '" data-n="fee"></div>' +
       '<div class="pmc-f"><label for="' + id + '-tc">Costo por operación (%)</label><input type="number" id="' + id + '-tc" min="0" max="3" step="0.01" inputmode="decimal" value="' + P.tc + '" data-n="tc" aria-describedby="' + id + '-tch"><span class="pmc-hint" id="' + id + '-tch">0.29 % = 0.25 % de comisión + IVA</span></div></div>' +
       '<div class="pmc-cks">' + chk('tax', 'Descontar el ISR al rebalancear', P.tax) + chk('indexed', 'Aportes indexados a la inflación', P.indexed) + chk('unc', 'Incertidumbre de parámetros', P.unc) + '</div>' +
@@ -378,7 +378,7 @@
     function unitTxt() { return P.real ? 'en valor de hoy' : 'en valor nominal'; }
     function paintAll(first) {
       var s = res.stats, M = res.months, inv = res.invested[M], yrTxt = res.years + (res.years === 1 ? ' año' : ' años'), last = mLabel(M);
-      $('[data-sub]').textContent = scope + ' · ' + fN(res.n, 0) + ' trayectorias simuladas';
+      $('[data-sub]').textContent = scope + ' · ' + fN(res.n, 0) + ' trayectorias simuladas' + (res._pv ? ' · afinando…' : '');
       $('[data-ctitle]').textContent = 'Abanico de resultados a ' + yrTxt;
       $('[data-csub]').textContent = 'Valores ' + unitTxt() + ' · hasta ' + last;
       $('[data-ledsub]').textContent = 'A ' + yrTxt + ' · ' + unitTxt();
@@ -426,10 +426,13 @@
     chart = Chart($('[data-stage]'), getDead, { read: read });
 
     /* ---------- ejecución (con rAF para no ahogar al deslizar) ---------- */
-    var qid = 0, qt = 0;
+    var qid = 0, qt = 0, ch = 'mc-' + id;
+    function show(r, anim, first) { res = r; chart.set(snap(res, P.goal || 0), res, anim); paintAll(first); read(-1); }
+    /* el motor corre en un Worker (CampoModel.mcAsync): primero 1 000 trayectorias y luego todas las del plan; la vista previa es un
+       subconjunto exacto de la corrida completa, así que el abanico solo se afina. La primera vista sale aquí mismo con 600. */
     function run(anim, first) {
-      var r; try { r = Mod.mc(inp, opts()); } catch (e) { return; }
-      res = r; chart.set(snap(res, P.goal || 0), res, anim); paintAll(first); read(-1);
+      if (first) { try { var r0 = Mod.mc(inp, Object.assign(opts(), { n: 600 })); r0._pv = true; show(r0, false, true); } catch (e) { return; } }
+      try { Mod.mcAsync(inp, opts(), ch, function (r, pv) { if (dead) return; r._pv = pv; show(r, true, false); }); } catch (e) { }
     }
     function queue() {
       if (qid || dead) return;

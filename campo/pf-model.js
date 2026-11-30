@@ -11,13 +11,11 @@
    En producción, con los datos reales de campo/datos.js. */
 (function () {
   'use strict';
-  var D = window.PORTIFY_DEMO, T = window.CampoTracker, R = window.CampoPfResumen;
-  if (!D || !T || !R || !R.calc) return;
+  var D = window.PORTIFY_DEMO, T = window.CampoTracker, R = window.CampoPfResumen, Q = window.CampoQuant;
+  if (!D || !T || !R || !R.calc || !Q) return; /* sin el núcleo (quant-core.js) no hay motor: las pestañas muestran su estado vacío */
   var C = R.calc, TOT = 252, LAST = TOT - 1, NR = LAST;
 
-  function mulberry32(a) { return function () { a |= 0; a = (a + 0x6D2B79F5) | 0; var t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
   function hashStr(s) { var h = 2166136261; for (var i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return h >>> 0; }
-  function normal(rnd) { var s = null; return function () { if (s !== null) { var t = s; s = null; return t; } var u = 1 - rnd(), v = rnd(), r = Math.sqrt(-2 * Math.log(u)); s = r * Math.sin(2 * Math.PI * v); return r * Math.cos(2 * Math.PI * v); }; }
   function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
   function sum(a) { var s = 0; for (var i = 0; i < a.length; i++) s += a[i]; return s; }
 
@@ -80,9 +78,9 @@
   /* cualquier cambio de datos o de moneda invalida TODO lo derivado: entradas, choques del Monte Carlo y factores.
      Antes la caché de choques se identificaba por (portafolio, k, horizonte…) sin la moneda ni la covarianza: una cartera de bonos
      en pesos vista en dólares mostraba σ 12.8 % en la tabla pero simulaba con los choques de 0.05 % de su versión en pesos. */
-  if (T.on) T.on('change', function (ev) { inCache = {}; shockCache = null; if (ev && ev.type === 'base') { FAC = null; syncBase(); } });
+  if (T.on) T.on('change', function (ev) { inCache = {}; if (ev && ev.type === 'base') { FAC = null; syncBase(); } });
   /* una tasa o inflación que llegó después del arranque (datos.js) */
-  if (window.addEventListener) window.addEventListener('campo:rates', function () { syncBase(); inCache = {}; shockCache = null; });
+  if (window.addEventListener) window.addEventListener('campo:rates', function () { syncBase(); inCache = {}; });
   function fac() {
     if (FAC) return FAC;
     var S = lrs(mk('S&P 500')), N = lrs(mk('Nasdaq 100')), Tc = new Float64Array(NR);
@@ -145,8 +143,18 @@
       }
       delta = gam > 1e-9 * piS ? clamp((piS - rhoS) / gam / NR, 0, 1) : 0; /* con dos activos el objetivo ES la muestra (γ ≈ 0): no hay nada que encoger */
     }
+    /* Marchenko-Pastur sobre la correlación muestral de los activos vivos (con 5 o más): los eigenvalores que no se distinguen
+       del ruido de una matriz aleatoria se reemplazan por su promedio (CampoQuant.rmtClean). Luego la mezcla de Ledoit-Wolf con
+       la intensidad δ* de arriba. Con 10 activos y 251 días, típicamente sobreviven 2–3 factores; los demás eran ruido que los
+       optimizadores convertían en apuestas. */
+    var Cs = null, liveIx = [], rmt = null; for (i = 0; i < k; i++) if (live[i]) liveIx.push(i);
+    if (Q && liveIx.length >= 5) {
+      var nl = liveIx.length, Cf = new Float64Array(nl * nl), a1, b1;
+      for (a1 = 0; a1 < nl; a1++) for (b1 = 0; b1 < nl; b1++) Cf[a1 * nl + b1] = a1 === b1 ? 1 : S[liveIx[a1]][liveIx[b1]] / (sd[liveIx[a1]] * sd[liveIx[b1]]);
+      rmt = Q.rmtClean(Cf, nl, NR); Cs = {}; for (a1 = 0; a1 < nl; a1++) for (b1 = 0; b1 < nl; b1++) Cs[liveIx[a1] * k + liveIx[b1]] = rmt.C[a1 * nl + b1];
+    }
     var cov = [], corr = []; for (i = 0; i < k; i++) { cov.push(new Float64Array(k)); corr.push(new Float64Array(k)); }
-    for (i = 0; i < k; i++) for (j = 0; j < k; j++) { var rr = i === j ? 1 : live[i] && live[j] ? (1 - delta) * S[i][j] / (sd[i] * sd[j]) + delta * rbar : 0; corr[i][j] = rr; cov[i][j] = rr * sd[i] * sd[j]; }
+    for (i = 0; i < k; i++) for (j = 0; j < k; j++) { var rr = i === j ? 1 : live[i] && live[j] ? (1 - delta) * (Cs ? Cs[i * k + j] : S[i][j] / (sd[i] * sd[j])) + delta * rbar : 0; corr[i][j] = rr; cov[i][j] = rr * sd[i] * sd[j]; }
     var bm = sum(F.B) / NR, vB = 0; for (t = 0; t < NR; t++) vB += (F.B[t] - bm) * (F.B[t] - bm);
     var tot = 0; rows.forEach(function (r) { tot += r.mv; });
     var ws = drift === 'prior' ? 0 : drift === 'sample' ? 1 : Y / (Y + A.kappa);
@@ -164,7 +172,8 @@
         muS: muS, muP: muP, mu: mu, er: Math.exp(mu + s2 / 2) - 1, prior: E0, fb: fb };
     });
     var out = { uid: ++inSeq, id: L.id, name: L.name, pf: pf, L: L, drift: drift, value: L.value, cash: Math.max(0, L.cashEnd || 0), invested: L.dep - L.wd, k: k, Y: Y,
-      assets: assets, cov: cov, corr: corr, chol: chol(cov), X: Xd, rbar: rbar, shrink: delta, A: A };
+      assets: assets, cov: cov, corr: corr, chol: chol(cov), X: Xd, rbar: rbar, shrink: delta, A: A,
+      rmt: rmt ? { n: liveIx.length, signal: rmt.nSignal, lplus: rmt.lplus } : null };
     out.port = stats(out);
     return (inCache[key] = out);
   }
@@ -260,15 +269,34 @@
     var a = climb(new Float64Array(k).fill(1 / k)), b = climb(minVar(inp));
     return a.f >= b.f ? a.w : b.w;
   }
+  function flat(Mx) { var k = Mx.length, o = new Float64Array(k * k); for (var i = 0; i < k; i++) for (var j = 0; j < k; j++) o[i * k + j] = Mx[i][j]; return o; }
+  /* exactos por QP de conjunto activo (CampoQuant): mínima varianza y Máximo Sharpe por Charnes-Cooper. El ascenso por gradiente
+     de arriba queda como respaldo si el núcleo no cargó. */
+  function minVarX(inp) { return Q ? Q.minVarQP(flat(inp.cov), inp.k, capOf(inp.k)) : minVar(inp); }
+  function maxSharpeX(inp) {
+    if (!Q) return maxSharpe(inp);
+    var e = Float64Array.from(inp.assets.map(function (a) { return a.er - A.rf; })), w = Q.maxSharpeQP(flat(inp.cov), e, inp.k, capOf(inp.k));
+    return w || minVarX(inp); /* ninguna mezcla factible rinde más que la tasa libre de riesgo: la de menor riesgo */
+  }
+  function hrpW(inp) { return Q ? Q.hrp(flat(inp.cov), flat(inp.corr), inp.k, capOf(inp.k)) : riskParity(inp); }
   function targets(inp) {
-    var k = inp.k, eq = new Float64Array(k).fill(1 / k);
-    return [
+    var k = inp.k, eq = new Float64Array(k).fill(1 / k), cp = Math.round(capOf(k) * 100), tg = [
       { id: 'actual', name: 'Pesos actuales', note: 'Lo que tienes hoy.', w: Float64Array.from(weightsOf(inp)) },
       { id: 'iguales', name: 'Pesos iguales', note: 'Lo mismo en cada posición.', w: eq },
-      { id: 'minvar', name: 'Mínima volatilidad', note: 'La mezcla que menos se mueve con tus mismas posiciones. Tope de ' + Math.round(capOf(k) * 100) + ' % por posición.', w: minVar(inp) },
-      { id: 'paridad', name: 'Paridad de riesgo', note: 'Cada posición aporta el mismo riesgo. Tope de ' + Math.round(capOf(k) * 100) + ' % por posición.', w: riskParity(inp) },
-      { id: 'sharpe', name: 'Máx. rendimiento por riesgo', note: 'Máximo Sharpe con la deriva encogida al prior (no con el último año). Tope de ' + Math.round(capOf(k) * 100) + ' %.', w: maxSharpe(inp) }
-    ].map(function (t) { t.stats = stats(inp, t.w); return t; });
+      { id: 'minvar', name: 'Mínima volatilidad', note: 'La mezcla que menos se mueve con tus mismas posiciones. Tope de ' + cp + ' % por posición.', w: minVarX(inp) },
+      { id: 'paridad', name: 'Paridad de riesgo', note: 'Cada posición aporta el mismo riesgo. Tope de ' + cp + ' % por posición.', w: riskParity(inp) }
+    ];
+    /* Paridad jerárquica (López de Prado): Investor en adelante */
+    if (tier().hrp && k >= 3) tg.push({ id: 'hrp', name: 'Paridad jerárquica', note: 'Agrupa tus activos parecidos antes de repartir el riesgo, para no duplicar apuestas: dos fondos del mismo índice cuentan casi como uno. No depende de invertir la matriz de covarianzas, así que no se dispara con ruido. Tope de ' + cp + ' % por posición.', w: hrpW(inp) });
+    tg.push({ id: 'sharpe', name: 'Máx. rendimiento por riesgo', note: 'Máximo Sharpe exacto con la deriva encogida al prior (no con el último año). Tope de ' + cp + ' %.', w: maxSharpeX(inp) });
+    return tg.map(function (t) { t.stats = stats(inp, t.w); return t; });
+  }
+  /* capacidades por plan (matriz de monetización): trayectorias y módulos. Sin cuenta (vista de muestra) o en la demo, todo. */
+  function tier() {
+    var R0 = window.CAMPO_REAL, p = R0 && R0.plan ? R0.plan : 'Wealth Desk', all = !R0 || R0.demo || (R0.limit && R0.limit.admin);
+    if (all) p = 'Wealth Desk';
+    var inv = p !== 'Explorer', adv = p === 'Advisor Pro' || p === 'Wealth Desk';
+    return { plan: p, n: p === 'Explorer' ? 2000 : p === 'Investor' ? 5000 : 10000, regime: inv, fx: inv, retire: inv, hrp: inv, tactical: inv, factors: adv, tails: adv, ai: adv };
   }
 
   /* ============================== plan de rebalanceo ==============================
@@ -325,188 +353,137 @@
   }
 
   /* ============================== Monte Carlo ==============================
-     Mensual, por activo, con correlaciones (Cholesky). Choques cacheados por (portafolio, horizonte, distribución, semilla):
-     mover la aportación, la comisión o el rebalanceo reutiliza los MISMOS números aleatorios → el cono cambia suave, sin parpadeo. */
-  var shockCache = null;
-  function shocks(inp, M, n, dist, seed) {
-    var key = inp.uid + '|' + inp.k + '|' + M + '|' + n + '|' + dist + '|' + seed;
-    if (shockCache && shockCache.key === key) return shockCache;
-    var k = inp.k, L = inp.chol, rnd = mulberry32(seed), g = normal(rnd), Z = new Float32Array(n * M * k), PU = new Float32Array(n * k), z = new Float64Array(k), s12 = 1 / Math.sqrt(12), p, m, i, j, s, sc2 = 0, nsc = 0;
-    for (p = 0; p < n; p++) {
-      for (i = 0; i < k; i++) z[i] = g();
-      for (i = 0; i < k; i++) { s = 0; for (j = 0; j <= i; j++) s += L[i][j] * z[j]; PU[p * k + i] = s; }
-      for (m = 0; m < M; m++) {
-        var o = (p * M + m) * k;
-        if (dist === 'block') { /* bloque de 21 días hábiles consecutivos de la muestra (circular), sin su media */
-          var b0 = Math.floor(rnd() * NR); for (i = 0; i < k; i++) { s = 0; var x = inp.X[i]; for (var d = 0; d < 21; d++) s += x[(b0 + d) % NR]; Z[o + i] = s; }
-        } else {
-          var sc = 1; if (dist === 't') { var c2 = 0; for (var q = 0; q < A.nu; q++) { var h = g(); c2 += h * h; } sc = Math.min(A.tCap, Math.sqrt((A.nu - 2) / c2)); sc2 += sc * sc; nsc++; }
-          for (i = 0; i < k; i++) z[i] = g();
-          for (i = 0; i < k; i++) { s = 0; for (j = 0; j <= i; j++) s += L[i][j] * z[j]; Z[o + i] = s * s12 * sc; }
-        }
-      }
-    }
-    /* t truncada: se devuelve la varianza a la del modelo; y con t o bloques, la MEDIA: E[e^Z] se ajusta a la de la normal con la misma
-       varianza (e^{σ²/2}), para que el rendimiento aritmético esperado siga siendo el supuesto y las colas pesadas no inventen rendimiento. */
-    if (dist === 't' && nsc) { var fz = 1 / Math.sqrt(sc2 / nsc); for (var zz = 0; zz < Z.length; zz++) Z[zz] *= fz; }
-    if (dist !== 'normal') for (i = 0; i < k; i++) {
-      var em = 0, cnt = n * M, r0; for (r0 = 0; r0 < cnt; r0++) em += Math.exp(Z[r0 * k + i]); em /= cnt;
-      var adj = inp.cov[i][i] / 24 - Math.log(em); for (r0 = 0; r0 < cnt; r0++) Z[r0 * k + i] += adj;
-    }
-    return (shockCache = { key: key, Z: Z, PU: PU });
-  }
-  function irr(V0, flows, VT, M) { /* tasa anual tal que V0·(1+r)^M + Σ c_m·(1+r)^(M−m) = VT, mensual; flows[m] = aportación al cierre del mes m */
-    var put = V0 > 0 ? V0 : 0; for (var q = 1; q <= M; q++) put += Math.max(0, flows[q] || 0);
-    if (!(put > 0) || !(VT >= 0)) return null; /* sin dinero no hay tasa: irr(0, [0], 0) daba −99.98 % */
-    function fv(r) { var g = 1 + r, v = V0; for (var m = 1; m <= M; m++) v = v * g + (flows[m] || 0); return v; }
-    var lo = -0.5, hi = 0.5; if (fv(lo) > VT || fv(hi) < VT) return null;
-    for (var it = 0; it < 80; it++) { var mid = (lo + hi) / 2; if (fv(mid) < VT) lo = mid; else hi = mid; }
-    return Math.pow(1 + (lo + hi) / 2, 12) - 1;
-  }
-  /* o: { years, monthly, indexed, real, dist: 'normal'|'t'|'block', drift: 'blend'|'prior'|'sample', fee, rebalance: 'annual'|'quarterly'|'band'|'none',
-         tax, tradeCost, paramUnc, goal, weights, n, seed, samples } */
-  function mc(inp, o) {
+     El cálculo vive en campo/quant-core.js (CampoQuant): el MISMO código corre aquí (mc, goal: síncronos) y en el Worker
+     (mcAsync, goalAsync: campo/quant-mc.worker.js), así que la vista previa, la corrida completa y la de Metas coinciden.
+     Esta capa arma el paquete de números (mcBundle) con los supuestos de esta pestaña y decora el resultado.
+     Números aleatorios comunes: la semilla depende del portafolio y cada PAR de trayectorias tiene la suya (variables
+     antitéticas), así que mover la aportación, la comisión o el rebalanceo deforma el abanico sin parpadeo. */
+  /* supuestos por omisión del Monte Carlo; Metas usa los mismos para dar la MISMA probabilidad con la misma meta y plazo */
+  var MC_DEF = { dist: 'normal', drift: 'blend', rebalance: 'annual', fee: 0, tax: false, indexed: false, paramUnc: true, real: true };
+  function mcBundle(inp, o) {
     o = o || {};
-    var years = clamp(Math.round(o.years || 10), 1, 40), M = years * 12, k = inp.k, i, m, p;
-    var n = o.n || (M * k > 3000 ? 600 : 1000), dist = o.dist === 't' || o.dist === 'block' ? o.dist : 'normal', seed = o.seed || ((hashStr(inp.id + '·mc') ^ 0x5eed) >>> 0);
+    var years = clamp(Math.round(o.years || 10), 1, 40), M = years * 12, k = inp.k, i, j, m, t;
+    var n = o.n || tier().n; n += n % 2;
+    var dist = o.dist === 't' || o.dist === 'block' ? o.dist : 'normal', seed = o.seed || ((hashStr(inp.id + '·mc') ^ 0x5eed) >>> 0);
     var drift = o.drift || 'blend', ws = drift === 'prior' ? 0 : drift === 'sample' ? 1 : inp.Y / (inp.Y + A.kappa);
-    var mu = inp.assets.map(function (a) { return (ws * a.muS + (1 - ws) * a.muP) / 12; });
-    var W = o.weights ? Array.prototype.slice.call(o.weights) : weightsOf(inp), sW = sum(W); W = W.map(function (x) { return x / sW; });
-    var monthly = Math.max(0, +o.monthly || 0), infl = o.infl == null ? A.infl : +o.infl, real = !!o.real, feeM = Math.pow(1 - (o.fee || 0), 1 / 12);
-    var reb = o.rebalance || 'annual', tc = o.tradeCost == null ? A.commission * (1 + A.iva) : +o.tradeCost, taxOn = !!o.tax;
+    var mu = new Float64Array(k), sig = new Float64Array(k);
+    for (i = 0; i < k; i++) { var a = inp.assets[i]; mu[i] = (ws * a.muS + (1 - ws) * a.muP) / 12; sig[i] = a.sigma; }
+    var W0 = o.weights ? Array.prototype.slice.call(o.weights) : weightsOf(inp), sW = sum(W0), W = new Float64Array(k); for (i = 0; i < k; i++) W[i] = W0[i] / sW;
+    var infl = o.infl == null ? A.infl : +o.infl, Mx = Math.max(M, o.Mx || M), PiFix = new Float64Array(Mx + 1);
+    for (m = 0; m <= Mx; m++) PiFix[m] = Math.pow(1 + infl, m / 12);
     /* incertidumbre de la deriva por trayectoria: σ_i/√(Y+30) al año, con tope A.puCap, y cada extracción cortada en ±2σ */
-    var puY = o.paramUnc === false ? 0 : 1 / Math.sqrt(inp.Y + A.kUnc), puS = inp.assets.map(function (a) { return a.sigma > 1e-9 ? Math.min(a.sigma * puY, A.puCap) / 12 : 0; });
-    /* Invariantes del ciclo (cada uno era un error):
-       - arranca con la suma de val = V0 en los pesos W (con pesos objetivo, no con los de hoy hasta el primer rebalanceo; con
-         efectivo negativo, sin el salto del mes 1 que daba sumar las posiciones y partir de un V0 menor);
-       - el costo de operar se cobra también al invertir la aportación fuera de un rebalanceo, y el costo fiscal (bas) incluye la comisión;
-       - ISR anual con compensación de pérdidas del mismo año y pérdidas pendientes hasta 10 años, por régimen (bolsa 10 %, cripto);
-       - con cifras reales, la caída máxima también es real. */
-    var S = shocks(inp, M, n, dist, seed), Z = S.Z, PU = S.PU, V0 = Math.max(0, inp.value);
-    var tcl = inp.assets.map(function (a) { return a.ck === 'crypto' ? 1 : a.ck === 'debt' ? -1 : 0; }), RATE = [A.isr, A.isrCrypto];
-    var cAt = new Float64Array(M + 1), defl = new Float64Array(M + 1);
-    for (m = 0; m <= M; m++) { cAt[m] = m ? monthly * (o.indexed ? Math.pow(1 + infl, m / 12) : 1) : 0; defl[m] = real ? Math.pow(1 + infl, -m / 12) : 1; }
-    var vals = new Float32Array(n * (M + 1)), val = new Float64Array(k), bas = new Float64Array(k), mdd = new Float32Array(n), expm = new Float64Array(k);
+    var puY = o.paramUnc === false ? 0 : 1 / Math.sqrt(inp.Y + A.kUnc), puS = new Float64Array(k);
+    for (i = 0; i < k; i++) puS[i] = inp.assets[i].sigma > 1e-9 ? Math.min(inp.assets[i].sigma * puY, A.puCap) / 12 : 0;
+    /* arranca con V0 en los pesos W; lo que ya tienes conserva su costo fiscal y el efectivo entra a su valor. Metas pasa la parte
+       asignada (start) y todo se escala */
+    var Vall = Math.max(0, inp.value), V0 = o.start != null ? Math.max(0, +o.start) : Vall, sc = Vall > 0 ? V0 / Vall : 0;
     var mvAll = 0, basAll = 0; inp.assets.forEach(function (a) { mvAll += a.mv; basAll += a.basis; });
-    var cash0 = V0 - mvAll, val0 = new Float64Array(k), bas0 = new Float64Array(k);
+    var cash0 = Vall - mvAll, val0 = new Float64Array(k), bas0 = new Float64Array(k), tcl = new Int8Array(k);
     for (i = 0; i < k; i++) {
-      val0[i] = V0 * W[i];
-      bas0[i] = o.weights ? (basAll + cash0) * W[i] : inp.assets[i].basis + cash0 * W[i]; /* lo que ya tienes conserva su costo; el efectivo entra a su valor */
+      val0[i] = V0 * W[i]; bas0[i] = (o.weights ? (basAll + cash0) * W[i] : inp.assets[i].basis + cash0 * W[i]) * sc;
+      tcl[i] = inp.assets[i].ck === 'crypto' ? 1 : inp.assets[i].ck === 'debt' ? -1 : 0;
     }
-    var ytd = [0, 0], pool = [[], []];
-    function settle(yr) { /* ISR del año: ganancias menos pérdidas del año; si queda ganancia se descuentan pérdidas pendientes (las más viejas primero, hasta 10 años) */
-      var tax = 0;
-      for (var c2 = 0; c2 < 2; c2++) {
-        var g = ytd[c2], pl = pool[c2]; ytd[c2] = 0;
-        for (var e = pl.length - 1; e >= 0; e--) if (yr - pl[e].y > 10) pl.splice(e, 1);
-        if (g > 0) { for (var e2 = 0; e2 < pl.length && g > 0; e2++) { var u = Math.min(pl[e2].a, g); pl[e2].a -= u; g -= u; } pool[c2] = pl.filter(function (x) { return x.a > 1e-9; }); tax += g * RATE[c2]; }
-        else if (g < 0) pl.push({ y: yr, a: -g });
-      }
-      return tax;
+    /* bloques: la media exacta de e^{suma de 21 días} sobre los NR arranques posibles, para quitarle a los bloques el rendimiento
+       del último año (la deriva ya es la del supuesto) */
+    var X = null, blockAdj = null;
+    if (dist === 'block') {
+      X = new Float64Array(k * NR); blockAdj = new Float64Array(k);
+      for (i = 0; i < k; i++) { for (t = 0; t < NR; t++) X[i * NR + t] = inp.X[i][t]; var em = 0; for (var b0 = 0; b0 < NR; b0++) { var s = 0; for (var dd = 0; dd < 21; dd++) s += inp.X[i][(b0 + dd) % NR]; em += Math.exp(s); } blockAdj[i] = inp.cov[i][i] / 24 - Math.log(em / NR); }
     }
-    for (p = 0; p < n; p++) {
-      for (i = 0; i < k; i++) { val[i] = val0[i]; bas[i] = bas0[i]; expm[i] = mu[i] + (puS[i] ? clamp(PU[p * k + i] / inp.assets[i].sigma, -2, 2) * puS[i] : 0); }
-      ytd[0] = ytd[1] = 0; pool[0] = []; pool[1] = [];
-      var tot = V0, ix = 1, pk = 1, dd = 0; vals[p * (M + 1)] = V0 * defl[0];
-      for (m = 1; m <= M; m++) {
-        var o2 = (p * M + m - 1) * k, pre = 0;
-        for (i = 0; i < k; i++) { val[i] *= Math.exp(expm[i] + Z[o2 + i]) * feeM; pre += val[i]; }
-        if (tot > 0) { ix *= pre / tot * (real ? defl[m] / defl[m - 1] : 1); if (ix > pk) pk = ix; else if (1 - ix / pk > dd) dd = 1 - ix / pk; }
-        var c = cAt[m]; tot = pre + c;
-        var doR = reb === 'annual' ? m % 12 === 0 : reb === 'quarterly' ? m % 3 === 0 : false;
-        if (reb === 'band') for (i = 0; i < k && !doR; i++) if (tot > 0 && Math.abs((val[i] + c * W[i]) / tot - W[i]) > 0.05) doR = true;
-        if (doR) {
-          var turn = 0; for (i = 0; i < k; i++) turn += Math.abs(W[i] * tot - val[i]);
-          var post = tot - turn * tc;
-          for (i = 0; i < k; i++) {
-            var nv = W[i] * post, d = nv - val[i];
-            if (d < 0 && val[i] > 0) { var f = -d / val[i], gn = -d - f * bas[i]; if (taxOn && tcl[i] >= 0) ytd[tcl[i]] += gn; bas[i] *= 1 - f; }
-            else if (d > 0) bas[i] += d * (1 + tc); /* lo comprado más su comisión */
-            val[i] = nv;
-          }
-          tot = post;
-        } else if (c) { tot = pre; for (i = 0; i < k; i++) { var inv = c * W[i] / (1 + tc); val[i] += inv; bas[i] += c * W[i]; tot += inv; } }
-        if (taxOn && m % 12 === 0) { var tx = settle(m / 12); if (tx > 0 && tot > 0) { var kf = Math.max(0, 1 - tx / tot); for (i = 0; i < k; i++) val[i] *= kf; tot *= kf; } }
-        vals[p * (M + 1) + m] = tot * defl[m];
-      }
-      mdd[p] = dd;
-    }
-    /* percentiles por mes + campo de densidad (log-valor, 56 franjas) */
-    var Q = { p5: .05, p10: .10, p25: .25, p50: .50, p75: .75, p90: .90, p95: .95 }, pct = {}, keyQ = Object.keys(Q);
-    keyQ.forEach(function (q) { pct[q] = new Float64Array(M + 1); });
-    var srt = new Float32Array(n * (M + 1)), col = new Float32Array(n), lo = Infinity, hi = -Infinity;
-    for (m = 0; m <= M; m++) {
-      for (p = 0; p < n; p++) col[p] = vals[p * (M + 1) + m];
-      col.sort(); srt.set(col, m * n);
-      keyQ.forEach(function (q) { pct[q][m] = col[Math.min(n - 1, Math.floor(Q[q] * (n - 1) + 0.5))]; });
-      var a1 = col[Math.floor(n * .01)], a99 = col[Math.ceil(n * .99) - 1]; if (a1 > 0 && Math.log(a1) < lo) lo = Math.log(a1); if (Math.log(Math.max(a99, 1)) > hi) hi = Math.log(Math.max(a99, 1));
-    }
-    var B = 56, dens = new Float32Array((M + 1) * B), span = hi - lo || 1;
-    for (m = 0; m <= M; m++) for (p = 0; p < n; p++) { var v = srt[m * n + p]; if (v <= 0) continue; var bi = Math.floor((Math.log(v) - lo) / span * B); if (bi >= 0 && bi < B) dens[m * B + bi] += 1 / n; }
-    var inv = new Float64Array(M + 1); inv[0] = V0; for (m = 1; m <= M; m++) inv[m] = inv[m - 1] + cAt[m] * defl[m];
-    var term = srt.subarray(M * n, (M + 1) * n), goal = o.goal ? +o.goal : 0;
-    function frac(fn) { var c = 0; for (var q = 0; q < n; q++) if (fn(term[q])) c++; return c / n; }
-    var sortedMdd = Float32Array.from(mdd).sort(), nomK = real ? Math.pow(1 + infl, years) : 1, flowsN = Array.prototype.slice.call(cAt);
-    function cagr(v) { var r = irr(V0, flowsN, v * nomK, M); return r == null ? null : { nominal: r, real: (1 + r) / (1 + infl) - 1 }; }
-    var fails = []; if (goal) for (var q = 0; q < n; q++) if (term[q] < goal) fails.push(goal - term[q]);
-    var ord = []; for (p = 0; p < n; p++) ord.push(p); ord.sort(function (a, b) { return vals[a * (M + 1) + M] - vals[b * (M + 1) + M]; });
-    var ns = o.samples == null ? 18 : o.samples, samples = [];
-    for (var sI = 0; sI < ns; sI++) { var pi = ord[Math.round((0.04 + 0.92 * sI / Math.max(1, ns - 1)) * (n - 1))]; samples.push(vals.subarray(pi * (M + 1), (pi + 1) * (M + 1))); }
-    var meanT = 0; for (p = 0; p < n; p++) meanT += term[p]; meanT /= n;
-    var wst = stats(inp, W);
-    return { years: years, months: M, n: n, V0: V0, real: real, invested: inv, pct: pct, samples: samples,
-      dens: { bins: B, lo: lo, hi: hi, data: dens },
-      terminal: term,
-      stats: { median: pct.p50[M], mean: meanT, p5: pct.p5[M], p10: pct.p10[M], p90: pct.p90[M], p95: pct.p95[M],
-        pGoal: goal ? frac(function (v) { return v >= goal; }) : null, shortfall: fails.length ? fails.sort(function (a, b) { return a - b; })[fails.length >> 1] : 0,
-        pLoss: frac(function (v) { return v < inv[M]; }), cagr: { p10: cagr(pct.p10[M]), p50: cagr(pct.p50[M]), p90: cagr(pct.p90[M]) },
-        mddMedian: sortedMdd[n >> 1], mddP90: sortedMdd[Math.floor(n * 0.9)] },
-      assumptions: { drift: drift, driftWeightSample: ws, dist: dist, fee: o.fee || 0, rebalance: reb, tradeCost: tc, tax: taxOn, infl: infl, rf: A.rf, paramUnc: o.paramUnc !== false,
-        er: wst.er, sigma: wst.sigma, mu: wst.mu, weights: W,
-        assets: inp.assets.map(function (a, i) { return { ticker: a.ticker, clsName: a.clsName, w: W[i], prior: a.prior, sample: Math.exp(a.muS + a.sigma * a.sigma / 2) - 1, used: Math.exp(mu[i] * 12 + a.sigma * a.sigma / 2) - 1, sigma: a.sigma }; }) } };
+    var retire = o.mode === 'retire', wd = retire ? Math.max(0, +o.withdraw || 0) : 0, accM = retire ? 0 : Mx;
+    var Lpu = new Float64Array(k * k), Lc = chol(inp.corr); for (i = 0; i < k; i++) for (j = 0; j < k; j++) Lpu[i * k + j] = Lc[i][j];
+    return { mode: 'v1', k: k, M: M, Mx: Mx, nx: o.nx || 0, n: n, seed: seed, dist: dist, nu1: A.nu, tCap: A.tCap,
+      mu: mu, sig: sig, L: flat(inp.chol), Lpu: Lpu, puS: puS, X: X, NR: NR, blockAdj: blockAdj,
+      W: W, V0: V0, val0: val0, bas0: bas0, c: retire ? 0 : Math.max(0, +o.monthly || 0), indexed: !!o.indexed, accM: accM, wd: wd, gk: !!o.gk,
+      feeM: Math.pow(1 - (o.fee || 0), 1 / 12), reb: o.rebalance || MC_DEF.rebalance, tc: o.tradeCost == null ? A.commission * (1 + A.iva) : +o.tradeCost, tax: !!o.tax, tcl: tcl, rate: [A.isr, A.isrCrypto],
+      real: o.real == null ? MC_DEF.real : !!o.real, PiFix: PiFix, infl: infl, goal: +o.goal || 0, samples: o.samples == null ? 18 : o.samples, dens: o.dens !== false,
+      keepG: wd > 0, swrQ: wd > 0 ? [0.9, 0.95] : null, trackA: !!o.trackA, trackB: !!o.trackB,
+      drift: drift, driftWeightSample: ws, paramUnc: o.paramUnc !== false, feeY: o.fee || 0 };
   }
+  /* supuestos que la pestaña muestra junto al resultado */
+  function decorate(r, P, inp) {
+    var W = P.W, wst = stats(inp, W);
+    r.assumptions = { engine: P.mode, drift: P.drift, driftWeightSample: P.driftWeightSample, dist: P.dist, fee: P.feeY, rebalance: P.reb, tradeCost: P.tc, tax: P.tax, infl: P.infl, rf: A.rf, paramUnc: P.paramUnc,
+      er: wst.er, sigma: wst.sigma, mu: wst.mu, weights: Array.prototype.slice.call(W),
+      assets: inp.assets.map(function (a, i) { return { ticker: a.ticker, clsName: a.clsName, w: W[i], prior: a.prior, sample: Math.exp(a.muS + a.sigma * a.sigma / 2) - 1, used: Math.exp(P.mu[i] * 12 + a.sigma * a.sigma / 2) - 1, sigma: a.sigma }; }) };
+    if (P.wd > 0) r.withdraw = P.wd;
+    return r;
+  }
+  /* o: { years, monthly, indexed, real, dist: 'normal'|'t'|'block', drift: 'blend'|'prior'|'sample', fee, rebalance: 'annual'|'quarterly'|'band'|'none'|'contrib',
+         tax, tradeCost, paramUnc, goal, weights, n, seed, samples, mode: 'accumulate'|'retire', withdraw, gk } */
+  function mc(inp, o) { var P = mcBundle(inp, o); return decorate(Q.run(P), P, inp); }
+
+  /* ---------- Worker: una cola con "gana la última" por canal ----------
+     Cada pestaña (canal) pide una corrida; si llega otra antes de empezar, la vieja se descarta, y si ya terminó una vieja su
+     resultado no se entrega. Primero una vista previa de 1 000 trayectorias (subconjunto exacto de la corrida completa) y luego
+     la completa, que se omite si ya hay una petición más nueva del mismo canal. Sin Worker (o si falla), se corre aquí. */
+  var WK = null, wkBroken = typeof Worker === 'undefined', wkBusy = null, wkQ = [], chGen = {}, wkSeq = 0;
+  function worker() {
+    if (WK || wkBroken) return WK;
+    try {
+      WK = new Worker('campo/quant-mc.worker.js?v=' + (window.CAMPO_V || ''));
+      WK.onmessage = function (e) { var j = wkBusy; wkBusy = null; if (j && e.data && e.data.id === j.id) done(j, e.data.error ? null : e.data.r, e.data.error); pump(); };
+      WK.onerror = function (ev) { if (ev && ev.preventDefault) ev.preventDefault(); wkBroken = true; WK = null; var j = wkBusy; wkBusy = null; if (j) wkQ.unshift(j); pump(); };
+    } catch (e) { wkBroken = true; WK = null; }
+    return WK;
+  }
+  function done(j, r, err) {
+    if (chGen[j.ch] !== j.gen) return; /* llegó otra petición del mismo canal: este resultado ya no le sirve a nadie */
+    if (!r) { if (window.console) console.warn('El Monte Carlo del Worker falló; se corre en la página.', err); r = Q.run(j.P, j.nUse); }
+    j.cb(r, !!j.nUse);
+    if (j.nUse && j.nUse < j.P.n && !wkQ.some(function (x) { return x.ch === j.ch; })) wkQ.unshift({ id: ++wkSeq, ch: j.ch, gen: j.gen, P: j.P, nUse: 0, cb: j.cb });
+  }
+  function pump() {
+    if (wkBusy || !wkQ.length) return;
+    var j = wkQ.shift();
+    if (chGen[j.ch] !== j.gen) { pump(); return; }
+    var w = worker();
+    if (!w) { wkBusy = j; setTimeout(function () { wkBusy = null; var r = null, er = null; try { r = Q.run(j.P, j.nUse); } catch (e) { er = e; } if (r) done(j, r); else if (window.console) console.error(er); pump(); }, 0); return; }
+    wkBusy = j; w.postMessage({ id: j.id, P: j.P, nUse: j.nUse });
+  }
+  function submit(ch, P, cb, preview) {
+    var gen = chGen[ch] = (chGen[ch] || 0) + 1;
+    wkQ = wkQ.filter(function (x) { return x.ch !== ch; });
+    wkQ.push({ id: ++wkSeq, ch: ch, gen: gen, P: P, nUse: preview && P.n > preview ? preview : 0, cb: cb }); pump();
+    return gen;
+  }
+  /* mcAsync(inp, o, canal, cb(resultado, esVistaPrevia)) */
+  function mcAsync(inp, o, ch, cb) { var P = mcBundle(inp, o); return submit(ch || 'mc', P, function (r, pv) { cb(decorate(r, P, inp), pv); }, o && o.preview === false ? 0 : 1000); }
 
   /* ============================== Metas ==============================
-     g: { target (MXN; en pesos de hoy si real), years, monthly, indexed, real (sí), start (lo asignado hoy; por omisión, todo el valor), weights }
-     Rendimiento del portafolio a nivel agregado (rebalanceo continuo), mensual, con incertidumbre de deriva por trayectoria.
-     En cada trayectoria V_T = A + c·B (A = lo que hoy vale creciendo; B = Σ factores de cada aportación) → c* = (meta − A)/B.
-     P(éxito con c) = fracción de c* ≤ c; la aportación para una probabilidad q es el cuantil q de c*. Exacto, sin bisección. */
-  function goal(inp, g) {
-    g = g || {};
-    var years = clamp(+g.years || 10, 0.5, 50), M = Math.round(years * 12), target = Math.max(0, +g.target || 0), monthly = Math.max(0, +g.monthly || 0);
-    var real = g.real !== false, infl = A.infl, n = g.n || 4000, V0 = g.start != null ? Math.max(0, +g.start) : inp.value, W = g.weights || weightsOf(inp), st = stats(inp, W);
-    var mu = st.mu / 12, sg = st.sigma / Math.sqrt(12), du = Math.min(st.sigma / Math.sqrt(inp.Y + A.kUnc), A.puCap) / 12; /* con el tope del Monte Carlo */
-    var rnd = mulberry32(hashStr(inp.id + '·meta')), gz = normal(rnd), HM = Math.max(M, 480);
-    /* above[m]: trayectorias que ese mes están en la meta o arriba. "Cuándo llegas con q %" = el primer mes desde el que la
-       probabilidad de ESTAR en la meta ya no baja de q (la misma probabilidad que la del anillo). Antes era el primer cruce de cada
-       trayectoria: una cartera volátil "llegaba en 2 años con 80 %" y, en la misma tarjeta, tenía 29 % de estar ahí al final. */
-    var cs = new Float64Array(n), above = new Float64Array(HM + 1), fanY = Math.floor(years), fan = [], y, p, m, fI = new Float64Array(HM + 1), dF = new Float64Array(HM + 1);
-    for (m = 0; m <= HM; m++) { fI[m] = g.indexed ? Math.pow(1 + infl, m / 12) : 1; dF[m] = real ? Math.pow(1 + infl, -m / 12) : 1; }
-    for (y = 0; y <= fanY; y++) fan.push(new Float64Array(n));
-    var gN = real ? target / dF[M] : target;
-    /* hasta el plazo, todas las trayectorias; después del plazo (solo sirve para "cuándo") basta una submuestra de NW: así el
-       costo no crece con 40 años × 4 000 trayectorias. above[m] se lee contra su propio denominador (nAt). */
-    var NW = Math.min(n, 1000), nAt = function (mm) { return mm <= M ? n : NW; };
-    for (p = 0; p < n; p++) {
-      var a = V0, b = 0, d = clamp(gz(), -2, 2) * du, lim = target && p < NW ? HM : M; fan[0][p] = a;
-      for (m = 1; m <= lim; m++) {
-        var gr = Math.exp(mu + d + sg * gz()); a *= gr; b = b * gr + fI[m];
-        var v = (a + monthly * b) * dF[m];
-        if (target && v >= target && (m <= M || p < NW)) above[m]++;
-        if (m === M) cs[p] = b > 0 ? (gN - a) / b : (a >= gN ? -Infinity : Infinity);
-        if (m % 12 === 0 && m / 12 <= fanY) fan[m / 12][p] = v;
-      }
-    }
-    var csS = Float64Array.from(cs).sort();
-    function pAt(c) { var lo = 0, hi = n; while (lo < hi) { var md = (lo + hi) >> 1; if (csS[md] <= c) lo = md + 1; else hi = md; } return lo / n; }
-    function need(q) { var v = csS[Math.min(n - 1, Math.max(0, Math.ceil(q * n) - 1))]; return v === Infinity ? null : Math.max(0, v); }
-    function when(q) { if (!target) return null; var at = null; for (var mm = HM; mm >= 1; mm--) { if (above[mm] / nAt(mm) >= q) at = mm; else break; } return at == null ? null : at / 12; }
-    var fq = fan.map(function (col) { var s = Float64Array.from(col).sort(); return { p10: s[Math.floor(n * .1)], p50: s[n >> 1], p90: s[Math.floor(n * .9)] }; });
-    return { target: target, years: years, monthly: monthly, start: V0, real: real, er: st.er, sigma: st.sigma,
-      p: target ? pAt(monthly) : null, pAt: pAt, need: { p50: need(.5), p80: need(.8), p90: need(.9) }, needFor: need,
-      when: { p50: when(.5), p80: when(.8), p90: when(.9) }, whenFor: when, fan: fq };
+     g: { target (en pesos de hoy si real), years, monthly, indexed, real (sí), start (lo asignado hoy; por omisión, todo el valor), weights }
+     El MISMO motor y los MISMOS supuestos por omisión que el Monte Carlo (rebalanceo anual, costo por operación, incertidumbre de
+     la deriva, mismas trayectorias): con la misma meta, plazo, aporte y todo el portafolio, la probabilidad es la misma que la
+     del Monte Carlo. Antes era un modelo aparte (un solo activo normal, sin rebalanceo ni costos) que daba otra cifra.
+     Linealidad: en cada trayectoria V_T(c) = A + c·B, con A = la cartera sin aportes y B = (V_T(c) − A)/c de la corrida con tu
+     aporte (o la de aporte unitario si es 0): exacta en 0 y en tu aporte, así el anillo coincide con el Monte Carlo en tu cifra,
+     y la aportación necesaria para una probabilidad q es un cuantil, sin bisección. */
+  function goalBundle(inp, g) {
+    var years = clamp(Math.round(+g.years || 10), 1, 40);
+    return mcBundle(inp, { n: g.n, years: years, monthly: Math.max(0, +g.monthly || 0), goal: Math.max(0, +g.target || 0), real: g.real !== false, indexed: !!g.indexed, start: g.start, weights: g.weights,
+      dist: MC_DEF.dist, drift: MC_DEF.drift, rebalance: MC_DEF.rebalance, fee: MC_DEF.fee, tax: MC_DEF.tax, paramUnc: MC_DEF.paramUnc,
+      Mx: 480, nx: 1000, trackA: true, trackB: !(+g.monthly > 0), dens: false, samples: 0 });
   }
-
+  function goalFrom(r, P, inp) {
+    var n = r.n, target = P.goal, c0 = P.c, cs = new Float64Array(n), p, st = stats(inp, P.W);
+    for (p = 0; p < n; p++) {
+      var a = r.A[p], b = c0 > 0 ? (r.T[p] - a) / c0 : r.B[p];
+      cs[p] = b > 1e-12 ? (target - a) / b : (a >= target ? -Infinity : Infinity);
+    }
+    var csS = Float64Array.from(cs).sort(), pExact = r.stats.pGoal;
+    function pAt(c) { if (c === c0 && pExact != null) return pExact; var lo = 0, hi = n; while (lo < hi) { var md = (lo + hi) >> 1; if (csS[md] <= c) lo = md + 1; else hi = md; } return lo / n; }
+    function need(q) { var v = csS[Math.min(n - 1, Math.max(0, Math.ceil(q * n) - 1))]; return v === Infinity ? null : Math.max(0, v); }
+    /* "cuándo llegas con q": el primer mes desde el que la probabilidad de ESTAR en la meta ya no baja de q (la del anillo) */
+    var ab = r.above, HM = ab ? ab.length - 1 : 0;
+    function when(q) { if (!target || !ab) return null; var at = null; for (var mm = HM; mm >= 1; mm--) { if (ab[mm] >= q) at = mm; else break; } return at == null ? null : at / 12; }
+    var fanY = Math.floor(P.M / 12), fan = []; for (var y = 0; y <= fanY; y++) { var m = y * 12; fan.push({ p10: r.pct.p10[m], p50: r.pct.p50[m], p90: r.pct.p90[m] }); }
+    return { target: target, years: P.M / 12, monthly: c0, start: P.V0, real: P.real, er: st.er, sigma: st.sigma, n: n,
+      p: target ? pAt(c0) : null, pAt: pAt, need: { p50: need(.5), p80: need(.8), p90: need(.9) }, needFor: need,
+      when: { p50: when(.5), p80: when(.8), p90: when(.9) }, whenFor: when, fan: fan };
+  }
+  function goal(inp, g) { var P = goalBundle(inp, g || {}); return goalFrom(Q.run(P), P, inp); }
+  /* goalAsync(inp, g, canal, cb(meta)) — sin vista previa: el anillo espera la cifra exacta */
+  function goalAsync(inp, g, ch, cb) { var P = goalBundle(inp, g || {}); return submit(ch, P, function (r) { cb(goalFrom(r, P, inp)); }, 0); }
   /* ============================== What-If ==============================
      counterfactual: el portafolio arranca con su valor real al inicio del periodo y recibe TUS aportaciones y retiros en sus fechas,
      pero invertidos en la alternativa. Convención del libro: las aportaciones entran al abrir t y los retiros salen al cerrarlo. */
@@ -683,7 +660,9 @@
       totals: { ttm: ttm, ttmNet: ttmNet, projected: pj, projectedNet: pjNet, allTime: sum(rec.map(function (r) { return r.gross; })), yield: L.value ? pj / L.value : 0, yoc: costAll ? pj / costAll : 0, payers: perA.length } };
   }
 
+  function irr(V0, flows, VT, M) { return Q.irr(V0, flows, VT, M); }
   window.CampoModel = { A: A, CLS: CLS, ledger: ledger, inputs: inputs, stats: stats, targets: targets, rebalance: rebalance, mc: mc, goal: goal,
+    mcAsync: mcAsync, goalAsync: goalAsync, mcBundle: mcBundle, tier: tier, MC_DEF: MC_DEF, hrp: hrpW,
     alternatives: ALTS, counterfactual: counterfactual, closed: closed, scenarios: SCENARIOS, stress: stress, replayLoad: replayLoad, dividends: dividends, irr: irr,
     WH_DEF: WH_DEF, WH_KEY: WH_K };
 })();
