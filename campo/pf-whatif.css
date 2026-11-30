@@ -182,3 +182,10 @@
 @media (prefers-reduced-motion: reduce) {
   .pwi *, .pwi *::before, .pwi *::after { transition: none !important; animation: none !important; }
 }
+
+/* ---------- estrés condicional: contagio y severidad (Capa 3) ---------- */
+.pwi-prop { display: flex; align-items: flex-start; gap: 10px; min-height: 44px; padding: 8px 0 2px; font-size: 14px; line-height: 1.45; color: var(--text); cursor: pointer; }
+.pwi-prop input[type="checkbox"] { width: 20px; height: 20px; min-height: 0; margin: 1px 0 0; padding: 0; flex: none; accent-color: var(--accent-ink); box-shadow: none; }
+.pwi-sev { margin: 0; padding: 8px 12px; border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: var(--r-sm); font-size: 13.5px; line-height: 1.5; color: var(--text-2); }
+.pwi-sev b { color: var(--text); font-weight: 600; }
+.pwi-slg input[data-auto] { opacity: 0.72; }

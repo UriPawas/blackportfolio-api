@@ -258,7 +258,9 @@
       '<p class="pwi-big"><span class="num" data-di></span><span class="num pwi-bgp" data-dp></span></p>' +
       '<div class="pwi-splitw"><h4>Qué lo explica</h4>' + splitRow('mkt', 'Efecto del mercado', DEF_MKT, 0) + splitRow('fx', 'Efecto del tipo de cambio', DEF_FX, 1) + splitRow('tot', 'Total', '', 2) + '</div>' +
       '<p class="pwi-ins" data-ins aria-live="polite"></p>' +
-      '<div class="pwi-cust" data-cust><div class="pwi-custi"><div class="pwi-slg" role="group" aria-label="Tu escenario">' + SL.map(sliderHTML).join('') + '</div><button type="button" class="pwi-rs" data-reset>Restablecer</button></div></div>' +
+      '<div class="pwi-cust" data-cust><div class="pwi-custi"><div class="pwi-slg" role="group" aria-label="Tu escenario">' + SL.map(sliderHTML).join('') + '</div>' +
+      (M.tier && M.tier().factors ? '<label class="pwi-prop" data-propw hidden><input type="checkbox" data-prop><span>Propagar el contagio de las crisis: lo que no muevas toma el valor que suele acompañar a lo que sí moviste</span></label><p class="pwi-sev" data-sev hidden></p>' : '') +
+      '<button type="button" class="pwi-rs" data-reset>Restablecer</button></div></div>' +
       '<h4 class="pwi-h4">Impacto por posición</h4><ul class="pwi-rows" role="list" data-rows>' + rowsHTML() + '</ul><p class="pwi-note" data-note></p></div></section>';
 
     mount.innerHTML = '<div class="pwi" id="' + id + '"><p class="pwi-tag">Base ' + FW().b + ' · valores de hoy y de hace un año</p>' + s1HTML + s2HTML + s3HTML + '<p class="pwi-foot">Comparación informativa · no es asesoría de inversión</p></div>';
@@ -404,13 +406,36 @@
     }
     $('.pwi-scs').addEventListener('click', function (e) { var b = e.target.closest('.pwi-sc'); if (!b || b.dataset.id === sel) return; setSel(b.dataset.id, true); });
     var liveRaf = 0, liveFlag = false;
+    /* estrés condicional (Advisor Pro+): con el régimen de Estrés del servidor, lo que no moviste se propaga y el escenario se
+       compara con crisis reales por distancia de Mahalanobis */
+    var moved = {}, propOn = false, propEl = $('[data-prop]'), sevEl = $('[data-sev]'), propW = $('[data-propw]');
+    function propagate() {
+      if (!M.contagion || !sevEl) return;
+      var c = M.contagion(CUS, propOn ? moved : { spx: 1, ndx: 1, ipc: 1, btc: 1, fx: 1 }); if (!c) { if (propW) propW.hidden = true; sevEl.hidden = true; return; }
+      if (propW) propW.hidden = false;
+      if (propOn && Object.keys(moved).length) SL.forEach(function (x) {
+        var k = x[0], el = $('input[data-s="' + k + '"]'); if (moved[k]) { el.removeAttribute('data-auto'); return; }
+        var v = Math.round(clampN(c.values[k], -+el.max, +el.max)); CUS[k] = v; el.value = v; el.setAttribute('data-auto', ''); $('[data-o="' + k + '"]').textContent = fP(v, 0) + ' · propagado';
+      });
+      else SL.forEach(function (x) { var el = $('input[data-s="' + x[0] + '"]'); if (el.hasAttribute('data-auto')) { el.removeAttribute('data-auto'); $('[data-o="' + x[0] + '"]').textContent = fP(+el.value, 0); } });
+      sevEl.hidden = false;
+      /* la frecuencia sale de suponer normalidad dentro del régimen de estrés: creíble en el cuerpo, no en la cola extrema
+         (las crisis reales caen ahí más seguido de lo que la normal diría), así que más allá de 1 en 100 no se da cifra */
+      var freq = c.pOut == null ? '' : c.pOut >= 0.5 ? 'algo así de lejos es común' : c.pOut >= 0.01 ? 'algo así de lejos se ve 1 de cada ' + Math.max(2, Math.round(1 / c.pOut)) + ' trimestres de estrés' : 'más lejos de lo que la volatilidad típica de una crisis explica';
+      sevEl.innerHTML = 'Severidad: <b>' + c.label + '</b>' + (c.near ? ', comparable o mayor que «' + esc(c.near.name) + '» (' + esc(c.near.when) + ')' : c.refs[0] ? ' (la más leve es «' + esc(c.refs[0].name) + '»)' : '') + (freq ? '; ' + freq : '') + '. Distancia de Mahalanobis ' + (c.d == null ? '—' : c.d.toFixed(1)) + ' con volatilidades y correlaciones del régimen de Estrés, calibradas al ' + esc(c.asOf || '') + '.';
+    }
+    function clampN(v, a, b) { return v < a ? a : v > b ? b : v; }
+    if (propEl) propEl.addEventListener('change', function () { propOn = propEl.checked; if (!propOn) moved = {}; propagate(); live(); });
+    if (M.quantLoad) M.quantLoad(inp).then(function () { if (!dead) propagate(); });
     function live() { liveFlag = false; cusRes = runCustom(); updateCard(cusRes, 'custom'); if (sel === 'custom') showDetail(cusRes, false, true); }
     $('.pwi-slg').addEventListener('input', function (e) {
       var inEl = e.target.closest('input[data-s]'); if (!inEl) return; CUS[inEl.dataset.s] = +inEl.value; $('[data-o="' + inEl.dataset.s + '"]').textContent = fP(+inEl.value, 0);
+      moved[inEl.dataset.s] = true; propagate();
       if (!liveFlag) { liveFlag = true; liveRaf = requestAnimationFrame(live); }
     });
     $('[data-reset]').addEventListener('click', function () {
       var d0 = { spx: -15, ndx: -20, ipc: -10, btc: -40, fx: 8 }; SL.forEach(function (x) { CUS[x[0]] = d0[x[0]]; var el = $('input[data-s="' + x[0] + '"]'); el.value = d0[x[0]]; $('[data-o="' + x[0] + '"]').textContent = fP(d0[x[0]], 0); });
+      moved = {}; propagate();
       cusRes = runCustom(); updateCard(cusRes, 'custom'); if (sel === 'custom') showDetail(cusRes, true, false);
     });
     off.push(function () { cancelAnimationFrame(liveRaf); });

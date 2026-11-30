@@ -442,6 +442,68 @@
     return TAC[key] || (TAC[key] = R0.quant.volForecast(body).then(function (j) { if (!j) delete TAC[key]; return j; }));
   }
   function lnr(x) { return Math.log(Math.max(1e-9, x)); }
+  /* ---------- estrés condicional (Escenarios): contagio y plausibilidad ----------
+     Con la covarianza de los factores EN EL RÉGIMEN DE ESTRÉS (correlaciones y volatilidades por régimen del servidor, a un
+     trimestre), los factores que tú no moviste toman su valor esperado dado lo que sí moviste: x_B = Σ_BA·Σ_AA⁻¹·x_A (en log).
+     La distancia de Mahalanobis d = √(xᵀΣ⁻¹x) del escenario completo se compara con la de las crisis reales (2022, Covid,
+     2008) medidas con la MISMA matriz: así "severo" significa algo verificable. El tipo de cambio va como USD/MXN; en base USD,
+     el deslizador mueve el peso y el signo se invierte. En otras monedas base no hay factor de tipo de cambio calibrado. */
+  var CF = ['spx', 'ndx', 'ipc', 'btc', 'fx'], CF_CLS = ['eq-us', 'tech', 'eq-mx', 'crypto', 'fx'];
+  function stressCov() {
+    var G = regimeInfo(); if (!G) return null;
+    var Rg = G.regime, cc = Rg.classCorr || {}, nm = cc.names || [], V = Rg.classVol || {}, MU = Rg.classVolMult || {};
+    var ix = CF_CLS.map(function (c) { return nm.indexOf(c); });
+    if (ix.some(function (x) { return x < 0; }) || CF_CLS.some(function (c) { return !(V[c] > 0) || !MU[c]; })) return null;
+    var n = CF.length, S = new Float64Array(n * n), i, j;
+    for (i = 0; i < n; i++) for (j = 0; j < n; j++) {
+      var rho = i === j ? 1 : cc.byRegime[2][ix[i]][ix[j]]; if (rho == null) rho = 0;
+      S[i * n + j] = rho * V[CF_CLS[i]] * MU[CF_CLS[i]][2] * V[CF_CLS[j]] * MU[CF_CLS[j]][2] * 0.25; /* un trimestre */
+    }
+    return S;
+  }
+  function solveSmall(Mx, b, n) { /* Gauss con pivoteo para n ≤ 5 */
+    var A = [], i, j, r; for (i = 0; i < n; i++) { A.push([]); for (j = 0; j < n; j++) A[i].push(Mx[i * n + j]); A[i].push(b[i]); }
+    for (i = 0; i < n; i++) { var p = i; for (r = i + 1; r < n; r++) if (Math.abs(A[r][i]) > Math.abs(A[p][i])) p = r; var t = A[i]; A[i] = A[p]; A[p] = t; if (Math.abs(A[i][i]) < 1e-14) return null; for (r = 0; r < n; r++) if (r !== i) { var f = A[r][i] / A[i][i]; for (j = i; j <= n; j++) A[r][j] -= f * A[i][j]; } }
+    var x = []; for (i = 0; i < n; i++) x.push(A[i][n] / A[i][i]); return x;
+  }
+  /* P(χ²_k > x) = Q(k/2, x/2), gamma incompleta regularizada (serie o fracción continua, Numerical Recipes §6.2) */
+  function chi2Sf(x, k) {
+    var a = k / 2, z = x / 2; if (z <= 0) return 1;
+    var lg = Q.lgamma(a);
+    if (z < a + 1) { var ap = a, s = 1 / a, del = s; for (var n = 0; n < 200; n++) { ap++; del *= z / ap; s += del; if (Math.abs(del) < Math.abs(s) * 1e-12) break; } return 1 - s * Math.exp(-z + a * Math.log(z) - lg); }
+    var b = z + 1 - a, c = 1e300, dd = 1 / b, h = dd; for (var i = 1; i < 200; i++) { var an = -i * (i - a); b += 2; dd = an * dd + b; if (Math.abs(dd) < 1e-300) dd = 1e-300; c = b + an / c; if (Math.abs(c) < 1e-300) c = 1e-300; dd = 1 / dd; var del2 = dd * c; h *= del2; if (Math.abs(del2 - 1) < 1e-12) break; }
+    return Math.exp(-z + a * Math.log(z) - lg) * h;
+  }
+  function mahal(S, x) { var y = solveSmall(S, x, x.length); if (!y) return null; var d = 0; for (var i = 0; i < x.length; i++) d += x[i] * y[i]; return Math.sqrt(Math.max(0, d)); }
+  /* vals: { spx, ndx, ipc, btc, fx } en % (fx = moneda "de fuera" frente a la base, como el deslizador); moved: { clave: true } */
+  function contagion(vals, moved) {
+    var S = stressCov(), B = T.base || 'MXN'; if (!S) return null;
+    var fxS = B === 'MXN' ? 1 : B === 'USD' ? -1 : 0, n = CF.length;
+    var x = CF.map(function (k) { var v = (+vals[k] || 0) / 100; if (k === 'fx') { if (!fxS) return 0; v = fxS > 0 ? v : 1 / (1 + v) - 1; } return Math.log(1 + v); });
+    var A = [], Bk = []; CF.forEach(function (k, i) { if (k === 'fx' && !fxS) return; (moved[k] ? A : Bk).push(i); });
+    var out = {};
+    if (A.length && Bk.length) {
+      var SAA = new Float64Array(A.length * A.length); A.forEach(function (a, i) { A.forEach(function (b, j) { SAA[i * A.length + j] = S[a * n + b]; }); });
+      var w = solveSmall(SAA, A.map(function (a) { return x[a]; }), A.length);
+      if (w) Bk.forEach(function (bi) { var v = 0; A.forEach(function (a, j) { v += S[bi * n + a] * w[j]; }); x[bi] = v; });
+    }
+    CF.forEach(function (k, i) { var v = Math.exp(x[i]) - 1; if (k === 'fx' && fxS < 0) v = 1 / (1 + v) - 1; out[k] = v * 100; });
+    /* plausibilidad frente a crisis reales, con la misma matriz */
+    var keep = CF.map(function (k, i) { return i; }).filter(function (i) { return CF[i] !== 'fx' || fxS; });
+    var Sk = new Float64Array(keep.length * keep.length); keep.forEach(function (a, i) { keep.forEach(function (b, j) { Sk[i * keep.length + j] = S[a * n + b]; }); });
+    var d = mahal(Sk, keep.map(function (i) { return x[i]; }));
+    var refs = ['y2022', 'covid', 'gfc'].map(function (id) {
+      var sc = SCENARIOS.filter(function (z) { return z.id === id; })[0], sh = sc.sh;
+      var xv = keep.map(function (i) { var k = CF[i], v = k === 'fx' ? sh.fx : sh[k]; return Math.log(1 + (v || 0)); });
+      return { id: id, name: sc.name, when: sc.when, d: mahal(Sk, xv) };
+    }).filter(function (r) { return r.d != null; }).sort(function (a, b) { return a.d - b.d; });
+    var label = 'Menor que las crisis de referencia', near = null;
+    for (var q = 0; q < refs.length; q++) if (d >= refs[q].d * 0.95) { label = q === refs.length - 1 ? 'Extremo' : 'Severo'; near = refs[q]; }
+    /* con normalidad en el régimen de estrés, d² ~ χ² con tantos grados como factores: qué tan seguido se ve algo así de lejos */
+    var pOut = d == null ? null : chi2Sf(d * d, keep.length);
+    return { values: out, d: d, label: label, near: near, refs: refs, pOut: pOut, asOf: regimeInfo().asOf };
+  }
+
   /* convierte un paquete v1 en uno del modo 'regime' */
   function toRegime(P, inp, o) {
     var G = QD.regime, Rg = G.regime, k = inp.k, B = T.base || 'MXN', i, j, s, t;
@@ -771,7 +833,7 @@
 
   function irr(V0, flows, VT, M) { return Q.irr(V0, flows, VT, M); }
   window.CampoModel = { A: A, CLS: CLS, ledger: ledger, inputs: inputs, stats: stats, targets: targets, rebalance: rebalance, mc: mc, goal: goal,
-    mcAsync: mcAsync, goalAsync: goalAsync, mcBundle: mcBundle, tier: tier, MC_DEF: MC_DEF, hrp: hrpW, quantLoad: quantLoad, regimeInfo: regimeInfo, regimeReady: regimeReady, quantVersion: quantVersion, tactical: tactical,
+    mcAsync: mcAsync, goalAsync: goalAsync, mcBundle: mcBundle, tier: tier, MC_DEF: MC_DEF, hrp: hrpW, quantLoad: quantLoad, regimeInfo: regimeInfo, regimeReady: regimeReady, quantVersion: quantVersion, tactical: tactical, contagion: contagion,
     alternatives: ALTS, counterfactual: counterfactual, closed: closed, scenarios: SCENARIOS, stress: stress, replayLoad: replayLoad, dividends: dividends, irr: irr,
     WH_DEF: WH_DEF, WH_KEY: WH_K };
 })();

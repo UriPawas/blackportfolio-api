@@ -32,8 +32,8 @@ np = importlib.import_module("numpy")
 STATE_NAMES = ["Calma", "Transición", "Estrés"]
 CLASSES = ["eq-us", "eq-mx", "fibra", "debt", "bond", "crypto", "fx"]
 # proxies por clase (rendimiento semanal en su moneda); FIBRAs: el IPC (no hay índice de FIBRAs con 15 años en Yahoo)
-CLASS_PROXY = {"eq-us": "^GSPC", "eq-mx": "^MXX", "fibra": "^MXX", "bond": "TLT", "crypto": "BTC-USD", "fx": "MXN=X"}
-MACRO_SYMBOLS = ["^GSPC", "^VIX", "MXN=X", "HYG", "IEF", "^MXX", "TLT", "BTC-USD", "^TNX", "^IRX"]
+CLASS_PROXY = {"eq-us": "^GSPC", "eq-mx": "^MXX", "fibra": "^MXX", "bond": "TLT", "crypto": "BTC-USD", "fx": "MXN=X", "tech": "^NDX"}
+MACRO_SYMBOLS = ["^GSPC", "^VIX", "MXN=X", "HYG", "IEF", "^MXX", "TLT", "BTC-USD", "^TNX", "^IRX", "^NDX"]
 # paridad descubierta amortiguada y prima de carry: supuestos de la literatura del "forward premium puzzle"
 # (el peso no se deprecia 1:1 con el diferencial de tasas a 1–5 años). Se rotulan como supuestos en la interfaz.
 UIP_LAMBDA, CARRY_PREMIUM = 0.45, 0.015
@@ -326,6 +326,9 @@ def calibrate_regime(session, banxico: Optional[Callable] = None):
         if c == "eq-us":
             nus = [nu_from_kurt(float(x)) for x in ku]
     mult["debt"] = [1.0, 1.0, 1.0]; dmu["debt"] = [0.0, 0.0, 0.0]
+    # volatilidad anual incondicional de cada proxy (semanal × √52): con los multiplicadores da la covarianza de cada régimen,
+    # que usa el estrés condicional de Escenarios (propagación de choques y distancia de Mahalanobis)
+    cvol = {c: round(float(np.nanstd(r) * math.sqrt(52)), 5) for c, r in proxies.items() if np.isfinite(r).sum() >= 150}
     names = [c for c in CLASS_PROXY if c in mult]
     Xc = np.column_stack([proxies[c] for c in names])
     by = [weighted_corr(Xc, gamma[:, k]) for k in range(3)]
@@ -344,7 +347,7 @@ def calibrate_regime(session, banxico: Optional[Callable] = None):
             "transitionMonthly": [[round(float(x), 5) for x in row] for row in Pm],
             "stationary": [round(float(x), 4) for x in pis],
             "nuWeekly": [round(x, 2) for x in (nus or [12.0, 7.0, 4.5])], "nuSource": "curtosis del S&P por régimen" if nus else "referencia",
-            "classVolMult": mult, "classDriftShift": dmu,
+            "classVolMult": mult, "classDriftShift": dmu, "classVol": cvol,
             "classCorr": {"names": names, "all": [[nn(x) for x in row] for row in allc], "byRegime": [[[nn(x) for x in row] for row in M] for M in by]},
             "stateMeans": {"lnVix": [round(float(x), 3) for x in fit["mu"][:, 0] * sd0[0] + mu0[0]]},
             "weeks": int(len(Yw)), "from": wd[int(np.argmax(ok))],
