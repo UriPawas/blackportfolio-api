@@ -399,7 +399,65 @@
       real: o.real == null ? MC_DEF.real : !!o.real, PiFix: PiFix, infl: infl, goal: +o.goal || 0, samples: o.samples == null ? 18 : o.samples, dens: o.dens !== false,
       keepG: wd > 0, swrQ: wd > 0 ? [0.9, 0.95] : null, trackA: !!o.trackA, trackB: !!o.trackB,
       drift: drift, driftWeightSample: ws, paramUnc: o.paramUnc !== false, feeY: o.fee || 0 };
+    if (o.views && o.views.length) applyViews(P, inp, o.views);
     return wantReg ? toRegime(P, inp, o) : P;
+  }
+  /* ---------- hipótesis → vistas de Black-Litterman ----------
+     Catálogo que ve el modelo de lenguaje: cada activo, cada clase presente y el tipo de cambio si hay activos en dólares.
+     Una vista es un cambio (δ) del rendimiento anual esperado de su objetivo (absoluta) o del diferencial contra otro
+     (relativa), con una confianza. El posterior se calcula aquí, con la covarianza del portafolio: Π = el rendimiento
+     esperado de hoy (el del supuesto), τ = 1/(años de historia + 30) como la incertidumbre de la deriva del Monte Carlo. */
+  function viewUniverse(inp) {
+    var B = T.base || 'MXN', u = [], seen = {};
+    inp.assets.forEach(function (a) { u.push({ id: 'asset:' + a.ticker, label: a.ticker + (a.name && a.name !== a.ticker ? ' (' + a.name + ')' : '') }); if (!seen[a.ck]) { seen[a.ck] = 1; u.push({ id: 'class:' + a.ck, label: CLS[a.ck][0] }); } });
+    var usd = inp.assets.some(function (a) { return (a.lc || a.ccy) === 'USD'; }), mxn = inp.assets.some(function (a) { return (a.lc || a.ccy) === 'MXN'; });
+    if ((B === 'MXN' && usd) || (B === 'USD' && mxn)) u.push({ id: 'factor:USDMXN', label: 'Tipo de cambio USD/MXN (positivo = el dólar sube frente al peso)' });
+    return u;
+  }
+  function viewRow(inp, id) {
+    var k = inp.k, row = new Float64Array(k), B = T.base || 'MXN', n = 0, sg = 1, i;
+    var m = /^(asset|class|factor):(.+)$/.exec(id || ''); if (!m) return null;
+    for (i = 0; i < k; i++) {
+      var a = inp.assets[i], c = a.lc || a.ccy, hit = m[1] === 'asset' ? a.ticker === m[2] : m[1] === 'class' ? a.ck === m[2] : m[2] === 'USDMXN' && ((B === 'MXN' && c === 'USD') || (B === 'USD' && c === 'MXN'));
+      if (hit) { row[i] = 1; n++; }
+    }
+    if (!n) return null;
+    if (m[1] === 'factor' && B === 'USD') sg = -1; /* en base USD, que el dólar suba le resta a lo que está en pesos */
+    for (i = 0; i < k; i++) row[i] /= n;
+    return { row: row, sign: sg };
+  }
+  function applyViews(P, inp, views) {
+    var k = inp.k, Pi = new Float64Array(k), i, rows = [], Qv = [], cf = [];
+    for (i = 0; i < k; i++) Pi[i] = Math.exp(P.mu[i] * 12 + P.sig[i] * P.sig[i] / 2) - 1;
+    /* el tipo de cambio no es un portafolio de activos: en la moneda base, una vista sobre él caería sobre las mismas emisoras que
+       una vista de sus acciones y Black-Litterman las "promediaría" (y la contagiaría por covarianza a lo que no está en dólares).
+       Se aplica como desplazamiento c·δ solo a lo que está en esa moneda — lo mismo que daría una vista sola — y el resto va a BL. */
+    views.forEach(function (v) {
+      if (!/^factor:/.test(v.target || '') || v.kind === 'relative') return;
+      var t = viewRow(inp, v.target); if (!t) return;
+      var sh = t.sign * clamp(+v.delta || 0, -0.35, 0.35) * clamp(+v.confidence || 0.5, 0.1, 0.9);
+      for (i = 0; i < k; i++) if (t.row[i] > 0) Pi[i] += sh;
+    });
+    views.forEach(function (v) {
+      if (/^factor:/.test(v.target || '') && v.kind !== 'relative') return;
+      var t = viewRow(inp, v.target); if (!t) return;
+      var row = Float64Array.from(t.row);
+      if (v.kind === 'relative') { var b = viewRow(inp, v.benchmark); if (!b) return; for (i = 0; i < k; i++) row[i] -= b.row[i]; }
+      var pp = 0; for (i = 0; i < k; i++) pp += row[i] * Pi[i];
+      rows.push(row); Qv.push(pp + t.sign * clamp(+v.delta || 0, -0.35, 0.35)); cf.push(clamp(+v.confidence || 0.5, 0.1, 0.9));
+    });
+    var K = rows.length, Pf = new Float64Array(K * k); rows.forEach(function (r, j) { Pf.set(r, j * k); });
+    var mu = K ? Q.blWoodbury(Pi, flat(inp.cov), Pf, Qv, cf, 1 / (inp.Y + A.kUnc), k, K) : Pi;
+    var m2 = new Float64Array(k); for (i = 0; i < k; i++) m2[i] = (Math.log(Math.max(1e-6, 1 + mu[i])) - P.sig[i] * P.sig[i] / 2) / 12;
+    P.mu = m2; P.muShow = m2; P.views = views.length;
+    return P;
+  }
+  function blViews(inp, prompt) {
+    var R0 = window.CAMPO_REAL; if (!R0 || !R0.quant || !R0.quant.blViews) return Promise.resolve({ error: 'No disponible en esta vista.' });
+    return R0.quant.blViews({ prompt: prompt, universe: viewUniverse(inp), base: T.base || 'MXN' }).then(function (r) {
+      if (r.status === 200) return r.json;
+      return { error: (r.json && r.json.detail) || (r.status === 0 ? 'Sin conexión.' : 'No se pudo traducir la hipótesis (' + r.status + ').') };
+    });
   }
   /* ============================== Capa 2: régimen de mercado ==============================
      El servidor calibra (quant_engine.py) y aquí se arma el paquete del modo 'regime' de CampoQuant:
@@ -833,7 +891,7 @@
 
   function irr(V0, flows, VT, M) { return Q.irr(V0, flows, VT, M); }
   window.CampoModel = { A: A, CLS: CLS, ledger: ledger, inputs: inputs, stats: stats, targets: targets, rebalance: rebalance, mc: mc, goal: goal,
-    mcAsync: mcAsync, goalAsync: goalAsync, mcBundle: mcBundle, tier: tier, MC_DEF: MC_DEF, hrp: hrpW, quantLoad: quantLoad, regimeInfo: regimeInfo, regimeReady: regimeReady, quantVersion: quantVersion, tactical: tactical, contagion: contagion,
+    mcAsync: mcAsync, goalAsync: goalAsync, mcBundle: mcBundle, tier: tier, MC_DEF: MC_DEF, hrp: hrpW, quantLoad: quantLoad, regimeInfo: regimeInfo, regimeReady: regimeReady, quantVersion: quantVersion, tactical: tactical, contagion: contagion, blViews: blViews, viewUniverse: viewUniverse,
     alternatives: ALTS, counterfactual: counterfactual, closed: closed, scenarios: SCENARIOS, stress: stress, replayLoad: replayLoad, dividends: dividends, irr: irr,
     WH_DEF: WH_DEF, WH_KEY: WH_K };
 })();

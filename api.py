@@ -3863,7 +3863,7 @@ def _ai_cache_key(kind: str, lang: str, models: list, payload_text: str) -> str:
     top_model = models[0] if models else ""
     return hashlib.sha256(f"{kind}|{lang}|{top_model}|{payload_text}".encode("utf-8")).hexdigest()
 
-def _openrouter_chat(models, messages):
+def _openrouter_chat(models, messages, temperature=0.4, max_tokens=2200):
     """Intenta cada modelo en orden; devuelve (texto, modelo_usado) o (None, detalle_error)."""
     last_detail = "sin modelos configurados"
     for model in models:
@@ -3876,7 +3876,7 @@ def _openrouter_chat(models, messages):
                     "X-Title": "BlackPortfolio",
                 },
                 json={"model": model, "messages": messages,
-                      "temperature": 0.4, "max_tokens": 2200},
+                      "temperature": temperature, "max_tokens": max_tokens},
                 timeout=45,
             )
         except requests.RequestException as e:
@@ -3891,6 +3891,55 @@ def _openrouter_chat(models, messages):
         # 429 (saturado), 404 (no disponible), 5xx… → probar el siguiente modelo de la cadena
         last_detail = f"{model}: HTTP {r.status_code} {r.text[:160]}"
     return None, last_detail
+
+class QuantViewsBody(BaseModel):
+    prompt: str
+    universe: list[dict]
+    base: str = "MXN"
+
+
+@app.post("/api/quant/bl-views")
+@limiter.limit("10/minute")
+def quant_bl_views(request: Request, body: QuantViewsBody, ai_user: dict = Depends(current_ai_user), session=Depends(get_session)):
+    """Hipótesis en lenguaje natural → vistas de Black-Litterman validadas. El modelo SOLO traduce (JSON acotado por
+    quant_engine.parse_views); el posterior y la simulación los calcula el cliente con su covarianza, y el usuario edita cada
+    vista antes de aplicarla. Advisor Pro y Wealth Desk; una cuota de IA por consulta nueva (la caché no cobra)."""
+    import re as _re
+    if ai_user["plan"] not in ("Advisor Pro", "Wealth Desk"):
+        raise HTTPException(status_code=403, detail="Las hipótesis con IA son de los planes Advisor Pro y Wealth Desk.")
+    if not OPENROUTER_API_KEY:
+        raise HTTPException(status_code=503, detail="AI no configurada (falta OPENROUTER_API_KEY)")
+    text = " ".join(str(body.prompt or "").split())[:600]
+    if len(text) < 8:
+        raise HTTPException(status_code=400, detail="Escribe una hipótesis un poco más completa.")
+    uni = []
+    for u in body.universe[:40]:
+        uid_ = str((u or {}).get("id") or "")
+        if _re.fullmatch(r"(asset|class|factor):[A-Za-z0-9.\-^=_]{1,24}", uid_) and uid_ not in [x["id"] for x in uni]:
+            uni.append({"id": uid_, "label": " ".join(str(u.get("label") or uid_).split())[:60]})
+    if not uni:
+        raise HTTPException(status_code=400, detail="Sin catálogo de activos.")
+    ids = {u["id"] for u in uni}
+    base = str(body.base or "MXN").upper()[:3]
+    qe = _quant_engine()
+    models = models_for_plan(ai_user["plan"])
+    payload_text = _ai_serialize_payload({"p": text, "u": uni, "b": base})
+    cache_key = _ai_cache_key("bl-views", "es", models, payload_text)
+    cached = ai_cache_get(session, cache_key)
+    if cached:
+        parsed = qe.parse_views(cached["text"], ids)
+        if parsed is not None:
+            return dict(parsed, model=cached["model"], cached=True)
+    consume_ai_quota(session, ai_user["uid"], ai_user["plan"])
+    raw, info = _openrouter_chat(models, qe.views_prompt(text, uni, base), temperature=0.1, max_tokens=900)
+    if raw is None:
+        raise HTTPException(status_code=502, detail="La IA no respondió; inténtalo de nuevo en un momento.")
+    parsed = qe.parse_views(raw, ids)
+    if parsed is None:
+        raise HTTPException(status_code=422, detail="No se pudo traducir la hipótesis a supuestos; prueba a decirla de otra forma.")
+    ai_cache_put(session, cache_key, info, raw)
+    return dict(parsed, model=info, cached=False)
+
 
 @app.post("/api/ai/insights")
 @limiter.limit("10/minute")

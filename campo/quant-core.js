@@ -256,6 +256,18 @@
     return cap && cap < 1 ? capProportional(w, cap) : w;
   }
 
+  /* Black-Litterman en forma de Woodbury: μ = Π + τΣPᵀ(τPΣPᵀ + Ω)⁻¹(Q − PΠ), Ω_jj = (1 − c_j)/c_j · τ(PΣPᵀ)_jj (Idzorek).
+     Solo invierte la matriz K×K de las vistas (1–6), no la de N×N: estable aunque Σ sea casi singular. Σ plana k×k, P plana K×k. */
+  function blWoodbury(Pi, S, P, Qv, conf, tau, k, K) {
+    var SPt = new Float64Array(k * K), i, j, q, A = new Float64Array(K * K), r = new Float64Array(K);
+    for (i = 0; i < k; i++) for (j = 0; j < K; j++) { var s = 0; for (q = 0; q < k; q++) s += S[i * k + q] * P[j * k + q]; SPt[i * K + j] = s; }
+    for (i = 0; i < K; i++) { for (j = 0; j < K; j++) { var t = 0; for (q = 0; q < k; q++) t += P[i * k + q] * SPt[q * K + j]; A[i * K + j] = tau * t; } var pp = 0; for (q = 0; q < k; q++) pp += P[i * k + q] * Pi[q]; r[i] = Qv[i] - pp; }
+    for (i = 0; i < K; i++) { var c = Math.min(0.99, Math.max(0.01, conf[i])); A[i * K + i] += (1 - c) / c * A[i * K + i]; }
+    var y = solveLin(A, r, K); if (!y) return Float64Array.from(Pi);
+    var mu = Float64Array.from(Pi); for (i = 0; i < k; i++) { var a = 0; for (j = 0; j < K; j++) a += SPt[i * K + j] * y[j]; mu[i] += tau * a; }
+    return mu;
+  }
+
   /* ============================== motor Monte Carlo ============================== */
   var Q7 = [0.05, 0.10, 0.25, 0.50, 0.75, 0.90, 0.95], QK = ['p5', 'p10', 'p25', 'p50', 'p75', 'p90', 'p95'];
   function Book(k) { this.val = new Float64Array(k); this.bas = new Float64Array(k); this.ytd = [0, 0]; this.pool = [[], []]; this.tot = 0; }
@@ -580,7 +592,7 @@
   }
 
   var API = { Rng: Rng, seedFor: seedFor, hashStr: hashStr, tTable: tTable, lmgf: lmgf, lgamma: lgamma,
-    chol: chol, eigSym: eigSym, nearCorr: nearCorr, rmtClean: rmtClean, qp: qp, minVarQP: minVarQP, maxSharpeQP: maxSharpeQP, hrp: hrp, capProportional: capProportional,
+    chol: chol, eigSym: eigSym, nearCorr: nearCorr, blWoodbury: blWoodbury, rmtClean: rmtClean, qp: qp, minVarQP: minVarQP, maxSharpeQP: maxSharpeQP, hrp: hrp, capProportional: capProportional,
     simulate: simulate, summarize: summarize, swr: swr, run: run, irr: irr, Q7: Q7, QK: QK };
   G.CampoQuant = API;
   if (typeof module !== 'undefined' && module.exports) module.exports = API;

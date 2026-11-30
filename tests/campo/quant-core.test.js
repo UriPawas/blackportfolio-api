@@ -142,3 +142,9 @@ test('régimen + GARCH + t: la media de largo plazo es la del supuesto y el estr
   assert.ok(r.stats.mddP90 > v.stats.mddP90, 'caídas más profundas con regímenes');
   assert.ok(r.stressShare[120] > 0.05 && r.stressShare[120] < 0.4);
 });
+
+test('Black-Litterman (Woodbury): una vista con confianza c mueve Π hacia q en c·Σp(q − pΠ)/(pΣp)', () => {
+  const k = 3, S = Float64Array.from([0.04, 0.012, 0.004, 0.012, 0.09, 0.006, 0.004, 0.006, 0.01]), Pi = Float64Array.from([0.08, 0.1, 0.05]);
+  const p = Float64Array.from([1, 0, 0]), q = 0.02, c = 0.6, mu = Q.blWoodbury(Pi, S, p, [q], [c], 0.03, k, 1);
+  for (let i = 0; i < k; i++) assert.ok(Math.abs(mu[i] - (Pi[i] + c * S[i * k] * (q - Pi[0]) / S[0])) < 1e-12);
+});

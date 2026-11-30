@@ -715,7 +715,8 @@
       /* motor cuantitativo (Capa 2): régimen global y GARCH/volatilidades de 5 años por emisora; null si falla */
       quant: { regime: function () { return authGet('/quant/regime').catch(function () { return null; }); },
         inputs: function (tickers) { return authSend('/quant/portfolio-inputs', 'POST', { tickers: tickers }).then(function (r) { return r.status === 200 ? r.json : null; }); },
-        volForecast: function (b) { return authSend('/quant/vol-forecast', 'POST', b).then(function (r) { return r.status === 200 ? r.json : null; }); } },
+        volForecast: function (b) { return authSend('/quant/vol-forecast', 'POST', b).then(function (r) { return r.status === 200 ? r.json : null; }); },
+        blViews: function (b) { return authSend('/quant/bl-views', 'POST', b); } },
       extraMarkets: EXTRA.map(function (m) { var s = seriesFor(H[m.y], live[m.y], null), h = Array.prototype.slice.call(s.a); return { sym: m.sym, last: h[LAST], hist: s.stale ? null : h, chg: h[LAST - 1] ? (h[LAST] / h[LAST - 1] - 1) * 100 : 0, spark: h.slice(-40).map(function (v) { return v / h[TOT - 40] * 100; }), stale: s.stale }; })
     };
     if (warnings.length && W.console) console.info('[Portify] avisos del adaptador:', warnings);

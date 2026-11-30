@@ -208,3 +208,24 @@
 .pmc-tacs b { color: var(--text-2); font-weight: 600; }
 .pmc-tacn { margin: 0; font-size: 13px; line-height: 1.5; color: var(--text-3); max-width: 75ch; }
 @container (min-width: 600px) { .pmc-tacg { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+
+/* ---------- hipótesis con IA → vistas de Black-Litterman (Capa 3) ---------- */
+.pmc-ai { display: grid; gap: 8px; padding-top: 10px; border-top: 1px solid var(--line); }
+.pmc-aiq { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+.pmc-aiq input { min-height: 44px; }
+.pmc-aib, .pmc-air { min-height: 44px; padding: 0 14px; border-radius: var(--r-sm); font: inherit; font-size: 14px; font-weight: 500; cursor: pointer; }
+.pmc-aib { border: 1px solid var(--accent-ink); background: var(--s2); color: var(--text); }
+.pmc-aib:disabled { opacity: 0.55; cursor: default; }
+.pmc-air { border: 1px solid var(--line); background: transparent; color: var(--text-2); }
+.pmc-aib:focus-visible, .pmc-air:focus-visible, .pmc-avx:focus-visible { outline: 2px solid var(--accent-ink); outline-offset: 2px; }
+.pmc-aiv { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.pmc-aiv li { padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--s1); display: grid; gap: 6px; }
+.pmc-avh { display: flex; align-items: center; gap: 8px; }
+.pmc-avt { font-size: 14px; font-weight: 600; color: var(--text); min-width: 0; overflow-wrap: anywhere; }
+.pmc-avk { font-weight: 400; color: var(--text-3); }
+.pmc-avx { margin-left: auto; width: 44px; height: 44px; flex: none; border: 0; background: transparent; color: var(--text-3); font-size: 20px; cursor: pointer; border-radius: var(--r-sm); }
+.pmc-avf { display: flex; flex-wrap: wrap; gap: 8px 16px; font-size: 13.5px; color: var(--text-2); }
+.pmc-avf label { display: inline-flex; align-items: center; gap: 6px; }
+.pmc-avf input { width: 76px; min-height: 40px; }
+.pmc-avr { margin: 0; font-size: 13px; color: var(--text-3); }
+.pmc-aia { display: flex; flex-wrap: wrap; gap: 8px; }

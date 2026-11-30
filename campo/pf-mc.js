@@ -355,6 +355,10 @@
       '<div class="pmc-cks">' + chk('tax', 'Descontar el ISR al rebalancear', P.tax) + '<span data-accw>' + chk('indexed', 'Aportes indexados a la inflación', P.indexed) + '</span>' + chk('unc', 'Incertidumbre de parámetros', P.unc) +
         (TR.retire ? '<span data-retw hidden>' + chk('gk', 'Ajustar el retiro si el mercado cae o sube mucho (Guyton-Klinger)', P.gk) + '</span>' : '') + '</div>' +
       '<p class="pmc-hint" data-engnote></p>' +
+      (TR.ai ? '<div class="pmc-ai" data-ai><label class="pmc-l" for="' + id + '-ai">Probar una hipótesis con IA</label>' +
+        '<div class="pmc-aiq"><input type="text" id="' + id + '-ai" maxlength="600" autocomplete="off" placeholder="Ej. Si el peso se va a $22 y la bolsa de EE. UU. cae 15 %…" data-aiq><button type="button" class="pmc-aib" data-aigo>Traducir</button></div>' +
+        '<p class="pmc-hint" data-aist role="status">La IA solo traduce tu idea a supuestos que puedes editar; los cálculos los hace el motor (Black-Litterman).</p>' +
+        '<ul class="pmc-aiv" data-aiv hidden></ul><div class="pmc-aia" data-aia hidden><button type="button" class="pmc-aib" data-aiapply>Aplicar a la proyección</button><button type="button" class="pmc-air" data-aioff hidden>Quitar hipótesis</button></div></div>' : '') +
       '<p class="pmc-warn" data-warn hidden role="status">Con 1 año de datos, el rendimiento del último año es casi ruido: esta opción puede dar resultados muy optimistas o muy pesimistas. Úsala solo para comparar.</p></div></details></section>';
 
     var dSeq = 0;
@@ -402,7 +406,7 @@
     /* ---------- estado de simulación ---------- */
     var res = null, chart = null, started = false, srT = 0;
     function opts() { return { years: P.years, monthly: P.monthly, goal: P.mode === 'ret' ? 0 : P.goal || 0, real: P.real, indexed: P.indexed, dist: P.dist, drift: P.drift, rebalance: P.reb, fee: P.fee / 100, tradeCost: P.tc / 100, tax: P.tax, paramUnc: P.unc,
-      mode: P.mode === 'ret' ? 'retire' : 'accumulate', withdraw: P.wd, gk: P.gk, fx: P.fx, inflation: P.infl }; }
+      mode: P.mode === 'ret' ? 'retire' : 'accumulate', withdraw: P.wd, gk: P.gk, fx: P.fx, inflation: P.infl, views: P.views || null }; }
     function regLabel() { var g = Mod.regimeInfo && Mod.regimeInfo(); if (!g) return ''; var r = g.regime, lb = (r.labels || ['Calma', 'Transición', 'Estrés'])[r.current]; return lb + ' (' + fN(r.probs[r.current] * 100, 0) + ' %)'; }
     /* píldora del régimen de hoy, con los indicadores que lo explican */
     function paintReg() {
@@ -472,6 +476,7 @@
       else ex = 'Estás usando <b>solo el último año</b>: pesa 100 % en el rendimiento esperado. Con 1 año de historia eso es ruido más que información; por eso la mezcla (último año 10 %, prior 90 %) es la opción por omisión.';
       var rm = A.regime;
       if (rm) ex += ' <b>Motor de regímenes:</b> el mercado arranca hoy en ' + esc(regLabel()) + ' y cambia de régimen mes a mes con la matriz calibrada en 15 años; la volatilidad sigue un GJR-GARCH por emisora' + (rm.garch ? '' : ' (sin datos de 5 años: volatilidad del régimen)') + ', las caídas llegan juntas en Estrés' + (rm.foreign && rm.foreign.length ? ', y lo que tienes en ' + rm.foreign.join(', ') + ' se simula en su moneda más el tipo de cambio (' + (rm.hedged ? 'con cobertura: recibes el diferencial de tasas menos 0.5 pp' : 'paridad descubierta amortiguada y reversión a la paridad de poder de compra') + ')' : '') + (rm.ou ? '; la inflación también varía' : '') + '. Volatilidad de la tabla: la de tu último año; la simulada usa 5 años cuando hay datos.';
+      if (P.views && P.views.length) ex += ' <b>Con tu hipótesis:</b> ' + P.views.length + (P.views.length === 1 ? ' vista aplicada' : ' vistas aplicadas') + ' a la deriva por Black-Litterman (la columna «Usado» ya las incluye).';
       $('[data-expl]').innerHTML = ex;
       var en = $('[data-engnote]'); if (en) en.textContent = P.dist === 'regime' && !rm ? 'El motor de regímenes se está calibrando en el servidor; mientras tanto se simula con un solo régimen.' : '';
       $('[data-warn]').hidden = P.drift !== 'sample';
@@ -594,6 +599,44 @@
         '<p class="pmc-tacn">Volatilidad por HAR-RV' + (ql != null ? ' (' + (ql > 0 ? fN(ql * 100, 0) + ' % mejor' : 'no mejor') + ' que la de los últimos 3 meses, medido fuera de muestra)' : '') + ' y caídas por regresión cuantílica. Es riesgo, no un pronóstico de precio.</p>';
     }
     if (TR.tactical && Mod.tactical) Mod.tactical(inp).then(paintTac, function () { paintTac(null); });
+    /* hipótesis con IA → vistas editables → Black-Litterman (Advisor Pro y Wealth Desk) */
+    var AIV = [], UNI = {}, aiq = $('[data-aiq]');
+    if (aiq && Mod.viewUniverse) Mod.viewUniverse(inp).forEach(function (u) { UNI[u.id] = u.label; });
+    function paintViews() {
+      var ul = $('[data-aiv]'), bar = $('[data-aia]'); if (!ul) return;
+      ul.hidden = !AIV.length; bar.hidden = !AIV.length && !(P.views && P.views.length); $('[data-aioff]').hidden = !(P.views && P.views.length);
+      ul.innerHTML = AIV.map(function (v, j) {
+        var nm = esc(UNI[v.target] || v.target) + (v.kind === 'relative' ? ' <span class="pmc-avk">frente a</span> ' + esc(UNI[v.benchmark] || v.benchmark) : '');
+        return '<li data-vi="' + j + '"><div class="pmc-avh"><span class="pmc-avt">' + nm + '</span><button type="button" class="pmc-avx" data-vx aria-label="Quitar esta vista">×</button></div>' +
+          '<div class="pmc-avf"><label>Cambio al año <input type="number" step="0.5" min="-35" max="35" inputmode="decimal" value="' + (v.delta * 100).toFixed(1) + '" data-vd> pp</label>' +
+          '<label>Confianza <input type="number" step="5" min="10" max="90" inputmode="numeric" value="' + Math.round(v.confidence * 100) + '" data-vc> %</label></div>' +
+          (v.rationale ? '<p class="pmc-avr">' + esc(v.rationale) + '</p>' : '') + '</li>';
+      }).join('');
+    }
+    if (aiq) {
+      var aist = $('[data-aist]'), go = $('[data-aigo]'), busy = false;
+      function translate() {
+        var t = aiq.value.trim(); if (busy || t.length < 8) { aist.textContent = 'Escribe una hipótesis un poco más completa.'; return; }
+        busy = true; go.disabled = true; aist.textContent = 'Traduciendo tu hipótesis…';
+        Mod.blViews(inp, t).then(function (j) {
+          busy = false; go.disabled = false; if (dead) return;
+          if (!j || j.error) { aist.textContent = (j && j.error) || 'No se pudo traducir.'; return; }
+          AIV = (j.views || []).map(function (v) { return { target: v.target, kind: v.kind, benchmark: v.benchmark, delta: v.delta, confidence: v.confidence, rationale: v.rationale }; });
+          aist.textContent = AIV.length ? (j.note || 'Revisa y ajusta cada supuesto antes de aplicarlo.') + (j.dropped ? ' (' + j.dropped + ' se descartaron por no corresponder a tu portafolio)' : '') : 'La hipótesis no toca nada de este portafolio.';
+          paintViews();
+        });
+      }
+      on(go, 'click', translate);
+      on(aiq, 'keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); translate(); } });
+      on($('[data-aiv]'), 'input', function (e) {
+        var li = e.target.closest('[data-vi]'); if (!li) return; var v = AIV[+li.dataset.vi]; if (!v) return;
+        if (e.target.matches('[data-vd]')) v.delta = clamp(parseNum(e.target.value) / 100, -0.35, 0.35);
+        if (e.target.matches('[data-vc]')) v.confidence = clamp(parseNum(e.target.value) / 100, 0.1, 0.9);
+      });
+      on($('[data-aiv]'), 'click', function (e) { var x = e.target.closest('[data-vx]'); if (!x) return; AIV.splice(+x.closest('[data-vi]').dataset.vi, 1); paintViews(); });
+      on($('[data-aiapply]'), 'click', function () { P.views = AIV.map(function (v) { return Object.assign({}, v); }); aist.textContent = P.views.length ? 'Aplicada: ' + P.views.length + (P.views.length === 1 ? ' vista' : ' vistas') + '. Los cálculos son del motor, no de la IA.' : ''; paintViews(); queue(); });
+      on($('[data-aioff]'), 'click', function () { P.views = null; aist.textContent = 'Proyección sin hipótesis.'; paintViews(); queue(); });
+    }
     if (mount.animate && !reduce()) mount.animate([{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }], { duration: 220, easing: EASE });
     if (window.ResizeObserver) { var ro_ = new ResizeObserver(function () { chart.size(); if (!started && visible()) start(); }); ro_.observe($('[data-stage]')); ro_.observe(mount); off.push(function () { ro_.disconnect(); }); }
     var resz = function () { chart.size(); }; window.addEventListener('resize', resz); off.push(function () { window.removeEventListener('resize', resz); });

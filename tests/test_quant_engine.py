@@ -111,3 +111,59 @@ def test_modelo_tactico_con_agrupamiento_de_volatilidad_tiene_habilidad():
     q = m["ddQuantiles"]
     assert q["0.5"] <= q["0.75"] <= q["0.9"] <= q["0.95"]
     assert "10" in m["pDrawdown"] and 0 <= m["pDrawdown"]["10"]["p"] <= 1
+
+
+def test_vistas_se_validan_y_acotan_sin_aritmetica_del_modelo():
+    uni = {"asset:AAPL", "class:eq-mx", "factor:USDMXN"}
+    txt = ('Claro, aquí va: {"views": [{"target": "asset:AAPL", "kind": "absolute", "annual_return_delta": -0.9, "confidence": 1.4, "rationale": "x"},'
+           '{"target": "asset:NVDA", "annual_return_delta": 0.1, "confidence": 0.5},'
+           '{"target": "class:eq-mx", "kind": "relative", "benchmark": "asset:AAPL", "annual_return_delta": 0.03, "confidence": 0.6},'
+           '{"target": "factor:USDMXN", "annual_return_delta": "NaN", "confidence": 0.5}], "horizon_months": 200, "note": "ok"} fin')
+    o = qe.parse_views(txt, uni)
+    assert [v["target"] for v in o["views"]] == ["asset:AAPL", "class:eq-mx"]
+    assert o["views"][0]["delta"] == -0.35 and o["views"][0]["confidence"] == 0.9 and o["dropped"] == 2
+    assert o["views"][1]["benchmark"] == "asset:AAPL" and o["horizon_months"] == 60
+    assert qe.parse_views("sin json", uni) is None and qe.parse_views('{"views": "no"}', uni) is None
+
+
+def test_black_litterman_woodbury_igual_a_la_forma_directa():
+    rng = np.random.default_rng(8)
+    A = rng.standard_normal((5, 5)); S = A @ A.T / 25 + 0.01 * np.eye(5)
+    Pi = rng.uniform(0.03, 0.1, 5); P = np.array([[1, 0, 0, 0, 0], [0, 1, -1, 0, 0.0]]); Qv = np.array([0.02, 0.03]); c = np.array([0.6, 0.3]); tau = 0.03
+    mu = qe.bl_posterior(Pi, S, P, Qv, c, tau)
+    Om = np.diag((1 - c) / c * np.diag(tau * P @ S @ P.T))
+    direct = np.linalg.solve(np.linalg.inv(tau * S) + P.T @ np.linalg.inv(Om) @ P, np.linalg.inv(tau * S) @ Pi + P.T @ np.linalg.inv(Om) @ Qv)
+    assert np.allclose(mu, direct, atol=1e-10)
+    lo = qe.bl_posterior(Pi, S, P, Qv, np.array([0.1, 0.1]), tau); hi = qe.bl_posterior(Pi, S, P, Qv, np.array([0.9, 0.9]), tau)
+    assert abs(hi[0] - 0.02) < abs(lo[0] - 0.02)                    # más confianza, más cerca de la vista
+
+
+def test_endpoint_de_vistas_bl_valida_plan_catalogo_y_cachea(monkeypatch):
+    import api
+    import persistence
+    from fastapi.testclient import TestClient
+    plan = {"v": "Explorer"}
+    api.app.dependency_overrides[persistence.current_ai_user] = lambda: {"uid": "u_bl", "plan": plan["v"]}
+    calls = []
+
+    def fake_chat(models, messages, temperature=0.4, max_tokens=2200):
+        calls.append(temperature)
+        return ('{"views": [{"target": "asset:AAPL", "annual_return_delta": -0.06, "confidence": 0.65, "rationale": "corrección"},'
+                '{"target": "asset:TSLA", "annual_return_delta": 0.2}], "horizon_months": 18, "note": "ok"}', "modelo-x")
+    monkeypatch.setattr(api, "_openrouter_chat", fake_chat)
+    monkeypatch.setattr(api, "OPENROUTER_API_KEY", "k")
+    try:
+        c = TestClient(api.app)
+        body = {"prompt": "Si la tecnología de EE. UU. corrige 18 meses", "universe": [{"id": "asset:AAPL", "label": "Apple"}, {"id": "bad id", "label": "x"}], "base": "MXN"}
+        assert c.post("/api/quant/bl-views", json=body).status_code == 403
+        plan["v"] = "Advisor Pro"
+        r = c.post("/api/quant/bl-views", json=body)
+        assert r.status_code == 200, r.text
+        j = r.json()
+        assert [v["target"] for v in j["views"]] == ["asset:AAPL"] and j["dropped"] == 1 and j["cached"] is False
+        assert calls == [0.1]
+        j2 = c.post("/api/quant/bl-views", json=body).json()
+        assert j2["cached"] is True and len(calls) == 1                     # la caché no vuelve a llamar ni cobra
+        assert c.post("/api/quant/bl-views", json=dict(body, prompt="hola")).status_code == 400
+    finally:
+        api.app.dependency_overrides.clear()

@@ -617,3 +617,77 @@ def vol_forecast(session, tickers, weights, ccys, base="MXN", years=12):
         m["years"] = round(len(r) / 252, 1)
         m["asOf"] = dates[-1]
     return m
+
+
+# ───────────────────────────── Capa 3: hipótesis en lenguaje natural → vistas de Black-Litterman ─────────────────────────────
+# Regla de hierro: el modelo de lenguaje SOLO traduce la hipótesis a una lista de vistas (qué, cuánto, con qué confianza). No
+# calcula rendimientos, volatilidades ni trayectorias: el posterior de Black-Litterman y el Monte Carlo los hace el código, y
+# el usuario ve y puede editar cada vista antes de aplicarla. Aquí se valida y se acota todo lo que regrese el modelo.
+VIEW_DELTA_MAX, VIEW_CONF = 0.35, (0.1, 0.9)
+
+
+def views_prompt(hypothesis: str, universe: list[dict], base: str) -> list[dict]:
+    cat = "\n".join(f"- {u['id']}: {u['label']}" for u in universe)
+    sys = ("Eres un traductor de hipótesis de mercado a vistas cuantitativas para un modelo Black-Litterman. NO calculas "
+           "rendimientos ni das recomendaciones: solo extraes, de la hipótesis del usuario, qué objetivos del catálogo se verían "
+           "afectados y cuánto cambiaría su rendimiento anual esperado respecto a lo normal.\n"
+           "Responde ÚNICAMENTE con un objeto JSON, sin texto alrededor, con esta forma exacta:\n"
+           '{"views": [{"target": "<id del catálogo>", "kind": "absolute" | "relative", "benchmark": "<id del catálogo o null>", '
+           '"annual_return_delta": <número entre -0.35 y 0.35, p. ej. -0.06 = 6 puntos menos al año>, "confidence": <0.1 a 0.9>, '
+           '"rationale": "<máximo 120 caracteres, en español>"}], "horizon_months": <entero 1 a 60>, '
+           '"note": "<una frase en español que resuma la traducción>"}\n'
+           "Usa solo ids del catálogo. 'relative' significa el objetivo frente a 'benchmark'. Máximo 6 vistas. Si la hipótesis no "
+           "toca nada del catálogo, devuelve {\"views\": [], \"horizon_months\": 12, \"note\": \"...\"}.")
+    usr = f"Moneda base del portafolio: {base}.\nCatálogo:\n{cat}\n\nHipótesis del usuario:\n{hypothesis.strip()[:600]}"
+    return [{"role": "system", "content": sys}, {"role": "user", "content": usr}]
+
+
+def parse_views(text: str, universe_ids: set):
+    """Valida con Pydantic, acota a rangos admisibles y descarta lo que no esté en el catálogo. Nunca lanza: devuelve
+    {"views": [...], "horizon_months", "note", "dropped": n} o None si no hay JSON utilizable."""
+    pyd = importlib.import_module("pydantic")
+
+    class View(pyd.BaseModel):
+        target: str
+        kind: str = "absolute"
+        benchmark: Optional[str] = None
+        annual_return_delta: float
+        confidence: float = 0.5
+        rationale: str = ""
+
+    class Out(pyd.BaseModel):
+        views: list[View] = []
+        horizon_months: int = 12
+        note: str = ""
+    import json as _json
+    import re as _re
+    m = _re.search(r"\{.*\}", text or "", _re.S)
+    if not m:
+        return None
+    try:
+        raw = _json.loads(m.group(0))
+        out = Out.model_validate(raw)
+    except Exception:
+        return None
+    views, dropped = [], 0
+    for v in out.views[:6]:
+        kind = "relative" if v.kind == "relative" else "absolute"
+        if v.target not in universe_ids or (kind == "relative" and (v.benchmark not in universe_ids or v.benchmark == v.target)) \
+                or not math.isfinite(v.annual_return_delta) or not math.isfinite(v.confidence):
+            dropped += 1
+            continue
+        views.append({"target": v.target, "kind": kind, "benchmark": v.benchmark if kind == "relative" else None,
+                      "delta": round(float(np.clip(v.annual_return_delta, -VIEW_DELTA_MAX, VIEW_DELTA_MAX)), 4),
+                      "confidence": round(float(np.clip(v.confidence, *VIEW_CONF)), 2),
+                      "rationale": str(v.rationale)[:140]})
+    return {"views": views, "horizon_months": int(np.clip(out.horizon_months, 1, 60)), "note": str(out.note)[:200], "dropped": dropped}
+
+
+def bl_posterior(Pi, Sigma, P, Qv, conf, tau):
+    """Black-Litterman en forma de Woodbury (solo invierte K×K): μ = Π + τΣPᵀ(τPΣPᵀ + Ω)⁻¹(Q − PΠ), con
+    Ω_jj = (1 − c_j)/c_j · τ(PΣPᵀ)_jj (Idzorek). Igual que el espejo en JS (CampoQuant.blWoodbury); aquí para probarlo."""
+    Pi, S, P, Qv, c = (np.asarray(x, float) for x in (Pi, Sigma, P, Qv, conf))
+    PS = P @ S
+    A = tau * PS @ P.T
+    Om = np.diag((1 - c) / c * np.diag(A))
+    return Pi + tau * S @ P.T @ np.linalg.solve(A + Om, Qv - P @ Pi)
