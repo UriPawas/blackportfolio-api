@@ -3665,6 +3665,101 @@ def stripe_customer_portal(
     except stripe.StripeError as exc:
         raise HTTPException(status_code=400, detail=str(exc.user_message or exc))
 
+# ── Motor cuantitativo (Capa 2): calibración del régimen y entradas por emisora ──
+# El Monte Carlo corre en el navegador (campo/quant-core.js en un Worker); aquí solo se calibra lo que pide historia
+# larga (quant_engine.py). La calibración global tarda ~25 s en frío: la hace un hilo al arrancar y cada 6 h, y el
+# endpoint nunca la espera — mientras no está, responde {"ready": false} y el cliente usa el motor de siempre.
+_QUANT_STATE = {"regime": None, "at": 0.0, "busy": False, "err": None}
+_QUANT_LOCK = __import__("threading").Lock()
+_QUANT_PI_CACHE = _TTLCache(maxsize=200, ttl=21600)  # 6 h por conjunto de emisoras
+_ALL_CACHES.append(_QUANT_PI_CACHE)
+
+
+def _quant_engine():
+    import importlib
+    return importlib.import_module("quant_engine")
+
+
+def _quant_trim():
+    try:
+        import ctypes
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except Exception:
+        pass
+
+
+def _quant_refresh():
+    with _QUANT_LOCK:
+        if _QUANT_STATE["busy"]:
+            return
+        _QUANT_STATE["busy"] = True
+    try:
+        out = _quant_engine().calibrate_regime(_HTTP_SESSION, _banxico)
+        if out:
+            _QUANT_STATE["regime"], _QUANT_STATE["at"], _QUANT_STATE["err"] = out, _time_module.time(), None
+        else:
+            _QUANT_STATE["err"] = "sin datos suficientes"
+    except Exception as exc:  # una fuente caída no debe tumbar el proceso
+        _QUANT_STATE["err"] = str(exc)[:200]
+    finally:
+        _QUANT_STATE["busy"] = False
+        _quant_trim()
+
+
+def start_quant_scheduler() -> bool:
+    if os.environ.get("QUANT_SCHEDULER", "1") == "0":
+        return False
+    import threading
+
+    def worker():
+        threading.Event().wait(20)  # que el arranque termine primero
+        while True:
+            _quant_refresh()
+            threading.Event().wait(6 * 3600)
+    threading.Thread(target=worker, name="quant-regime", daemon=True).start()
+    return True
+
+
+@app.on_event("startup")
+def initialize_quant_scheduler():
+    start_quant_scheduler()
+
+
+@app.get("/api/quant/regime")
+@limiter.limit("60/minute")
+def quant_regime(request: Request, token: dict = Depends(verify_firebase_user)):
+    reg = _QUANT_STATE["regime"]
+    if (reg is None or _time_module.time() - _QUANT_STATE["at"] > 8 * 3600) and not _QUANT_STATE["busy"]:
+        __import__("threading").Thread(target=_quant_refresh, daemon=True).start()
+    if reg is None:
+        return {"ready": False, "error": _QUANT_STATE["err"]}
+    return dict(reg, ready=True)
+
+
+class QuantInputsBody(BaseModel):
+    tickers: list[str]
+
+
+@app.post("/api/quant/portfolio-inputs")
+@limiter.limit("20/minute")
+def quant_portfolio_inputs(request: Request, body: QuantInputsBody, token: dict = Depends(verify_firebase_user)):
+    tks = []
+    for t in body.tickers[:60]:
+        t = str(t or "").strip().upper()
+        if t and len(t) <= 20 and all(c.isalnum() or c in ".-^=_" for c in t) and t not in tks:
+            tks.append(t)
+    if not tks:
+        raise HTTPException(status_code=400, detail="Sin emisoras válidas")
+    key = ",".join(sorted(tks))
+    hit = _QUANT_PI_CACHE.get(key)
+    if hit is not None:
+        return hit
+    out = _quant_engine().portfolio_inputs(_HTTP_SESSION, tks)
+    _QUANT_PI_CACHE.set(key, out)
+    _quant_trim()
+    return out
+
+
 # ── AI Insights (OpenRouter) ──────────────────────────────────────────────────
 # Proxy server-side: la API key NUNCA llega al navegador. Configúrala en Railway:
 #   OPENROUTER_API_KEY  (obligatoria)

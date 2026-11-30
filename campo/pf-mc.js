@@ -287,8 +287,20 @@
     loss: 'Fracción de las trayectorias que terminan con menos dinero del que pusiste (valor inicial más aportes acumulados, en las mismas unidades). Es la probabilidad de perder dinero en términos de lo aportado.',
     irr: 'Tasa interna de retorno anual de la trayectoria mediana: el rendimiento constante que, aplicado a tu valor de hoy y a tus aportes mensuales, produce ese valor final. Se muestra nominal y descontando la inflación esperada.',
     mdd: 'La caída máxima desde un pico previo del rendimiento del portafolio, sin contar aportes (un aporte no tapa una caída). Es la mediana entre todas las trayectorias: el bajón que sufre una trayectoria típica en algún momento.',
-    mdd90: 'La caída máxima que solo se supera en 1 de cada 10 trayectorias (percentil 90 de la caída máxima). Sirve para ponerle un número al mal escenario sin irse al peor caso.'
+    mdd90: 'La caída máxima que solo se supera en 1 de cada 10 trayectorias (percentil 90 de la caída máxima). Sirve para ponerle un número al mal escenario sin irse al peor caso.',
+    surv: 'Fracción de las trayectorias en las que el dinero alcanza para todos los retiros del plazo. Los retiros están en valor de hoy: cada trayectoria los sube con su propia inflación. Si el dinero se acaba antes, esa trayectoria cuenta como fracaso.',
+    swr90: 'El mayor retiro mensual, en valor de hoy, con el que 9 de cada 10 trayectorias llegan al final del plazo sin quedarse en cero. Sale de los mismos escenarios simulados; no incluye el ISR de las ventas para retirar.',
+    swr95: 'Lo mismo con 19 de cada 20 trayectorias: el nivel prudente que usan los asesores para un retiro que no puede fallar.',
+    sorr: 'Riesgo de secuencia: la probabilidad de que el dinero dure cuando los primeros 3 años de retiro están entre el peor 25 % de rendimientos, contra el resto. Un mal arranque pesa más que el mismo mal año más tarde, porque vendes barato justo cuando más retiras.',
+    cvar: 'CVaR 95 %: el promedio del valor final en el peor 5 % de las trayectorias. Dice cuánto queda, en promedio, cuando las cosas salen realmente mal (no solo dónde empieza ese 5 %).',
+    cdar: 'CDaR 95 %: la caída máxima promedio del peor 5 % de las trayectorias. Mide qué tan hondo puede ser el bache que tendrías que aguantar.',
+    uw: 'Cuánto tarda la trayectoria típica en recuperar su máximo después de su peor caída (de pico a recuperación). Si al final del plazo no se ha recuperado, se cuenta hasta el final.',
+    stress: 'En el modo de regímenes: fracción promedio de los meses simulados que el mercado pasa en Estrés (volatilidad alta y correlaciones que suben). Sale de la cadena de Markov calibrada con 15 años de datos.'
   };
+  var ACC_K = [['med', 'Mediana al final'], ['rng', 'Rango probable'], ['goal', 'Probabilidad de la meta'], ['loss', 'Terminar con menos de lo aportado'], ['irr', 'TIR mediana'], ['mdd', 'Caída máxima típica'], ['mdd90', '1 de cada 10 cae más de']];
+  var RET_K = [['med', 'Mediana al final'], ['rng', 'Rango probable'], ['surv', 'Probabilidad de que dure'], ['swr90', 'Retiro seguro (90 %)'], ['swr95', 'Retiro seguro (95 %)'], ['sorr', 'Si los primeros 3 años salen mal'], ['mdd', 'Caída máxima típica']];
+  var TAIL_K = [['cvar', 'Promedio del peor 5 %'], ['cdar', 'Caída promedio del peor 5 %'], ['uw', 'Tiempo bajo el agua típico'], ['stress', 'Meses en estrés']];
+  var REG_TONE = ['calma', 'transicion', 'estres'];
 
   /* ============================== render ============================== */
   var uid = 0;
@@ -304,7 +316,11 @@
       return api;
     }
     var id = 'pmc' + (++uid);
-    var P = { years: 10, monthly: 5000, goal: 0, real: true, dist: 'normal', drift: 'blend', reb: 'annual', fee: 0, tc: 0.29, tax: false, indexed: false, unc: true };
+    var TR = Mod.tier ? Mod.tier() : { regime: false, retire: false, tails: false }, BASE = BS();
+    var foreign = inp.assets.some(function (a) { return (a.lc || a.ccy || BASE) !== BASE; });
+    var wd0 = Math.max(500, Math.round(inp.value * 0.04 / 12 / 500) * 500); /* regla del 4 % como punto de partida */
+    var P = { years: 10, monthly: 5000, goal: 0, real: true, dist: TR.regime ? 'regime' : 'normal', drift: 'blend', reb: 'annual', fee: 0, tc: 0.29, tax: false, indexed: false, unc: true,
+      mode: 'acc', wd: wd0, gk: false, fx: 'unhedged', infl: 'variable' };
     var YEARS = [1, 3, 5, 10, 20, 30];
     function $(s, r) { return (r || mount).querySelector(s); }
     function $$(s, r) { return Array.prototype.slice.call((r || mount).querySelectorAll(s)); }
@@ -317,30 +333,40 @@
     var scope = pf === 'todos' ? 'Todos tus portafolios, en ' + BS() : esc(inp.name || 'Este portafolio');
     var GL0 = window.CampoPfMetas && window.CampoPfMetas.goalsOf ? window.CampoPfMetas.goalsOf(pf) : []; /* metas guardadas en la pestaña Metas de este mismo portafolio */
     var ctrlHTML = '<section class="pmc-s panel pmc-ctl" aria-labelledby="' + id + 'h1"><div class="panel-head"><h2 id="' + id + 'h1">Proyección a futuro</h2><span class="muted" data-sub></span></div>' +
-      '<div class="pmc-row"><div class="pmc-g"><span class="pmc-l" id="' + id + '-hl">Horizonte, en años <em data-hc hidden></em></span><div class="seg pmc-seg" role="group" aria-labelledby="' + id + '-hl" style="--n:6;--i:3"><span class="seg-pill" aria-hidden="true"></span>' +
+      (TR.regime ? '<details class="pmc-reg" data-reg hidden><summary><i class="pmc-regd" aria-hidden="true"></i><span data-regt></span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg></summary><div class="pmc-regb" data-regb></div></details>' : '') +
+      '<div class="pmc-row">' + (TR.retire ? '<div class="pmc-g pmc-gmd"><span class="pmc-l" id="' + id + '-ml0">Fase</span><div class="seg pmc-seg pmc-md" role="group" aria-labelledby="' + id + '-ml0" style="--n:2;--i:0"><span class="seg-pill" aria-hidden="true"></span><button type="button" data-md="acc" aria-pressed="true">Acumular</button><button type="button" data-md="ret" aria-pressed="false">Retirar</button></div></div>' : '') +
+      '<div class="pmc-g"><span class="pmc-l" id="' + id + '-hl">Horizonte, en años <em data-hc hidden></em></span><div class="seg pmc-seg" role="group" aria-labelledby="' + id + '-hl" style="--n:6;--i:3"><span class="seg-pill" aria-hidden="true"></span>' +
       YEARS.map(function (y) { return '<button type="button" data-y="' + y + '" aria-label="' + y + (y === 1 ? ' año' : ' años') + '" aria-pressed="' + (y === P.years) + '">' + y + '</button>'; }).join('') + '</div></div>' +
-      '<div class="pmc-g pmc-gm"><label class="pmc-l" for="' + id + '-mn">Aporte mensual</label><div class="pmc-sl"><input type="range" id="' + id + '-ms" min="0" max="50000" step="500" value="' + P.monthly + '" aria-label="Aporte mensual, deslizador" data-ms>' +
+      '<div class="pmc-g pmc-gm"><label class="pmc-l" for="' + id + '-mn" data-ml>Aporte mensual</label><div class="pmc-sl"><input type="range" id="' + id + '-ms" min="0" max="50000" step="500" value="' + P.monthly + '" aria-label="Aporte mensual, deslizador" data-ms>' +
       '<div class="pmc-num"><span aria-hidden="true">' + SYM() + '</span><input type="number" id="' + id + '-mn" min="0" max="1000000" step="500" inputmode="numeric" value="' + P.monthly + '" data-mn></div></div></div>' +
-      '<div class="pmc-g pmc-gg"><label class="pmc-l" for="' + id + '-gl">Meta <em>(opcional)</em></label><div class="pmc-num pmc-numg"><span aria-hidden="true">' + SYM() + '</span><input type="number" id="' + id + '-gl" min="0" step="10000" inputmode="numeric" placeholder="Ej. 2,000,000" data-gl></div></div>' +
+      '<div class="pmc-g pmc-gg" data-gg><label class="pmc-l" for="' + id + '-gl">Meta <em>(opcional)</em></label><div class="pmc-num pmc-numg"><span aria-hidden="true">' + SYM() + '</span><input type="number" id="' + id + '-gl" min="0" step="10000" inputmode="numeric" placeholder="Ej. 2,000,000" data-gl></div></div>' +
       '<div class="pmc-g pmc-gr"><span class="pmc-l" id="' + id + '-rl">Valores en</span><button type="button" class="pmc-sw" role="switch" aria-checked="true" aria-labelledby="' + id + '-rl ' + id + '-rt" data-real><span class="pmc-swt" aria-hidden="true"><i></i></span><span id="' + id + '-rt">Valor de hoy</span></button></div></div>' +
       (GL0.length ? '<div class="pmc-gs" data-gs><span class="pmc-l" id="' + id + '-gsl">Usar una meta guardada</span><div class="pmc-gchips" role="group" aria-labelledby="' + id + '-gsl">' +
         GL0.map(function (g) { return '<button type="button" class="pmc-gc" data-g="' + esc(g.id) + '" aria-pressed="false"><b>' + esc(g.name) + '</b><span class="num">' + compact(g.target) + ' · ' + g.years + (g.years === 1 ? ' año' : ' años') + '</span></button>'; }).join('') +
         '</div><p class="pmc-gnote" data-gnote role="status" hidden></p></div>' : '') +
       '<details class="pmc-adv"><summary><span>Supuestos avanzados</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg></summary><div class="pmc-advb"><div class="pmc-advg">' +
-      sel('dist', 'Distribución de rendimientos', [['normal', 'Normal'], ['t', 't de Student (colas gruesas)'], ['block', 'Bootstrap por bloques (meses reales)']], P.dist) +
+      sel('dist', 'Motor de simulación', (TR.regime ? [['regime', 'Regímenes de mercado y volatilidad dinámica (recomendado)']] : []).concat([['normal', 'Normal, un solo régimen'], ['t', 't de Student (colas gruesas)'], ['block', 'Bootstrap por bloques (meses reales)']]), P.dist) +
+      (TR.regime && foreign ? sel('fx', 'Moneda extranjera', [['unhedged', 'Sin cobertura (incluye la protección natural del dólar en crisis)'], ['hedged', 'Con cobertura cambiaria (cobra o paga el diferencial de tasas)']], P.fx) : '') +
+      (TR.regime && BASE === 'MXN' ? sel('infl', 'Inflación', [['variable', 'Variable (choques de inflación)'], ['fixed', 'Fija (la esperada hoy)']], P.infl) : '') +
       sel('drift', 'Deriva (rendimiento esperado)', [['blend', 'Mixta: prior de largo plazo y último año'], ['prior', 'Solo prior de largo plazo'], ['sample', 'Solo el último año']], P.drift) +
       sel('reb', 'Rebalanceo', [['annual', 'Anual'], ['quarterly', 'Trimestral'], ['band', 'Por bandas de ±5 %'], ['contrib', 'Solo con aportes (sin vender: sin ISR)'], ['none', 'Ninguno']], P.reb) +
       '<div class="pmc-f"><label for="' + id + '-fee">Comisión anual (%)</label><input type="number" id="' + id + '-fee" min="0" max="5" step="0.05" inputmode="decimal" value="' + P.fee + '" data-n="fee"></div>' +
       '<div class="pmc-f"><label for="' + id + '-tc">Costo por operación (%)</label><input type="number" id="' + id + '-tc" min="0" max="3" step="0.01" inputmode="decimal" value="' + P.tc + '" data-n="tc" aria-describedby="' + id + '-tch"><span class="pmc-hint" id="' + id + '-tch">0.29 % = 0.25 % de comisión + IVA</span></div></div>' +
-      '<div class="pmc-cks">' + chk('tax', 'Descontar el ISR al rebalancear', P.tax) + chk('indexed', 'Aportes indexados a la inflación', P.indexed) + chk('unc', 'Incertidumbre de parámetros', P.unc) + '</div>' +
+      '<div class="pmc-cks">' + chk('tax', 'Descontar el ISR al rebalancear', P.tax) + '<span data-accw>' + chk('indexed', 'Aportes indexados a la inflación', P.indexed) + '</span>' + chk('unc', 'Incertidumbre de parámetros', P.unc) +
+        (TR.retire ? '<span data-retw hidden>' + chk('gk', 'Ajustar el retiro si el mercado cae o sube mucho (Guyton-Klinger)', P.gk) + '</span>' : '') + '</div>' +
+      '<p class="pmc-hint" data-engnote></p>' +
       '<p class="pmc-warn" data-warn hidden role="status">Con 1 año de datos, el rendimiento del último año es casi ruido: esta opción puede dar resultados muy optimistas o muy pesimistas. Úsala solo para comparar.</p></div></details></section>';
 
-    var ledHTML = '<section class="pmc-s panel pmc-ledp" aria-labelledby="' + id + 'h3"><div class="panel-head"><h2 id="' + id + 'h3">Qué esperar</h2><span class="muted" data-ledsub></span></div><div class="pmc-led" data-led>' +
-      [['med', 'Mediana al final', 'big'], ['rng', 'Rango probable', 'big'], ['goal', 'Probabilidad de la meta', 'big'], ['loss', 'Terminar con menos de lo aportado', 'big'], ['irr', 'TIR mediana', 'big'], ['mdd', 'Caída máxima típica', 'big'], ['mdd90', '1 de cada 10 cae más de', 'big']].map(function (k, i) {
-        var did = id + '-def' + i;
+    var dSeq = 0;
+    function items(list) {
+      return list.map(function (k) {
+        var did = id + '-def' + (++dSeq);
         return '<article class="pmc-k" data-k="' + k[0] + '"><div class="pmc-kh"><h3 class="pmc-kn">' + k[1] + '</h3><button type="button" class="pmc-i" aria-expanded="false" aria-controls="' + did + '" aria-label="¿Qué significa «' + k[1] + '»?"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg></button></div>' +
           '<p class="pmc-kv num" data-kv></p><p class="pmc-ks" data-ks></p><div class="pmc-def" id="' + did + '" role="region" aria-label="Definición"><div class="pmc-defi"><p>' + DEF[k[0]] + '</p></div></div></article>';
-      }).join('') + '</div></section>';
+      }).join('');
+    }
+    var ledHTML = '<section class="pmc-s panel pmc-ledp" aria-labelledby="' + id + 'h3"><div class="panel-head"><h2 id="' + id + 'h3">Qué esperar</h2><span class="muted" data-ledsub></span></div><div class="pmc-led" data-led>' + items(ACC_K) + '</div></section>' +
+      (TR.tails ? '<section class="pmc-s panel pmc-ledp pmc-tails" aria-labelledby="' + id + 'h5"><div class="panel-head"><h2 id="' + id + 'h5">Colas y recuperación</h2><span class="muted">Diagnóstico profundo</span></div><div class="pmc-led" data-tails>' + items(TAIL_K) + '</div></section>' : '');
 
     var chartHTML = '<section class="pmc-s panel pmc-ch" aria-labelledby="' + id + 'h2"><div class="pmc-ctop"><h2 id="' + id + 'h2" data-ctitle>Abanico de resultados</h2><span class="muted" data-csub></span></div>' +
       '<dl class="pmc-ro" data-ro><div><dt>Fecha</dt><dd data-r="d"></dd></div><div><dt>Optimista (p90)</dt><dd data-r="h"></dd></div><div><dt>Mediana</dt><dd data-r="m"></dd></div><div><dt>Pesimista (p10)</dt><dd data-r="l"></dd></div><div><dt>Aportado</dt><dd data-r="i"></dd></div></dl>' +
@@ -374,7 +400,23 @@
 
     /* ---------- estado de simulación ---------- */
     var res = null, chart = null, started = false, srT = 0;
-    function opts() { return { years: P.years, monthly: P.monthly, goal: P.goal || 0, real: P.real, indexed: P.indexed, dist: P.dist, drift: P.drift, rebalance: P.reb, fee: P.fee / 100, tradeCost: P.tc / 100, tax: P.tax, paramUnc: P.unc }; }
+    function opts() { return { years: P.years, monthly: P.monthly, goal: P.mode === 'ret' ? 0 : P.goal || 0, real: P.real, indexed: P.indexed, dist: P.dist, drift: P.drift, rebalance: P.reb, fee: P.fee / 100, tradeCost: P.tc / 100, tax: P.tax, paramUnc: P.unc,
+      mode: P.mode === 'ret' ? 'retire' : 'accumulate', withdraw: P.wd, gk: P.gk, fx: P.fx, inflation: P.infl }; }
+    function regLabel() { var g = Mod.regimeInfo && Mod.regimeInfo(); if (!g) return ''; var r = g.regime, lb = (r.labels || ['Calma', 'Transición', 'Estrés'])[r.current]; return lb + ' (' + fN(r.probs[r.current] * 100, 0) + ' %)'; }
+    /* píldora del régimen de hoy, con los indicadores que lo explican */
+    function paintReg() {
+      var el = $('[data-reg]'), g = Mod.regimeInfo && Mod.regimeInfo(); if (!el || !g) return;
+      var r = g.regime, ind = r.indicators || {}; el.hidden = false; el.setAttribute('data-tone', REG_TONE[r.current] || 'calma');
+      $('[data-regt]').textContent = 'Mercado hoy: ' + regLabel();
+      function row(n, v, h) { return v == null ? '' : '<div><dt>' + n + '</dt><dd class="num">' + v + '</dd>' + (h ? '<dd class="pmc-regh">' + h + '</dd>' : '') + '</div>'; }
+      $('[data-regb]').innerHTML = '<dl class="pmc-regl">' +
+        row('VIX', ind.vix != null ? fN(ind.vix, 1) : null, ind.vixPct15y != null ? 'más alto que el ' + fN(ind.vixPct15y * 100, 0) + ' % de los últimos 15 años' : '') +
+        row('Caída del S&P 500', ind.spxDd63d != null ? fPu(ind.spxDd63d * 100, 1) : null, 'desde su máximo de 3 meses') +
+        row('Curva de tasas de EE. UU.', ind.yieldCurveUs != null ? fS(ind.yieldCurveUs * 100, 2) : null, '10 años menos 3 meses') +
+        row('Volatilidad del USD/MXN', ind.usdmxnVol21d != null ? fPu(ind.usdmxnVol21d * 100, 1) : null, 'anualizada, último mes') +
+        row('Crédito (HYG frente a IEF)', ind.creditMom21d != null ? fS(ind.creditMom21d * 100, 1) : null, 'último mes; negativo = se aprieta') + '</dl>' +
+        '<p>El simulador parte de las condiciones de hoy y contempla cambios de ciclo: de un régimen a otro con la probabilidad mensual calibrada en ' + fN((r.weeks || 0) / 52, 0) + ' años de datos. Datos al ' + esc(g.asOf || '') + '.</p>';
+    }
     function unitTxt() { return P.real ? 'en valor de hoy' : 'en valor nominal'; }
     function paintAll(first) {
       var s = res.stats, M = res.months, inv = res.invested[M], yrTxt = res.years + (res.years === 1 ? ' año' : ' años'), last = mLabel(M);
@@ -385,10 +427,19 @@
       var ms = first ? 0 : null;
       function K(k) { return $('[data-k="' + k + '"]'); }
       function put(k, v, fmt, sub, cls) { var c = K(k), kv = $('[data-kv]', c); kv.className = 'pmc-kv num' + (cls ? ' ' + cls : ''); setNum(kv, k, v, fmt, ms); $('[data-ks]', c).innerHTML = sub; }
-      put('med', s.median, fM, 'Mitad de las trayectorias queda por encima. Aportado: <b class="num">' + fM(inv) + '</b>');
+      put('med', s.median, fM, 'Mitad de las trayectorias queda por encima. ' + (P.mode === 'ret' ? 'Lo de hoy menos lo retirado' : 'Aportado') + ': <b class="num">' + fM(inv) + '</b>');
       var rk = K('rng'), rkv = $('[data-kv]', rk); rkv.className = 'pmc-kv pmc-kr num'; if (!$('[data-a]', rkv)) rkv.innerHTML = '<span data-a></span><i aria-hidden="true">–</i><span data-b></span>';
       setNum($('[data-a]', rkv), 'rng-a', s.p10, compact, ms); setNum($('[data-b]', rkv), 'rng-b', s.p90, compact, ms);
       $('[data-ks]', rk).innerHTML = '8 de cada 10 terminan aquí: <b class="num">' + fM(s.p10) + '</b> a <b class="num">' + fM(s.p90) + '</b>';
+      if (P.mode === 'ret') {
+        var sw = res.swr || [], sv = s.pSurv == null ? null : s.pSurv;
+        put('surv', sv == null ? null : sv * 100, function (v) { return fN(v, 0) + ' %'; }, 'Retirando <b class="num">' + fM(P.wd) + '</b> al mes en valor de hoy durante ' + res.years + (res.years === 1 ? ' año' : ' años') + (s.ruinMedianM ? '. Cuando falla, se acaba hacia el año ' + fN(s.ruinMedianM / 12, 0) : ''), sv != null && sv >= 0.9 ? 'gain' : 'loss');
+        put('swr90', sw[0] ? sw[0].monthly : null, fM, 'Al mes, en valor de hoy, con 9 de cada 10 trayectorias llegando al final');
+        put('swr95', sw[1] ? sw[1].monthly : null, fM, 'Al mes, con 19 de cada 20: el nivel prudente');
+        var so = s.sorr;
+        put('sorr', so && so.badStart != null ? so.badStart * 100 : null, function (v) { return fN(v, 0) + ' %'; }, so && so.rest != null ? 'Probabilidad de que dure si los primeros 3 años están en el peor 25 %, contra <b class="num">' + fN(so.rest * 100, 0) + ' %</b> en el resto' : 'Sin dato', 'loss');
+        put('mdd', -s.mddMedian * 100, function (v) { return fPu(v, 0); }, 'Lo que baja una trayectoria típica desde su pico, sin contar los retiros', 'loss');
+      } else {
       if (s.pGoal == null) put('goal', null, null, 'Escribe una meta arriba para ver su probabilidad.', 'flat');
       else put('goal', s.pGoal * 100, function (v) { return fN(v, 0) + ' %'; }, 'De llegar a <b class="num">' + fM(P.goal) + '</b> ' + unitTxt() + (s.shortfall > 0 ? '. Si falla, típicamente le faltan <b class="num">' + fM(s.shortfall) + '</b>' : ''), s.pGoal >= 0.5 ? 'gain' : 'loss');
       put('loss', s.pLoss * 100, function (v) { return fN(v, 0) + ' %'; }, 'Probabilidad de que termines con menos de lo que pusiste (' + fM(inv) + ')', s.pLoss > 0.25 ? 'loss' : '');
@@ -397,6 +448,15 @@
       else put('irr', c.nominal * 100, function (v) { return fN(v, 1) + ' %'; }, 'Nominal · real, descontando la inflación: <b class="num">' + fN(c.real * 100, 1) + ' %</b>');
       put('mdd', -s.mddMedian * 100, function (v) { return fPu(v, 0); }, 'Lo que baja una trayectoria típica desde su pico', 'loss');
       put('mdd90', -s.mddP90 * 100, function (v) { return fPu(v, 0); }, 'Solo el 10 % de las trayectorias cae más que esto', 'loss');
+      }
+      /* colas y recuperación (Advisor Pro y Wealth Desk) */
+      if (TR.tails && $('[data-tails]')) {
+        put('cvar', s.cvar95, fM, 'El valor final promedio cuando las cosas salen en el peor 5 % (' + unitTxt() + ')', 'loss');
+        put('cdar', -s.cdar95 * 100, function (v) { return fPu(v, 0); }, 'Caída máxima promedio en ese peor 5 %', 'loss');
+        put('uw', s.uwMedian, function (v) { return fN(v, 0) + ' meses'; }, '1 de cada 10 tarda más de <b class="num">' + fN(s.uwP90, 0) + ' meses</b>' + (s.uwCensored > 0.005 ? ' · ' + fN(s.uwCensored * 100, 0) + ' % no se recupera dentro del plazo' : ''));
+        var ss = res.stressShare, sh = null; if (ss) { var t2 = 0; for (var q2 = 1; q2 <= M; q2++) t2 += ss[q2]; sh = t2 / M * 100; }
+        put('stress', sh, function (v) { return fN(v, 0) + ' %'; }, sh == null ? 'Solo con el motor de regímenes' : 'De los meses simulados; hoy el mercado está en <b>' + esc(regLabel()) + '</b>', sh == null ? 'flat' : '');
+      }
       /* tabla de supuestos */
       var A = res.assumptions, rows = A.assets.map(function (a, i) {
         var nm = inp.assets[i] ? inp.assets[i].name : a.ticker;
@@ -409,7 +469,10 @@
       if (A.drift === 'blend') ex = 'Con ' + fN(inp.Y, 0) + (inp.Y >= 1.5 ? ' años' : ' año') + ' de historia, el último año pesa <b>' + wsPct + ' %</b> en el rendimiento esperado y el resto viene del prior de largo plazo de cada clase de activo. Es más seguro que extrapolar el último año: la media de 12 meses tiene un error del tamaño de la propia volatilidad, así que un año excelente (o malo) casi no dice nada de lo que viene. La volatilidad y las correlaciones sí salen de tu historial.';
       else if (A.drift === 'prior') ex = 'Estás usando <b>solo el prior de largo plazo</b> de cada clase de activo: el último año pesa 0 %. La volatilidad y las correlaciones siguen saliendo de tu historial.';
       else ex = 'Estás usando <b>solo el último año</b>: pesa 100 % en el rendimiento esperado. Con 1 año de historia eso es ruido más que información; por eso la mezcla (último año 10 %, prior 90 %) es la opción por omisión.';
+      var rm = A.regime;
+      if (rm) ex += ' <b>Motor de regímenes:</b> el mercado arranca hoy en ' + esc(regLabel()) + ' y cambia de régimen mes a mes con la matriz calibrada en 15 años; la volatilidad sigue un GJR-GARCH por emisora' + (rm.garch ? '' : ' (sin datos de 5 años: volatilidad del régimen)') + ', las caídas llegan juntas en Estrés' + (rm.foreign && rm.foreign.length ? ', y lo que tienes en ' + rm.foreign.join(', ') + ' se simula en su moneda más el tipo de cambio (' + (rm.hedged ? 'con cobertura: recibes el diferencial de tasas menos 0.5 pp' : 'paridad descubierta amortiguada y reversión a la paridad de poder de compra') + ')' : '') + (rm.ou ? '; la inflación también varía' : '') + '. Volatilidad de la tabla: la de tu último año; la simulada usa 5 años cuando hay datos.';
       $('[data-expl]').innerHTML = ex;
+      var en = $('[data-engnote]'); if (en) en.textContent = P.dist === 'regime' && !rm ? 'El motor de regímenes se está calibrando en el servidor; mientras tanto se simula con un solo régimen.' : '';
       $('[data-warn]').hidden = P.drift !== 'sample';
       /* resumen accesible, sin spamear mientras se arrastra */
       clearTimeout(srT); srT = setTimeout(function () { var el = $('[data-sr]'); if (el && !dead) el.textContent = 'A ' + yrTxt + ' la mediana es ' + fM(s.median) + ' ' + unitTxt() + '; 8 de cada 10 trayectorias terminan entre ' + fM(s.p10) + ' y ' + fM(s.p90) + '.' + (s.pGoal != null ? ' Probabilidad de la meta: ' + fN(s.pGoal * 100, 0) + ' por ciento.' : ''); }, 600);
@@ -443,7 +506,7 @@
 
     /* ---------- controles ---------- */
     var seg = $('.pmc-seg'), ms = $('[data-ms]'), mn = $('[data-mn]'), gl = $('[data-gl]'), sw = $('[data-real]');
-    function fill() { ms.style.setProperty('--pct', (clamp(P.monthly, 0, 50000) / 50000 * 100).toFixed(2) + '%'); }
+    function fill() { ms.style.setProperty('--pct', (clamp(P.mode === 'ret' ? P.wd : P.monthly, 0, 50000) / 50000 * 100).toFixed(2) + '%'); }
     fill();
     /* metas guardadas (pestaña Metas): al elegir una se cargan su monto, plazo y aporte; si luego se toca cualquier control, deja de estar marcada */
     var hc = $('[data-hc]'), gnote = $('[data-gnote]');
@@ -457,14 +520,16 @@
     on(seg, 'click', function (e) {
       var b = e.target.closest('button[data-y]'); if (!b) return; var y = +b.dataset.y; if (y === P.years) return; clearGoal(); setYears(y); queue();
     });
-    on(ms, 'input', function () { clearGoal(); P.monthly = +ms.value; mn.value = P.monthly; fill(); queue(); });
-    on(mn, 'input', function () { clearGoal(); var v = clamp(parseNum(mn.value), 0, 1000000); P.monthly = v; ms.value = clamp(v, 0, 50000); fill(); queue(); });
-    on(mn, 'blur', function () { mn.value = P.monthly; });
+    function setAmt(v) { if (P.mode === 'ret') P.wd = v; else P.monthly = v; }
+    function amt() { return P.mode === 'ret' ? P.wd : P.monthly; }
+    on(ms, 'input', function () { clearGoal(); setAmt(+ms.value); mn.value = amt(); fill(); queue(); });
+    on(mn, 'input', function () { clearGoal(); var v = clamp(parseNum(mn.value), 0, 1000000); setAmt(v); ms.value = clamp(v, 0, 50000); fill(); queue(); });
+    on(mn, 'blur', function () { mn.value = amt(); });
     on(gl, 'input', function () { clearGoal(); P.goal = Math.max(0, parseNum(gl.value)); queue(); });
     $$('[data-g]').forEach(function (b) {
       on(b, 'click', function () {
         var g = GL0.filter(function (x) { return x.id === b.dataset.g; })[0]; if (!g) return;
-        clearGoal(); b.setAttribute('aria-pressed', 'true');
+        clearGoal(); if (P.mode !== 'acc') setMode('acc'); b.setAttribute('aria-pressed', 'true');
         P.goal = g.target; P.monthly = g.monthly; setYears(clamp(Math.round(g.years), 1, 40));
         /* la meta se fijó en Metas en valor de hoy o nominal: la proyección usa la misma base (si no, la probabilidad no coincidía) */
         var gr = window.CampoPfMetas && window.CampoPfMetas.realOf ? window.CampoPfMetas.realOf(pf) : null;
@@ -475,11 +540,24 @@
       });
     });
     on(sw, 'click', function () { P.real = !P.real; sw.setAttribute('aria-checked', String(P.real)); queue(); });
-    $$('select[data-p]').forEach(function (s) { on(s, 'change', function () { P[s.dataset.p === 'reb' ? 'reb' : s.dataset.p] = s.value; queue(); }); });
+    var mdSeg = $('.pmc-md');
+    function setMode(md) {
+      P.mode = md; reg = {};
+      if (mdSeg) { $$('button', mdSeg).forEach(function (x) { x.setAttribute('aria-pressed', String(x.dataset.md === md)); }); mdSeg.style.setProperty('--i', md === 'ret' ? 1 : 0); }
+      $('[data-ml]').textContent = md === 'ret' ? 'Retiro mensual (valor de hoy)' : 'Aporte mensual';
+      var v = md === 'ret' ? P.wd : P.monthly; mn.value = v; ms.value = clamp(v, 0, 50000); fill();
+      var gg = $('[data-gg]'); if (gg) gg.hidden = md === 'ret';
+      var aw = $('[data-accw]'), rw = $('[data-retw]'); if (aw) aw.hidden = md === 'ret'; if (rw) rw.hidden = md !== 'ret';
+      $('[data-led]').innerHTML = items(md === 'ret' ? RET_K : ACC_K);
+      var dtI = $('[data-r="i"]', roEl); if (dtI && dtI.previousElementSibling) dtI.previousElementSibling.textContent = md === 'ret' ? 'Capital menos retiros' : 'Aportado';
+      queue();
+    }
+    if (mdSeg) on(mdSeg, 'click', function (e) { var b = e.target.closest('button[data-md]'); if (b && b.dataset.md !== P.mode) { clearGoal(); setMode(b.dataset.md); } });
+    $$('select[data-p]').forEach(function (s) { on(s, 'change', function () { P[s.dataset.p] = s.value; queue(); }); });
     $$('input[data-n]').forEach(function (n) { on(n, 'input', function () { var v = parseNum(n.value), mx = n.dataset.n === 'fee' ? 5 : 3; P[n.dataset.n] = clamp(v, 0, mx); queue(); }); });
     $$('input[data-c]').forEach(function (c) { on(c, 'change', function () { P[c.dataset.c] = c.checked; queue(); }); });
     /* definiciones del renglón */
-    on($('[data-led]'), 'click', function (e) {
+    on(mount, 'click', function (e) {
       var b = e.target.closest('.pmc-i'); if (!b) return; var open = b.getAttribute('aria-expanded') !== 'true'; b.setAttribute('aria-expanded', String(open));
       var d = document.getElementById(b.getAttribute('aria-controls')); if (open) d.setAttribute('data-open', ''); else d.removeAttribute('data-open');
     });
@@ -498,6 +576,9 @@
       chart.start();
     }
     run(false, true);
+    if (Mod.quantLoad) Mod.quantLoad(inp).then(function () { if (!dead) paintReg(); }); /* si llegó algo nuevo, 'campo:quant' vuelve a simular */
+    var onQ = function () { if (dead) return; paintReg(); queue(); }; window.addEventListener('campo:quant', onQ); off.push(function () { window.removeEventListener('campo:quant', onQ); });
+    paintReg();
     if (mount.animate && !reduce()) mount.animate([{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }], { duration: 220, easing: EASE });
     if (window.ResizeObserver) { var ro_ = new ResizeObserver(function () { chart.size(); if (!started && visible()) start(); }); ro_.observe($('[data-stage]')); ro_.observe(mount); off.push(function () { ro_.disconnect(); }); }
     var resz = function () { chart.size(); }; window.addEventListener('resize', resz); off.push(function () { window.removeEventListener('resize', resz); });

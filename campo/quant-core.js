@@ -332,8 +332,26 @@
     var stress = regime ? new Float32Array(M1) : null;
     /* tablas de la t: por régimen (modo 'regime') o una sola (v1 con t) */
     var nuS = regime ? P.nu : null, tbS = regime ? [tTable(nuS[0], P.tCap), tTable(nuS[1], P.tCap), tTable(nuS[2], P.tCap)] : null;
+    /* subpasos semanales con GARCH los primeros GM meses (ahí importa el agrupamiento de volatilidad: arranca en la de hoy);
+       después, pasos mensuales a la volatilidad del régimen (el GARCH ya revirtió: persistencia semanal ≤ 0.985 → φ^104 ≤ 0.21)
+       con la t MENSUAL equivalente (la curtosis en exceso de una suma de 4.33 semanas es la semanal ÷ 4.33). ~3× más rápido. */
+    var GM = regime ? (P.garchMonths == null ? 24 : P.garchMonths) : 0, nuM = regime ? nuS.map(function (v) { return Math.min(60, 4 + (v - 4) * 52 / 12); }) : null;
+    var tbM = regime ? nuM.map(function (v) { return tTable(v, P.tCap); }) : null;
     var tb1 = !regime && dist === 't' ? tTable(P.nu1 || 5, P.tCap || 3) : null;
     var Lv1 = regime ? null : P.L, Lr = regime ? P.Lr : null;
+    /* modo 'regime': todo lo del bucle caliente en arreglos locales, con la varianza objetivo (VB), el intercepto del GARCH (OM)
+       y la deriva por subpaso (DR) ya calculados por régimen y factor */
+    var dA = regime ? P.dA : 0, nF = regime ? (P.nF || 0) : 0, gch = regime && !!P.garch, feeM = P.feeM, MU = P.mu, FXO = P.fxOf, HEDG = !!P.hedged, HDR = P.hedgeDrift, dTh = P.dTheta;
+    var GA = P.ga, GG = P.gg, GB = P.gb, VB = null, OM = null, DR = null, KG = null, rF = regime ? new Float64Array(d) : null, TSC = TN / TS2;
+    if (regime) {
+      VB = new Float64Array(3 * d); OM = new Float64Array(3 * d); DR = new Float64Array(3 * d); KG = new Float64Array(d);
+      for (var s0 = 0; s0 < 3; s0++) for (var j0 = 0; j0 < dA; j0++) {
+        var mj0 = P.mult[s0 * P.nC + P.cls[j0]], v0 = mj0 * mj0 * P.vq[j0];
+        VB[s0 * d + j0] = v0; OM[s0 * d + j0] = gch ? v0 * (1 - GA[j0] - GG[j0] / 2 - GB[j0]) : v0;
+        DR[s0 * d + j0] = P.msub[j0] + P.dmu[s0 * P.nC + P.cls[j0]] / SUB + (j0 >= k ? P.fxLam[j0 - k] / SUB : 0);
+      }
+      for (j0 = k; j0 < dA; j0++) KG[j0] = P.kap[j0 - k] / (12 * SUB);
+    }
     /* v1: corrección de la media por activo (t o bloques) para que E[e^r] siga siendo la del supuesto */
     var adj = new Float64Array(k), i, j, m, q, sd;
     if (!regime) for (i = 0; i < k; i++) {
@@ -371,10 +389,10 @@
         if (regime) {
           if (m > 1) { var u = rng.u(), r0 = St * 3; St = u < P.Pm[r0] ? 0 : u < P.Pm[r0] + P.Pm[r0 + 1] ? 1 : 2; }
           if (stress && m <= M && St === 2) stress[m] += 1;
-          var tb = tbS[St], L = Lr[St], o0;
-          for (var sb = 0; sb < SUB; sb++) {
+          var wk = m <= GM, nsb = wk ? SUB : 1, nuX = wk ? nuS[St] : nuM[St], tb = wk ? tbS[St] : tbM[St], L = Lr[St], o0;
+          for (var sb = 0; sb < nsb; sb++) {
             for (i = 0; i < d; i++) g[i] = rng.n();
-            var Wc = 2 * rng.gamma(nuS[St] / 2), sc = Math.min(P.tCap, Math.sqrt((nuS[St] - 2) / Wc)) * tb.fz;
+            var Wc = 2 * rng.gamma(nuX / 2), sc = Math.min(P.tCap, Math.sqrt((nuX - 2) / Wc)) * tb.fz;
             o0 = sb * d; for (i = 0; i < d; i++) { var s1 = 0, Li = i * d; for (j = 0; j <= i; j++) s1 += L[Li + j] * g[j]; uS[o0 + i] = s1 * sc; }
           }
         } else if (!block) {
@@ -389,28 +407,28 @@
           /* --- rendimientos log del mes --- */
           var PiPrev = S.Pi;
           if (regime) {
-            var rF = P._rF || (P._rF = new Float64Array(d)), mult = P.mult, dmu = P.dmu, cls = P.cls, C3 = P.nC;
             for (j = 0; j < d; j++) rF[j] = 0;
-            for (var sb3 = 0; sb3 < SUB; sb3++) {
+            var ro = St * d, lmT = tb.lm, fS = SUB / nsb, gw = gch && wk;
+            for (var sb3 = 0; sb3 < nsb; sb3++) {
               var o1 = sb3 * d;
-              for (j = 0; j < P.dA; j++) { /* activos y divisas con GARCH anclado al régimen */
-                var cj = cls[j], mj = mult[St * C3 + cj], vbar = mj * mj * P.vq[j], hj;
-                if (P.garch) { hj = S.h[j] > 0 ? S.h[j] : vbar; } else hj = vbar;
+              for (j = 0; j < dA; j++) { /* activos y divisas con GARCH anclado al régimen */
+                var vbar = VB[ro + j] * fS, hj = gw && S.h[j] > 0 ? S.h[j] : vbar;
                 var e1 = sgn * Math.sqrt(hj) * uS[o1 + j];
-                var drift = P.msub[j] + dmu[St * C3 + cj] / SUB + (j >= k ? P.fxLam[j - k] / SUB + P.kap[j - k] * S.gap[j - k] / (12 * SUB) : 0);
-                rF[j] += drift - lmgf(tb, hj) + e1;
-                if (P.garch) { var a = P.ga[j], gm = P.gg[j], bt = P.gb[j]; S.h[j] = vbar * (1 - a - gm / 2 - bt) + (a + (e1 < 0 ? gm : 0)) * e1 * e1 + bt * hj; S.ep[j] = e1; }
+                /* log E[e^ε] de la t de este régimen, de la tabla (en línea: es el paso más caliente) */
+                var fq = hj * TSC, jq = fq | 0, lmv = jq >= TN ? lmT[TN] + (lmT[TN] - lmT[TN - 1]) * (fq - TN) : lmT[jq] + (lmT[jq + 1] - lmT[jq]) * (fq - jq);
+                rF[j] += (DR[ro + j] + (j >= k ? KG[j] * S.gap[j - k] : 0)) * fS - lmv + e1;
+                if (gw) S.h[j] = OM[ro + j] + (GA[j] + (e1 < 0) * GG[j]) * e1 * e1 + GB[j] * hj;
               }
             }
             /* divisas: brecha frente a la paridad de poder de compra */
-            for (j = 0; j < (P.nF || 0); j++) S.gap[j] += P.dTheta[j] - rF[k + j];
+            for (j = 0; j < nF; j++) S.gap[j] += dTh[j] - rF[k + j];
             /* inflación de Ornstein-Uhlenbeck: π_m = π + κ(π̄ − π)/12 + σ/√12·z; el choque es el último factor de la cópula */
-            if (ou) { var zp = 0; for (sb3 = 0; sb3 < SUB; sb3++) zp += uS[sb3 * d + d - 1]; zp *= sgn / Math.sqrt(SUB); S.pi += ou.kap * (ou.bar - S.pi) / 12 + ou.sig / Math.sqrt(12) * zp; S.Pi *= Math.exp(S.pi / 12); }
+            if (ou) { var zp = 0; for (sb3 = 0; sb3 < nsb; sb3++) zp += uS[sb3 * d + d - 1]; zp *= sgn / Math.sqrt(nsb); S.pi += ou.kap * (ou.bar - S.pi) / 12 + ou.sig / Math.sqrt(12) * zp; S.Pi *= Math.exp(S.pi / 12); }
             else S.Pi = Pdet[Math.min(m, Pdet.length - 1)];
             for (i = 0; i < k; i++) {
-              var fxi = P.fxOf[i], rr = rF[i] + (S.expm[i] - P.mu[i]);
-              if (fxi >= 0) rr += P.hedged ? P.hedgeDrift[fxi] : rF[k + fxi];
-              gr[i] = Math.exp(rr) * P.feeM;
+              var fxi = FXO[i], rr = rF[i] + (S.expm[i] - MU[i]);
+              if (fxi >= 0) rr += HEDG ? HDR[fxi] : rF[k + fxi];
+              gr[i] = Math.exp(rr) * feeM;
             }
           } else {
             for (i = 0; i < k; i++) gr[i] = Math.exp(S.expm[i] + sgn * zc[i] + adj[i]) * P.feeM;

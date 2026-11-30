@@ -359,12 +359,12 @@
      Números aleatorios comunes: la semilla depende del portafolio y cada PAR de trayectorias tiene la suya (variables
      antitéticas), así que mover la aportación, la comisión o el rebalanceo deforma el abanico sin parpadeo. */
   /* supuestos por omisión del Monte Carlo; Metas usa los mismos para dar la MISMA probabilidad con la misma meta y plazo */
-  var MC_DEF = { dist: 'normal', drift: 'blend', rebalance: 'annual', fee: 0, tax: false, indexed: false, paramUnc: true, real: true };
+  var MC_DEF = { dist: 'regime', drift: 'blend', rebalance: 'annual', fee: 0, tax: false, indexed: false, paramUnc: true, real: true }; /* 'regime' cae a 'normal' sin calibración */
   function mcBundle(inp, o) {
     o = o || {};
     var years = clamp(Math.round(o.years || 10), 1, 40), M = years * 12, k = inp.k, i, j, m, t;
     var n = o.n || tier().n; n += n % 2;
-    var dist = o.dist === 't' || o.dist === 'block' ? o.dist : 'normal', seed = o.seed || ((hashStr(inp.id + '·mc') ^ 0x5eed) >>> 0);
+    var wantReg = o.dist === 'regime' && regimeReady(), dist = o.dist === 't' || o.dist === 'block' ? o.dist : 'normal', seed = o.seed || ((hashStr(inp.id + '·mc') ^ 0x5eed) >>> 0);
     var drift = o.drift || 'blend', ws = drift === 'prior' ? 0 : drift === 'sample' ? 1 : inp.Y / (inp.Y + A.kappa);
     var mu = new Float64Array(k), sig = new Float64Array(k);
     for (i = 0; i < k; i++) { var a = inp.assets[i]; mu[i] = (ws * a.muS + (1 - ws) * a.muP) / 12; sig[i] = a.sigma; }
@@ -392,20 +392,119 @@
     }
     var retire = o.mode === 'retire', wd = retire ? Math.max(0, +o.withdraw || 0) : 0, accM = retire ? 0 : Mx;
     var Lpu = new Float64Array(k * k), Lc = chol(inp.corr); for (i = 0; i < k; i++) for (j = 0; j < k; j++) Lpu[i * k + j] = Lc[i][j];
-    return { mode: 'v1', k: k, M: M, Mx: Mx, nx: o.nx || 0, n: n, seed: seed, dist: dist, nu1: A.nu, tCap: A.tCap,
+    var P = { mode: 'v1', k: k, M: M, Mx: Mx, nx: o.nx || 0, n: n, seed: seed, dist: dist, nu1: A.nu, tCap: A.tCap, muShow: mu,
       mu: mu, sig: sig, L: flat(inp.chol), Lpu: Lpu, puS: puS, X: X, NR: NR, blockAdj: blockAdj,
       W: W, V0: V0, val0: val0, bas0: bas0, c: retire ? 0 : Math.max(0, +o.monthly || 0), indexed: !!o.indexed, accM: accM, wd: wd, gk: !!o.gk,
       feeM: Math.pow(1 - (o.fee || 0), 1 / 12), reb: o.rebalance || MC_DEF.rebalance, tc: o.tradeCost == null ? A.commission * (1 + A.iva) : +o.tradeCost, tax: !!o.tax, tcl: tcl, rate: [A.isr, A.isrCrypto],
       real: o.real == null ? MC_DEF.real : !!o.real, PiFix: PiFix, infl: infl, goal: +o.goal || 0, samples: o.samples == null ? 18 : o.samples, dens: o.dens !== false,
       keepG: wd > 0, swrQ: wd > 0 ? [0.9, 0.95] : null, trackA: !!o.trackA, trackB: !!o.trackB,
       drift: drift, driftWeightSample: ws, paramUnc: o.paramUnc !== false, feeY: o.fee || 0 };
+    return wantReg ? toRegime(P, inp, o) : P;
   }
+  /* ============================== Capa 2: régimen de mercado ==============================
+     El servidor calibra (quant_engine.py) y aquí se arma el paquete del modo 'regime' de CampoQuant:
+     - factores = cada activo en su moneda NATIVA + una divisa por moneda extranjera (base = nativa + divisa, exacto) [+ inflación];
+     - cadena de Markov de 3 estados con la matriz mensual y el estado de hoy (filtro de Hamilton);
+     - por régimen: multiplicador de volatilidad y desplazamiento de deriva de su clase (Σπ·m² = 1 y Σπ·δ = 0, así el largo
+       plazo sigue siendo el supuesto), correlaciones desplazadas por lo que cambian las de las clases en ese régimen, y la t;
+     - GJR-GARCH(1,1) por emisora (5 años semanales) anclado a la varianza del régimen, 4 subpasos por mes;
+     - divisas: paridad descubierta amortiguada (λ = 0.45, prima de carry 1.5 pp) + reversión a la paridad de poder de compra
+       (vida media 3.5 años) que avanza con el diferencial de inflación; o con cobertura (diferencial de tasas − 0.5 pp);
+     - inflación en pesos de Ornstein-Uhlenbeck (κ y σ de las UDIS, nivel de largo plazo = la inflación esperada de hoy).
+     Sin calibración del servidor no se inventa nada: el motor de siempre ('v1'). */
+  var QD = { regime: null, inputs: {}, busy: null, tries: 0, v: 0 }, CLS7 = ['eq-us', 'eq-mx', 'fibra', 'debt', 'bond', 'crypto'], SUB = 4, HEDGE_COST = 0.005;
+  function quantLoad(inp) {
+    var R0 = window.CAMPO_REAL; if (!R0 || !R0.quant || !tier().regime) return Promise.resolve(null);
+    var tks = inp ? inp.assets.filter(function (a) { return a.ck !== 'debt'; }).map(function (a) { return a.ticker; }) : [];
+    var need = tks.filter(function (t) { return !(t in QD.inputs); });
+    var jobs = [];
+    if (!QD.regime && !QD.busy) jobs.push(QD.busy = R0.quant.regime().then(function (j) {
+      QD.busy = null;
+      if (j && j.ready && j.regime) QD.regime = j;
+      else if (QD.tries++ < 6) setTimeout(function () { quantLoad(inp); }, 30000); /* el servidor aún calibra */
+    }));
+    if (need.length) { need.forEach(function (t) { QD.inputs[t] = null; }); jobs.push(R0.quant.inputs(need).then(function (j) { if (j && j.assets) { Object.keys(j.assets).forEach(function (t) { QD.inputs[t] = j.assets[t]; }); QD.corr = QD.corr || {}; (j.names || []).forEach(function (a, i) { (j.names || []).forEach(function (b, k) { var v = j.corr[i][k]; if (v != null) QD.corr[a + '|' + b] = v; }); }); } })); }
+    /* cualquier dato nuevo (régimen o emisoras) cambia el paquete: versión nueva y un solo aviso a las pestañas */
+    return Promise.all(jobs).then(function () { if (jobs.length) { QD.v++; fire(); } return QD.regime; });
+  }
+  function fire() { try { window.dispatchEvent(new CustomEvent('campo:quant')); } catch (e) { } }
+  function regimeReady() { return !!(QD.regime && QD.regime.regime && tier().regime); }
+  function regimeInfo() { return regimeReady() ? QD.regime : null; }
+  function quantVersion() { return QD.v; }
+  function lnr(x) { return Math.log(Math.max(1e-9, x)); }
+  /* convierte un paquete v1 en uno del modo 'regime' */
+  function toRegime(P, inp, o) {
+    var G = QD.regime, Rg = G.regime, k = inp.k, B = T.base || 'MXN', i, j, s, t;
+    var rB = T.rates ? T.rates(B) : { rf: A.rf, infl: A.infl }, F = [], fxOf = new Int16Array(k);
+    for (i = 0; i < k; i++) { var c = inp.assets[i].lc || inp.assets[i].ccy || B; if (c === B) fxOf[i] = -1; else { if (F.indexOf(c) < 0) F.push(c); fxOf[i] = F.indexOf(c); } }
+    var nF = F.length, ou = B === 'MXN' && G.inflOU && G.inflOU.MXN && o.inflation !== 'fixed' ? G.inflOU.MXN : null, dA = k + nF, d = dA + (ou ? 1 : 0);
+    /* 1) rendimientos diarios del último año: nativo = base − divisa (exacto), divisa = Δ ln(base por unidad) */
+    var fxR = F.map(function (c) { var r = new Float64Array(NR); for (t = 1; t < TOT; t++) r[t - 1] = Math.log(T.rate(c, t) / T.rate(c, t - 1)); return r; });
+    var Xn = []; for (i = 0; i < k; i++) { var x = new Float64Array(NR); for (t = 0; t < NR; t++) x[t] = inp.X[i][t] - (fxOf[i] >= 0 ? fxR[fxOf[i]][t] : 0); Xn.push(x); }
+    var all = Xn.concat(fxR), sd = new Float64Array(dA), Cc = new Float64Array(dA * dA), mm = all.map(function (x) { return sum(x) / NR; });
+    for (i = 0; i < dA; i++) for (j = i; j < dA; j++) { var q = 0; for (t = 0; t < NR; t++) q += (all[i][t] - mm[i]) * (all[j][t] - mm[j]); Cc[i * dA + j] = Cc[j * dA + i] = q / (NR - 1) * 252; }
+    for (i = 0; i < dA; i++) sd[i] = Math.sqrt(Math.max(Cc[i * dA + i], 0));
+    var R = new Float64Array(dA * dA); for (i = 0; i < dA; i++) for (j = 0; j < dA; j++) R[i * dA + j] = i === j ? 1 : sd[i] > 1e-4 && sd[j] > 1e-4 ? Cc[i * dA + j] / (sd[i] * sd[j]) : 0;
+    /* 2) si llegaron, volatilidad y correlaciones de 5 años semanales (en su moneda) del servidor; el USD/MXN es MXN=X */
+    var sym = function (j2) { if (j2 < k) return inp.assets[j2].ticker; var c2 = F[j2 - k]; return (B === 'MXN' && c2 === 'USD') || (B === 'USD' && c2 === 'MXN') ? 'MXN=X' : null; };
+    var sgn = function (j2) { return j2 >= k && B === 'USD' && F[j2 - k] === 'MXN' ? -1 : 1; }, n5 = 0;
+    for (i = 0; i < dA; i++) { var qi = QD.inputs[sym(i)]; if (qi && qi.sigma && qi.weeks >= 150 && !(i < k && inp.assets[i].ck === 'debt')) { sd[i] = qi.sigma; n5++; } }
+    if (QD.corr) for (i = 0; i < dA; i++) for (j = 0; j < dA; j++) { if (i === j) continue; var v5 = QD.corr[sym(i) + '|' + sym(j)]; if (v5 != null && sd[i] > 1e-4 && sd[j] > 1e-4) R[i * dA + j] = v5 * sgn(i) * sgn(j); }
+    R = Q.nearCorr(R, dA);
+    /* 3) correlaciones por régimen: la de cada par se desplaza lo que se desplaza la de sus clases en ese régimen */
+    var cc = Rg.classCorr || {}, names = cc.names || [], cIx = function (j2) { var nm = j2 < k ? inp.assets[j2].ck : (sym(j2) ? 'fx' : null); return names.indexOf(nm); };
+    var Lr = [], st;
+    for (st = 0; st < 3; st++) {
+      var Rs = new Float64Array(d * d);
+      for (i = 0; i < d; i++) for (j = 0; j < d; j++) {
+        if (i >= dA || j >= dA) { Rs[i * d + j] = i === j ? 1 : 0; continue; }
+        var base = R[i * dA + j], a1 = cIx(i), b1 = cIx(j), sh = 0;
+        if (i !== j && a1 >= 0 && b1 >= 0 && a1 !== b1 && cc.byRegime && cc.byRegime[st][a1][b1] != null && cc.all[a1][b1] != null) sh = (cc.byRegime[st][a1][b1] - cc.all[a1][b1]) * sgn(i) * sgn(j);
+        Rs[i * d + j] = i === j ? 1 : clamp(base + sh, -0.99, 0.99);
+      }
+      Lr.push(Q.chol(Q.nearCorr(Rs, d), d));
+    }
+    /* 4) por factor: deriva, varianza por subpaso, régimen, GARCH */
+    var mult = new Float64Array(3 * d).fill(1), dmu = new Float64Array(3 * d), cls = new Int16Array(d), vq = new Float64Array(d), msub = new Float64Array(d), ga = new Float64Array(d), gg = new Float64Array(d), gb = new Float64Array(d), h0 = new Float64Array(d), useG = false;
+    var VM = Rg.classVolMult || {}, DS = Rg.classDriftShift || {};
+    for (j = 0; j < d; j++) {
+      cls[j] = j; if (j >= dA) continue;
+      var cn = j < k ? inp.assets[j].ck : (sym(j) ? 'fx' : null), vm = cn && VM[cn], ds = cn && DS[cn];
+      for (st = 0; st < 3; st++) { if (vm) mult[st * d + j] = vm[st]; if (ds) dmu[st * d + j] = ds[st] * sgn(j) / 12; }
+      vq[j] = sd[j] * sd[j] / (12 * SUB);
+      var gq = QD.inputs[sym(j)], gp = gq && gq.garch;
+      if (gp && sd[j] > 1e-4) { ga[j] = gp.alpha; gg[j] = gp.gamma; gb[j] = gp.beta; h0[j] = clamp(gp.hRatio, 0.2, 6) * vq[j]; useG = true; }
+    }
+    /* 5) derivas: el rendimiento esperado en la moneda base de v1 se separa en nativo + divisa con paridad descubierta COMPLETA
+       (con λ = 1, sin carry ni PPP, se recupera exactamente el supuesto de v1); luego la divisa sigue el modelo amortiguado */
+    var U = G.uip || { lambda: 0.45, carryPremium: 0.015, pppKappa: 0.198 }, fxLam = new Float64Array(nF), kap = new Float64Array(nF), dTh = new Float64Array(nF), hedge = new Float64Array(nF), gap0 = new Float64Array(nF);
+    var rC = F.map(function (c) { return T.rates ? T.rates(c) : { rf: 0.03, infl: 0.02 }; });
+    for (j = 0; j < nF; j++) {
+      var dif = rB.rf - rC[j].rf, carry = (dif > 0 ? 1 : -1) * Math.max(0, Math.abs(dif) - U.carryPremium);
+      fxLam[j] = Math.log(1 + U.lambda * carry) / 12; kap[j] = U.pppKappa; dTh[j] = Math.log((1 + rB.infl) / (1 + rC[j].infl)) / 12; hedge[j] = Math.log(1 + dif - HEDGE_COST) / 12;
+    }
+    for (i = 0; i < k; i++) {
+      var a = inp.assets[i], Eb = Math.exp(P.mu[i] * 12 + a.sigma * a.sigma / 2) - 1, En = Eb;
+      if (fxOf[i] >= 0) { var fj = fxOf[i], uipF = (1 + rB.rf) / (1 + rC[fj].rf) - 1, cv = R[i * dA + k + fj] * sd[i] * sd[k + fj]; En = (1 + Eb) / (1 + uipF) * Math.exp(-cv) - 1; }
+      msub[i] = lnr(1 + En) / (12 * SUB);
+    }
+    var nu = (Rg.nuWeekly || [12, 7, 4.5]).map(function (x) { return clamp(+x || 12, 4.5, 60); });
+    var Pm = new Float64Array(9); for (i = 0; i < 3; i++) for (j = 0; j < 3; j++) Pm[i * 3 + j] = Rg.transitionMonthly[i][j];
+    var Lflat = Lr.map(function (L) { return L; });
+    P.mode = 'regime'; P.d = d; P.dA = dA; P.nF = nF; P.sub = SUB; P.nC = d; P.cls = cls; P.mult = mult; P.dmu = dmu; P.vq = vq; P.msub = msub; P.Lr = Lflat; P.nu = nu; P.tCap = A.tCap;
+    P.garch = useG; P.ga = ga; P.gg = gg; P.gb = gb; P.h0 = useG ? h0 : null; P.Pm = Pm; P.xi = Float64Array.from(Rg.probs);
+    P.fxOf = fxOf; P.fxLam = fxLam; P.kap = kap; P.dTheta = dTh; P.gap0 = gap0; P.hedged = o.fx === 'hedged'; P.hedgeDrift = hedge;
+    P.ou = ou ? { pi0: ou.pi0, bar: rB.infl, kap: ou.kappa, sig: ou.sigma } : null; P.mu = new Float64Array(k); P.sig = Float64Array.from(sd.subarray(0, k));
+    P.regimeMeta = { current: Rg.current, probs: Rg.probs, asOf: G.asOf, foreign: F, vol5y: n5, garch: useG, ou: !!ou, hedged: P.hedged, uip: U };
+    return P;
+  }
+
   /* supuestos que la pestaña muestra junto al resultado */
   function decorate(r, P, inp) {
     var W = P.W, wst = stats(inp, W);
     r.assumptions = { engine: P.mode, drift: P.drift, driftWeightSample: P.driftWeightSample, dist: P.dist, fee: P.feeY, rebalance: P.reb, tradeCost: P.tc, tax: P.tax, infl: P.infl, rf: A.rf, paramUnc: P.paramUnc,
       er: wst.er, sigma: wst.sigma, mu: wst.mu, weights: Array.prototype.slice.call(W),
-      assets: inp.assets.map(function (a, i) { return { ticker: a.ticker, clsName: a.clsName, w: W[i], prior: a.prior, sample: Math.exp(a.muS + a.sigma * a.sigma / 2) - 1, used: Math.exp(P.mu[i] * 12 + a.sigma * a.sigma / 2) - 1, sigma: a.sigma }; }) };
+      assets: inp.assets.map(function (a, i) { return { ticker: a.ticker, clsName: a.clsName, w: W[i], prior: a.prior, sample: Math.exp(a.muS + a.sigma * a.sigma / 2) - 1, used: Math.exp(P.muShow[i] * 12 + a.sigma * a.sigma / 2) - 1, sigma: a.sigma, sigmaSim: P.sig[i] }; }), regime: P.regimeMeta || null };
     if (P.wd > 0) r.withdraw = P.wd;
     return r;
   }
@@ -662,7 +761,7 @@
 
   function irr(V0, flows, VT, M) { return Q.irr(V0, flows, VT, M); }
   window.CampoModel = { A: A, CLS: CLS, ledger: ledger, inputs: inputs, stats: stats, targets: targets, rebalance: rebalance, mc: mc, goal: goal,
-    mcAsync: mcAsync, goalAsync: goalAsync, mcBundle: mcBundle, tier: tier, MC_DEF: MC_DEF, hrp: hrpW,
+    mcAsync: mcAsync, goalAsync: goalAsync, mcBundle: mcBundle, tier: tier, MC_DEF: MC_DEF, hrp: hrpW, quantLoad: quantLoad, regimeInfo: regimeInfo, regimeReady: regimeReady, quantVersion: quantVersion,
     alternatives: ALTS, counterfactual: counterfactual, closed: closed, scenarios: SCENARIOS, stress: stress, replayLoad: replayLoad, dividends: dividends, irr: irr,
     WH_DEF: WH_DEF, WH_KEY: WH_K };
 })();

@@ -176,3 +176,25 @@
 .pmc-gnote { margin: 0; font-size: 13px; color: var(--text-3); }
 .pmc-seg[data-custom] .seg-pill { opacity: 0; }
 @media (prefers-reduced-motion: reduce) { .pmc-gc { transition: none; } .pmc-gc:active { transform: none; } }
+
+/* ---------- régimen de mercado de hoy (Capa 2) ----------
+   Una píldora sobria: punto del tono del régimen + texto; se despliega con los indicadores que lo explican. */
+.pmc-reg { border: 1px solid var(--line); border-radius: var(--r-md); background: var(--s1); }
+.pmc-reg summary { list-style: none; display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 12px; cursor: pointer; font-size: 14px; color: var(--text); border-radius: var(--r-md); }
+.pmc-reg summary::-webkit-details-marker { display: none; }
+.pmc-reg summary:focus-visible { outline: 2px solid var(--accent-ink); outline-offset: 2px; }
+.pmc-reg summary svg { width: 16px; height: 16px; margin-left: auto; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; color: var(--text-3); transition: transform 240ms var(--ease-out); }
+.pmc-reg[open] summary svg { transform: rotate(180deg); }
+.pmc-regd { width: 9px; height: 9px; border-radius: 50%; flex: none; background: var(--text-3); }
+.pmc-reg[data-tone="calma"] .pmc-regd { background: color-mix(in oklab, var(--gain) 80%, var(--text-3)); }
+.pmc-reg[data-tone="transicion"] .pmc-regd { background: var(--accent); }
+.pmc-reg[data-tone="estres"] .pmc-regd { background: var(--loss); }
+.pmc-regb { padding: 0 12px 12px; display: grid; gap: 10px; font-size: 13.5px; color: var(--text-2); line-height: 1.5; }
+.pmc-regb p { margin: 0; max-width: 70ch; }
+.pmc-regl { margin: 0; display: grid; gap: 8px; grid-template-columns: minmax(0, 1fr); }
+.pmc-regl > div { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 12px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+.pmc-regl dt { color: var(--text-2); }
+.pmc-regl dd { margin: 0; text-align: right; color: var(--text); }
+.pmc-regl dd.pmc-regh { grid-column: 1 / -1; text-align: left; font-size: 12.5px; color: var(--text-3); }
+.pmc-md { max-width: 260px; }
+@container (min-width: 620px) { .pmc-regl { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 20px; } }

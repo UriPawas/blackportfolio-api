@@ -118,3 +118,27 @@ test('métricas de cola: CVaR ≤ p5 y CDaR ≥ caída p90', () => {
   assert.ok(r.stats.cvar95 <= r.stats.p5 + 1e-6); assert.ok(r.stats.cdar95 >= r.stats.mddP90 - 1e-6);
   assert.ok(r.stats.uwMedian > 0);
 });
+
+/* modo 'regime': con régimen estacionario al inicio, Σπ·δ = 0 y Σπ·m² = 1, la media aritmética de largo plazo es la del supuesto
+   (GARCH y t incluidos: cada subpaso descuenta su log E[e^ε] exacto) */
+function regimeBundle(o) {
+  const P = bundle(Object.assign({ n: 20000, reb: 'none' }, o)), k = P.k, d = k, SUB = 4, sig = o.sig;
+  const Pm = Float64Array.from([0.9, 0.08, 0.02, 0.2, 0.7, 0.1, 0.05, 0.25, 0.7]);
+  /* estacionaria de Pm por potencias */
+  let pi = [1 / 3, 1 / 3, 1 / 3]; for (let it = 0; it < 500; it++) pi = [0, 1, 2].map(j => pi.reduce((a, p, i) => a + p * Pm[i * 3 + j], 0));
+  const m = [0.7, 1.1, 1.9], m2 = m.reduce((a, x, i) => a + pi[i] * x * x, 0), mult = new Float64Array(3 * d), dmu = new Float64Array(3 * d);
+  const dsh = [0.03, -0.01, -0.12], dbar = dsh.reduce((a, x, i) => a + pi[i] * x, 0);
+  for (let s = 0; s < 3; s++) for (let j = 0; j < d; j++) { mult[s * d + j] = m[s] / Math.sqrt(m2); dmu[s * d + j] = (dsh[s] - dbar) / 12; }
+  const R = o.R || eye(k), L = Q.chol(R, k);
+  return Object.assign(P, { mode: 'regime', d, dA: k, nF: 0, sub: SUB, nC: d, cls: Int16Array.from({ length: d }, (_, j) => j), mult, dmu,
+    vq: Float64Array.from(sig.map(s => s * s / (12 * SUB))), msub: Float64Array.from(o.E.map(e => Math.log(1 + e) / (12 * SUB))), Lr: [L, L, L], nu: [30, 9, 5], tCap: 3,
+    garch: !!o.garch, ga: new Float64Array(d).fill(0.05), gg: new Float64Array(d).fill(0.12), gb: new Float64Array(d).fill(0.8), h0: null,
+    Pm, xi: Float64Array.from(pi), fxOf: new Int16Array(k).fill(-1), fxLam: new Float64Array(0), kap: new Float64Array(0), dTheta: new Float64Array(0), gap0: new Float64Array(0), hedged: false, hedgeDrift: new Float64Array(0), ou: null, mu: new Float64Array(k) });
+}
+test('régimen + GARCH + t: la media de largo plazo es la del supuesto y el estrés ensancha la cola', () => {
+  const o = { sig: [0.18, 0.3], E: [0.08, 0.1], R: Float64Array.from([1, 0.5, 0.5, 1]), M: 240, garch: true };
+  const r = Q.run(regimeBundle(o)), v = Q.run(bundle(Object.assign({ n: 20000, reb: 'none' }, o)));
+  assert.ok(Math.abs(r.stats.mean / v.stats.mean - 1) < 0.04, 'media régimen/v1 ' + r.stats.mean / v.stats.mean);
+  assert.ok(r.stats.mddP90 > v.stats.mddP90, 'caídas más profundas con regímenes');
+  assert.ok(r.stressShare[120] > 0.05 && r.stressShare[120] < 0.4);
+});

@@ -63,15 +63,18 @@
   /* motor: el MISMO del Monte Carlo (CampoModel.goal/goalAsync), con sus supuestos por omisión — con todo el portafolio, la misma
      meta, plazo y aporte, la probabilidad es la misma que la del Monte Carlo. La corrida completa va al Worker; mientras llega, la
      tarjeta se pinta con las primeras 400 trayectorias de esa misma corrida (un subconjunto exacto) y luego se afina sola. */
-  var engCache = {}, engN = 0, engWait = {};
+  var engCache = {}, engN = 0, engWait = {}, chKey = {};
   function engine(inp, g, real, onReady) {
-    var start = g.share / 100 * inp.value, key = inp.uid + '|' + g.target + '|' + g.years + '|' + g.monthly + '|' + Math.round(start) + '|' + (real ? 1 : 0);
+    var start = g.share / 100 * inp.value, key = inp.uid + '|' + g.target + '|' + g.years + '|' + g.monthly + '|' + Math.round(start) + '|' + (real ? 1 : 0) + '|' + (CM.quantVersion ? CM.quantVersion() : 0);
     var spec = { target: g.target, years: g.years, monthly: g.monthly, real: real, start: start };
     if (engCache[key] && !engCache[key]._pv) return engCache[key];
     if (!engCache[key]) { if (++engN > 40) { engCache = {}; engN = 0; } engCache[key] = CM.goal(inp, Object.assign({ n: 400 }, spec)); engCache[key]._pv = true; }
+    /* un canal por tarjeta: si la meta cambia (o llega el motor de regímenes) antes de que termine, la corrida vieja se descarta */
+    var ch = 'meta:' + inp.id + ':' + g.id;
     if (!engWait[key] && CM.goalAsync) {
-      engWait[key] = 1;
-      CM.goalAsync(inp, spec, 'meta:' + key, function (e) { delete engWait[key]; engCache[key] = e; if (onReady) onReady(e); });
+      if (chKey[ch] && chKey[ch] !== key) delete engWait[chKey[ch]];
+      engWait[key] = 1; chKey[ch] = key;
+      CM.goalAsync(inp, spec, ch, function (e) { delete engWait[key]; engCache[key] = e; if (onReady) onReady(e); });
     }
     return engCache[key];
   }
@@ -295,6 +298,10 @@
       if (!e) { var t = doc.createElement('div'); t.className = 'pmt-empty'; t.innerHTML = '<strong>Aún no tienes metas</strong><p>Una meta convierte tu portafolio en una pregunta concreta: cuánto necesitas, en cuánto tiempo y qué tan probable es. Agrega la primera.</p>'; listEl.appendChild(t); if (!reduce() && t.animate) t.animate([{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }], { duration: 300, easing: EXPO }); }
     }
     st.goals.forEach(function (g, k) { var c = buildCard(g, k); cards[g.id] = c; listEl.appendChild(c.el); });
+    /* el motor de regímenes llega del servidor después: las metas se recalculan con él (mismo motor que el Monte Carlo) */
+    function repaintAll() { if (dead) return; st.goals.forEach(function (g, i) { if (cards[g.id]) paintCard(cards[g.id], true, i * 40); }); }
+    if (CM.quantLoad) CM.quantLoad(inp);
+    window.addEventListener('campo:quant', repaintAll); off.push(function () { window.removeEventListener('campo:quant', repaintAll); });
     paintEmpty();
 
     /* ---------- info, editar, borrar ---------- */

@@ -712,6 +712,9 @@
       portfolios: specs, paths: ctx.paths, catalog: catalog, grid: grid, fx: fxS, warnings: warnings, version: boot0.portfolioVersion || 0,
       mxnPer: mxnPer, mxnAt: mxnAt, fxMissing: fxMissing, rebase: rebase, attribute: attribute, foreignOf: foreignOf, defaultCcy: defaultCcy, currencies: currencies, rates: rates,
       replay: replay, historyMonthly: historyMonthly, api: function (path) { return getJSON(API + path, 2); },
+      /* motor cuantitativo (Capa 2): régimen global y GARCH/volatilidades de 5 años por emisora; null si falla */
+      quant: { regime: function () { return authGet('/quant/regime').catch(function () { return null; }); },
+        inputs: function (tickers) { return authSend('/quant/portfolio-inputs', 'POST', { tickers: tickers }).then(function (r) { return r.status === 200 ? r.json : null; }); } },
       extraMarkets: EXTRA.map(function (m) { var s = seriesFor(H[m.y], live[m.y], null), h = Array.prototype.slice.call(s.a); return { sym: m.sym, last: h[LAST], hist: s.stale ? null : h, chg: h[LAST - 1] ? (h[LAST] / h[LAST - 1] - 1) * 100 : 0, spark: h.slice(-40).map(function (v) { return v / h[TOT - 40] * 100; }), stale: s.stale }; })
     };
     if (warnings.length && W.console) console.info('[Portify] avisos del adaptador:', warnings);
