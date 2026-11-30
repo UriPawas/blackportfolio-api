@@ -38,3 +38,4 @@ files.zip
 # Arneses de depuracion locales (ver project_dev_preview_harness): copias enormes
 # de la app para verla sin Firebase. Se regeneran y no deben publicarse.
 _dev_*
+tests/quant_backtest/data.json

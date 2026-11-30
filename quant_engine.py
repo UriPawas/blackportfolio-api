@@ -287,6 +287,17 @@ def calibrate_regime(session, banxico: Optional[Callable] = None):
     """Paquete global del régimen (lo que sirve GET /api/quant/regime). Pesado (~10 descargas de 15 años):
     se cachea 6 h en el servidor."""
     raw = {s: yahoo_daily(session, s, 15) for s in MACRO_SYMBOLS}
+    out = calibrate_from(raw)
+    if out is None:
+        return None
+    return _calibrate_extras(out, session, banxico)
+
+
+def calibrate_from(raw: dict, until: Optional[str] = None, restarts: int = 5):
+    """La calibración del régimen con series ya descargadas {símbolo: (fechas, valores)}, usando SOLO datos hasta `until`
+    (inclusive). Es lo que permite validar fuera de muestra: en cada origen del backtest se calibra con el pasado."""
+    if until:
+        raw = {k: ([d for d in v[0] if d <= until], v[1][:sum(1 for d in v[0] if d <= until)]) for k, v in raw.items()}
     if len(raw["^GSPC"][0]) < 1000 or len(raw["^VIX"][0]) < 1000:
         return None
     dates = raw["^GSPC"][0]
@@ -306,7 +317,7 @@ def calibrate_regime(session, banxico: Optional[Callable] = None):
     if len(Yw) < 300:
         return None
     mu0, sd0 = Yw.mean(0), Yw.std(0)
-    fit = hmm_fit((Yw - mu0) / sd0)
+    fit = hmm_fit((Yw - mu0) / sd0, restarts=restarts)
     Pm = monthly_transition(fit["A"]); pis = stationary(Pm)
     gamma = fit["gamma"]
     # rendimientos semanales de los proxies, en las mismas semanas
@@ -358,7 +369,11 @@ def calibrate_regime(session, banxico: Optional[Callable] = None):
         "rates": {"usd10y": nn(al["^TNX"][last] / 100) if "^TNX" in al else None, "usdRf": nn(al["^IRX"][last] / 100) if "^IRX" in al else None},
         "uip": {"lambda": UIP_LAMBDA, "carryPremium": CARRY_PREMIUM, "pppKappa": PPP_KAPPA, "source": "supuestos de literatura: forward premium puzzle y vida media de la PPP de 3.5 años"},
     }
-    # Banxico: Bono M 10 años e inflación (UDIS) para la Ornstein-Uhlenbeck en pesos
+    return out
+
+
+def _calibrate_extras(out, session, banxico):
+    """Lo que no sale de las series de Yahoo: Bono M a 10 años e inflación de las UDIS (Banxico)."""
     if banxico:
         hoy = time.strftime("%Y-%m-%d", time.gmtime()); ini = time.strftime("%Y-%m-%d", time.gmtime(time.time() - 15 * 365.25 * 86400))
         for sid in ("SF43886", "SF60643"):  # Bono M a 10 años; el título se comprueba (un ID equivocado no pasa)
