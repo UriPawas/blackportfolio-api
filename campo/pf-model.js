@@ -363,7 +363,12 @@
   function mcBundle(inp, o) {
     o = o || {};
     var years = clamp(Math.round(o.years || 10), 1, 40), M = years * 12, k = inp.k, i, j, m, t;
-    var n = o.n || tier().n; n += n % 2;
+    /* trayectorias: las del plan, pero acotadas por el trabajo (meses × costo por mes, que crece con el cuadrado de los factores)
+       para que una corrida completa no pase de ~2.5 s: 10 000 a plazos cortos, menos a 20–40 años, nunca menos de 2 000. Depende
+       solo del plazo y del portafolio (no del equipo), así que Metas y el Monte Carlo usan las mismas y dan la misma cifra. */
+    var dEst = o.dist === 'regime' ? k + 2 : k, work = M * (dEst * dEst + 10 * dEst);
+    var n = o.n || Math.max(Math.min(2000, tier().n), Math.min(tier().n, Math.floor(1.7e8 / work)));
+    n += n % 2;
     var wantReg = o.dist === 'regime' && regimeReady(), dist = o.dist === 't' || o.dist === 'block' ? o.dist : 'normal', seed = o.seed || ((hashStr(inp.id + '·mc') ^ 0x5eed) >>> 0);
     var drift = o.drift || 'blend', ws = drift === 'prior' ? 0 : drift === 'sample' ? 1 : inp.Y / (inp.Y + A.kappa);
     var mu = new Float64Array(k), sig = new Float64Array(k);
