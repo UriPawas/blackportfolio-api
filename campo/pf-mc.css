@@ -196,7 +196,11 @@
 .pmc-regl dt { color: var(--text-2); }
 .pmc-regl dd { margin: 0; text-align: right; color: var(--text); }
 .pmc-regl dd.pmc-regh { grid-column: 1 / -1; text-align: left; font-size: 12.5px; color: var(--text-3); }
-.pmc-md { max-width: 260px; }
+/* Fase y Horizonte comparten el primer renglón (a todo lo ancho); en angosto, uno debajo del otro */
+.pmc-hz { display: flex; flex-wrap: wrap; gap: 14px 24px; align-items: end; min-width: 0; }
+.pmc-hz > .pmc-g { flex: 1 1 300px; max-width: 560px; }
+.pmc-hz > .pmc-gmd { flex: 0 1 240px; }
+@container (min-width: 600px) { .pmc-row > .pmc-hz { grid-column: 1 / -1; } }
 @container (min-width: 620px) { .pmc-regl { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 20px; } }
 
 /* ---------- riesgo próximos 90 días (Capa 3) ---------- */

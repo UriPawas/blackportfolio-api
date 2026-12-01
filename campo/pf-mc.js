@@ -334,10 +334,10 @@
     var GL0 = window.CampoPfMetas && window.CampoPfMetas.goalsOf ? window.CampoPfMetas.goalsOf(pf) : []; /* metas guardadas en la pestaña Metas de este mismo portafolio */
     var ctrlHTML = '<section class="pmc-s panel pmc-ctl" aria-labelledby="' + id + 'h1"><div class="panel-head"><h2 id="' + id + 'h1">Proyección a futuro</h2><span class="muted" data-sub></span></div>' +
       (TR.regime ? '<details class="pmc-reg" data-reg hidden><summary><i class="pmc-regd" aria-hidden="true"></i><span data-regt></span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg></summary><div class="pmc-regb" data-regb></div></details>' : '') +
-      '<div class="pmc-row">' + (TR.retire ? '<div class="pmc-g pmc-gmd"><span class="pmc-l" id="' + id + '-ml0">Fase</span><div class="seg pmc-seg pmc-md" role="group" aria-labelledby="' + id + '-ml0" style="--n:2;--i:0"><span class="seg-pill" aria-hidden="true"></span><button type="button" data-md="acc" aria-pressed="true">Acumular</button><button type="button" data-md="ret" aria-pressed="false">Retirar</button></div></div>' : '') +
-      '<div class="pmc-g"><span class="pmc-l" id="' + id + '-hl">Horizonte, en años <em data-hc hidden></em></span><div class="seg pmc-seg" role="group" aria-labelledby="' + id + '-hl" style="--n:6;--i:3"><span class="seg-pill" aria-hidden="true"></span>' +
+      '<div class="pmc-row"><div class="pmc-hz">' + (TR.retire ? '<div class="pmc-g pmc-gmd"><span class="pmc-l" id="' + id + '-ml0">Fase</span><div class="seg pmc-seg pmc-md" role="group" aria-labelledby="' + id + '-ml0" style="--n:2;--i:0"><span class="seg-pill" aria-hidden="true"></span><button type="button" data-md="acc" aria-pressed="true">Acumular</button><button type="button" data-md="ret" aria-pressed="false">Retirar</button></div></div>' : '') +
+      '<div class="pmc-g"><span class="pmc-l" id="' + id + '-hl">Horizonte, en años <em data-hc hidden></em></span><div class="seg pmc-seg" data-yseg role="group" aria-labelledby="' + id + '-hl" style="--n:6;--i:3"><span class="seg-pill" aria-hidden="true"></span>' +
       YEARS.map(function (y) { return '<button type="button" data-y="' + y + '" aria-label="' + y + (y === 1 ? ' año' : ' años') + '" aria-pressed="' + (y === P.years) + '">' + y + '</button>'; }).join('') + '</div></div>' +
-      '<div class="pmc-g pmc-gm"><label class="pmc-l" for="' + id + '-mn" data-ml>Aporte mensual</label><div class="pmc-sl"><input type="range" id="' + id + '-ms" min="0" max="50000" step="500" value="' + P.monthly + '" aria-label="Aporte mensual, deslizador" data-ms>' +
+      '</div><div class="pmc-g pmc-gm"><label class="pmc-l" for="' + id + '-mn" data-ml>Aporte mensual</label><div class="pmc-sl"><input type="range" id="' + id + '-ms" min="0" max="50000" step="500" value="' + P.monthly + '" aria-label="Aporte mensual, deslizador" data-ms>' +
       '<div class="pmc-num"><span aria-hidden="true">' + SYM() + '</span><input type="number" id="' + id + '-mn" min="0" max="1000000" step="500" inputmode="numeric" value="' + P.monthly + '" data-mn></div></div></div>' +
       '<div class="pmc-g pmc-gg" data-gg><label class="pmc-l" for="' + id + '-gl">Meta <em>(opcional)</em></label><div class="pmc-num pmc-numg"><span aria-hidden="true">' + SYM() + '</span><input type="number" id="' + id + '-gl" min="0" step="10000" inputmode="numeric" placeholder="Ej. 2,000,000" data-gl></div></div>' +
       '<div class="pmc-g pmc-gr"><span class="pmc-l" id="' + id + '-rl">Valores en</span><button type="button" class="pmc-sw" role="switch" aria-checked="true" aria-labelledby="' + id + '-rl ' + id + '-rt" data-real><span class="pmc-swt" aria-hidden="true"><i></i></span><span id="' + id + '-rt">Valor de hoy</span></button></div></div>' +
@@ -345,11 +345,11 @@
         GL0.map(function (g) { return '<button type="button" class="pmc-gc" data-g="' + esc(g.id) + '" aria-pressed="false"><b>' + esc(g.name) + '</b><span class="num">' + compact(g.target) + ' · ' + g.years + (g.years === 1 ? ' año' : ' años') + '</span></button>'; }).join('') +
         '</div><p class="pmc-gnote" data-gnote role="status" hidden></p></div>' : '') +
       '<details class="pmc-adv"><summary><span>Supuestos avanzados</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg></summary><div class="pmc-advb"><div class="pmc-advg">' +
-      sel('dist', 'Motor de simulación', (TR.regime ? [['regime', 'Regímenes de mercado y volatilidad dinámica (recomendado)']] : []).concat([['normal', 'Normal, un solo régimen'], ['t', 't de Student (colas gruesas)'], ['block', 'Bootstrap por bloques (meses reales)']]), P.dist) +
-      (TR.regime && foreign ? sel('fx', 'Moneda extranjera', [['unhedged', 'Sin cobertura (incluye la protección natural del dólar en crisis)'], ['hedged', 'Con cobertura cambiaria (cobra o paga el diferencial de tasas)']], P.fx) : '') +
+      sel('dist', 'Motor de simulación', (TR.regime ? [['regime', 'Regímenes de mercado (recomendado)']] : []).concat([['normal', 'Normal, un solo régimen'], ['t', 't de Student (colas gruesas)'], ['block', 'Bootstrap por bloques (meses reales)']]), P.dist) +
+      (TR.regime && foreign ? sel('fx', 'Moneda extranjera', [['unhedged', 'Sin cobertura'], ['hedged', 'Con cobertura cambiaria']], P.fx) : '') +
       (TR.regime && BASE === 'MXN' ? sel('infl', 'Inflación', [['variable', 'Variable (choques de inflación)'], ['fixed', 'Fija (la esperada hoy)']], P.infl) : '') +
       sel('drift', 'Deriva (rendimiento esperado)', [['blend', 'Mixta: prior de largo plazo y último año'], ['prior', 'Solo prior de largo plazo'], ['sample', 'Solo el último año']], P.drift) +
-      sel('reb', 'Rebalanceo', [['annual', 'Anual'], ['quarterly', 'Trimestral'], ['band', 'Por bandas de ±5 %'], ['contrib', 'Solo con aportes (sin vender: sin ISR)'], ['none', 'Ninguno']], P.reb) +
+      sel('reb', 'Rebalanceo', [['annual', 'Anual'], ['quarterly', 'Trimestral'], ['band', 'Por bandas de ±5 %'], ['contrib', 'Solo con aportes (sin ISR)'], ['none', 'Ninguno']], P.reb) +
       '<div class="pmc-f"><label for="' + id + '-fee">Comisión anual (%)</label><input type="number" id="' + id + '-fee" min="0" max="5" step="0.05" inputmode="decimal" value="' + P.fee + '" data-n="fee"></div>' +
       '<div class="pmc-f"><label for="' + id + '-tc">Costo por operación (%)</label><input type="number" id="' + id + '-tc" min="0" max="3" step="0.01" inputmode="decimal" value="' + P.tc + '" data-n="tc" aria-describedby="' + id + '-tch"><span class="pmc-hint" id="' + id + '-tch">0.29 % = 0.25 % de comisión + IVA</span></div></div>' +
       '<div class="pmc-cks">' + chk('tax', 'Descontar el ISR al rebalancear', P.tax) + '<span data-accw>' + chk('indexed', 'Aportes indexados a la inflación', P.indexed) + '</span>' + chk('unc', 'Incertidumbre de parámetros', P.unc) +
@@ -511,7 +511,7 @@
     off.push(function () { cancelAnimationFrame(qid); clearTimeout(qt); clearTimeout(srT); });
 
     /* ---------- controles ---------- */
-    var seg = $('.pmc-seg'), ms = $('[data-ms]'), mn = $('[data-mn]'), gl = $('[data-gl]'), sw = $('[data-real]');
+    var seg = $('[data-yseg]'), ms = $('[data-ms]'), mn = $('[data-mn]'), gl = $('[data-gl]'), sw = $('[data-real]');
     function fill() { ms.style.setProperty('--pct', (clamp(P.mode === 'ret' ? P.wd : P.monthly, 0, 50000) / 50000 * 100).toFixed(2) + '%'); }
     fill();
     /* metas guardadas (pestaña Metas): al elegir una se cargan su monto, plazo y aporte; si luego se toca cualquier control, deja de estar marcada */
