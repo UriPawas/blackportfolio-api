@@ -255,7 +255,7 @@
       ringTo(c, eng.pAt(g.monthly), animate ? (c.shown ? 420 : 800) : 0, delay || 0); c.shown = true;
       var fan = eng.fan, n = fan.length - 1; c.fd = { n: n, goal: g.target, p10: fan.map(function (f) { return f.p10; }), p50: fan.map(function (f) { return f.p50; }), p90: fan.map(function (f) { return f.p90; }) };
       c.chart.set(c.fd, animate);
-      c.sr.textContent = 'Al final del plazo, ' + B.y + n + ': mediano ' + fM(fan[n].p50) + ', desfavorable ' + fM(fan[n].p10) + ', favorable ' + fM(fan[n].p90) + '. Meta ' + fM(g.target) + '.';
+      c.sr.textContent = 'Al final del plazo, ' + (B.y + n) + ': mediano ' + fM(fan[n].p50) + ', desfavorable ' + fM(fan[n].p10) + ', favorable ' + fM(fan[n].p90) + '. Meta ' + fM(g.target) + '.';
     }
     function buildCard(g, k) {
       var t = doc.createElement('div'); t.innerHTML = cardHTML(g, k); var el = t.firstChild, q = function (s) { return el.querySelector(s); };
@@ -272,7 +272,7 @@
     function persist() { save(key, st); }
 
     /* ---------- estructura ---------- */
-    mount.innerHTML = '<div class="pmt" id="' + id + '"><p class="pmt-tag">Cada meta se calcula con la parte del portafolio que le asignas y con 4,000 simulaciones</p>' +
+    mount.innerHTML = '<div class="pmt" id="' + id + '"><p class="pmt-tag">Cada meta se calcula con la parte del portafolio que le asignas, con el mismo motor y las mismas simulaciones que el Monte Carlo</p>' +
       '<div class="pmt-bar"><div class="pmt-barl"><span class="pmt-barx">Montos en</span><div class="seg pmt-seg" role="group" aria-label="Unidad de los montos" style="--n:2;--i:0"><span class="seg-pill" aria-hidden="true"></span><button type="button" data-real="1" aria-pressed="true">Valor de hoy</button><button type="button" data-real="0" aria-pressed="false">Valor futuro</button></div></div>' +
       '<button type="button" class="btn btn-primary btn-sm" data-new>Agregar meta</button></div>' +
       '<p class="pmt-unit" data-unit></p><div class="pmt-warn" role="status" data-warn hidden></div><div class="pmt-list" data-list></div><p class="pmt-foot">Simulación con supuestos · no es asesoría de inversión</p>' +
