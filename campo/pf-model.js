@@ -673,6 +673,10 @@
   function submit(ch, P, cb, preview) {
     var gen = chGen[ch] = (chGen[ch] || 0) + 1;
     wkQ = wkQ.filter(function (x) { return x.ch !== ch; });
+    /* si el Worker está corriendo una petición vieja de ESTE canal (p. ej. 10 000 trayectorias de otro plazo), se aborta:
+       un Worker no se puede interrumpir a media corrida, pero sí terminar, y el siguiente arranca en ~50 ms. Antes, cambiar
+       de plazo esperaba a que acabara la corrida anterior (varios segundos con el motor de regímenes). */
+    if (wkBusy && wkBusy.ch === ch && WK) { try { WK.terminate(); } catch (e) { } WK = null; wkBusy = null; }
     wkQ.push({ id: ++wkSeq, ch: ch, gen: gen, P: P, nUse: preview && P.n > preview ? preview : 0, cb: cb }); pump();
     return gen;
   }
