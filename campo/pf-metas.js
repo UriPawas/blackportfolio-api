@@ -221,19 +221,19 @@
     function needTxt(g, eng) {
       var n = eng.need.p80;
       if (n == null) return 'Con ' + fM(g.monthly) + ' al mes no es alcanzable: prueba con un plazo más largo o una meta menor.';
-      if (n <= 0.5) return 'Con 80 % de probabilidad <strong>ya llegas sin aportar más</strong>. Tu aporte actual es de ' + fM(g.monthly) + ' al mes.';
-      return 'Con 80 % de probabilidad necesitas <strong class="num">' + fM(n) + ' al mes</strong>. Hoy aportas ' + fM(g.monthly) + '.';
+      if (n <= 0.5) return 'Con 80&nbsp;% de probabilidad <strong>ya llegas sin aportar más</strong>. Tu aporte actual es de ' + fM(g.monthly) + ' al mes.';
+      return 'Con 80&nbsp;% de probabilidad necesitas <strong class="num">' + fM(n) + ' al mes</strong>. Hoy aportas ' + fM(g.monthly) + '.';
     }
     function whenTxt(g, eng) {
       var w = eng.when.p80;
-      if (w == null) return 'Con ' + fM(g.monthly) + ' al mes, llegar con 80 % de probabilidad toma más de 40 años.';
-      return 'Con tu aporte actual llegas en <strong class="num">' + (B.y + Math.floor((B.m + Math.round(w * 12)) / 12)) + '</strong> (80 %), en unos ' + nf1.format(w) + ' años' + (w > g.years + 0.01 ? ', después de tu plazo (' + (B.y + g.years) + ')' : '') + '.';
+      if (w == null) return 'Con ' + fM(g.monthly) + ' al mes, llegar con 80&nbsp;% de probabilidad toma más de 40 años.';
+      return 'Con tu aporte actual llegas en <strong class="num">' + (B.y + Math.floor((B.m + Math.round(w * 12)) / 12)) + '</strong> (80&nbsp;%), en unos ' + nf1.format(w) + ' años' + (w > g.years + 0.01 ? ', después de tu plazo (' + (B.y + g.years) + ')' : '') + '.';
     }
     function ifText(c, cv) {
       var g = c.g, eng = c.eng, p = eng.pAt(cv), n = eng.need.p80, s = 'Con ' + fM(cv) + ' al mes tienes <strong class="num">' + Math.round(p * 100) + ' %</strong> de probabilidad. ';
-      if (n == null) s += 'Ni con aportes mayores se llega con 80 %.';
-      else if (cv >= n - 0.5) s += (n <= 0.5 ? 'Ya llegas a 80 % sin aportar.' : 'Superas por <strong class="num">' + fM(cv - n) + '</strong> el aporte necesario para 80 %.');
-      else s += 'Te faltan <strong class="num">' + fM(n - cv) + '</strong> al mes para llegar a 80 %.';
+      if (n == null) s += 'Ni con aportes mayores se llega con 80&nbsp;%.';
+      else if (cv >= n - 0.5) s += (n <= 0.5 ? 'Ya llegas a 80&nbsp;% sin aportar.' : 'Superas por <strong class="num">' + fM(cv - n) + '</strong> el aporte necesario para 80&nbsp;%.');
+      else s += 'Te faltan <strong class="num">' + fM(n - cv) + '</strong> al mes para llegar a 80&nbsp;%.';
       return s;
     }
     function paintLive(c) {

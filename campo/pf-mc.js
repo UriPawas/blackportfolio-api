@@ -196,9 +196,10 @@
       if (tkFrom && from) gridY(tkFrom.yt, 1 - te); gridY(tkTo.yt, fade);
       ctx.strokeStyle = colors.line; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(PL, Math.round(PB) + 0.5); ctx.lineTo(PR, Math.round(PB) + 0.5); ctx.stroke();
       /* eje X: años calendario; las marcas se recolocan con la duración que tenga el eje en este cuadro */
+      var sw0 = ctx.measureText(MES[M0] + ' ' + Y0).width; /* rótulo de inicio: en pantallas angostas la primera marca le caía encima */
       function gridX(list, a) {
         if (!list || a <= 0.01) return; ctx.save(); ctx.globalAlpha = a; ctx.fillStyle = colors.t3; ctx.textBaseline = 'top';
-        list.forEach(function (tk) { var f = tk.t / cur.Y; if (f > 1.001 || f < 0) return; var x = X(f), tw = ctx.measureText(tk.text).width; ctx.textAlign = 'center'; var lx = clamp(x, PL + tw / 2, PR - tw / 2); ctx.strokeStyle = colors.line; ctx.beginPath(); ctx.moveTo(Math.round(x) + 0.5, PB); ctx.lineTo(Math.round(x) + 0.5, PB + 4); ctx.stroke(); ctx.fillText(tk.text, lx, PB + 8); });
+        list.forEach(function (tk) { var f = tk.t / cur.Y; if (f > 1.001 || f < 0) return; var x = X(f), tw = ctx.measureText(tk.text).width; ctx.textAlign = 'center'; var lx = clamp(x, PL + tw / 2, PR - tw / 2); if (lx - tw / 2 < PL + sw0 + 8) return; ctx.strokeStyle = colors.line; ctx.beginPath(); ctx.moveTo(Math.round(x) + 0.5, PB); ctx.lineTo(Math.round(x) + 0.5, PB + 4); ctx.stroke(); ctx.fillText(tk.text, lx, PB + 8); });
         ctx.restore();
       }
       if (tkFrom && from) gridX(tkFrom.xt, 1 - te); gridX(tkTo.xt, fade);
@@ -345,10 +346,10 @@
         GL0.map(function (g) { return '<button type="button" class="pmc-gc" data-g="' + esc(g.id) + '" aria-pressed="false"><b>' + esc(g.name) + '</b><span class="num">' + compact(g.target) + ' · ' + g.years + (g.years === 1 ? ' año' : ' años') + '</span></button>'; }).join('') +
         '</div><p class="pmc-gnote" data-gnote role="status" hidden></p></div>' : '') +
       '<details class="pmc-adv"><summary><span>Supuestos avanzados</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg></summary><div class="pmc-advb"><div class="pmc-advg">' +
-      sel('dist', 'Motor de simulación', (TR.regime ? [['regime', 'Regímenes de mercado (recomendado)']] : []).concat([['normal', 'Normal, un solo régimen'], ['t', 't de Student (colas gruesas)'], ['block', 'Bootstrap por bloques (meses reales)']]), P.dist) +
+      sel('dist', 'Motor de simulación', (TR.regime ? [['regime', 'Regímenes (recomendado)']] : []).concat([['normal', 'Normal, un solo régimen'], ['t', 't de Student (colas gruesas)'], ['block', 'Bootstrap por bloques (meses reales)']]), P.dist) +
       (TR.regime && foreign ? sel('fx', 'Moneda extranjera', [['unhedged', 'Sin cobertura'], ['hedged', 'Con cobertura cambiaria']], P.fx) : '') +
       (TR.regime && BASE === 'MXN' ? sel('infl', 'Inflación', [['variable', 'Variable (choques de inflación)'], ['fixed', 'Fija (la esperada hoy)']], P.infl) : '') +
-      sel('drift', 'Deriva (rendimiento esperado)', [['blend', 'Mixta: prior de largo plazo y último año'], ['prior', 'Solo prior de largo plazo'], ['sample', 'Solo el último año']], P.drift) +
+      sel('drift', 'Deriva (rendimiento esperado)', [['blend', 'Mixta (largo plazo + último año)'], ['prior', 'Solo el largo plazo'], ['sample', 'Solo el último año']], P.drift) +
       sel('reb', 'Rebalanceo', [['annual', 'Anual'], ['quarterly', 'Trimestral'], ['band', 'Por bandas de ±5 %'], ['contrib', 'Solo con aportes (sin ISR)'], ['none', 'Ninguno']], P.reb) +
       '<div class="pmc-f"><label for="' + id + '-fee">Comisión anual (%)</label><input type="number" id="' + id + '-fee" min="0" max="5" step="0.05" inputmode="decimal" value="' + P.fee + '" data-n="fee"></div>' +
       '<div class="pmc-f"><label for="' + id + '-tc">Costo por operación (%)</label><input type="number" id="' + id + '-tc" min="0" max="3" step="0.01" inputmode="decimal" value="' + P.tc + '" data-n="tc" aria-describedby="' + id + '-tch"><span class="pmc-hint" id="' + id + '-tch">0.29 % = 0.25 % de comisión + IVA</span></div></div>' +

@@ -102,7 +102,7 @@
 .pmc-i[aria-expanded="true"] { color: var(--accent-ink); }
 @media (hover: hover) and (pointer: fine) { .pmc-i:hover { color: var(--text); } }
 .pmc-kv { font-size: clamp(21px, 5.4vw, 26px); line-height: 1.15; font-weight: 600; letter-spacing: -0.01em; margin: 2px 0 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.pmc-kr { display: flex; gap: 4px; align-items: baseline; font-size: clamp(17px, 4.6vw, 22px); }
+.pmc-kr { display: flex; flex-wrap: wrap; column-gap: 4px; row-gap: 0; align-items: baseline; white-space: normal; font-size: clamp(17px, 4.6vw, 22px); } /* en un teléfono el rango baja de renglón en vez de perder la "M" */
 .pmc-kr i { font-style: normal; color: var(--text-3); }
 .pmc-ks { font-size: 12.5px; line-height: 1.4; color: var(--text-3); margin: 0 6px 6px 0; }
 .pmc-ks b { font-weight: 500; color: var(--text-2); }
