@@ -175,6 +175,13 @@
 }
 @media (min-width: 900px) {
   .pfc-mxb { grid-template-columns: minmax(0, 1fr) minmax(240px, 300px); align-items: start; }
+  /* Las celdas eran cuadradas con tope fijo (--cmax: 72 px con 6–9 posiciones): la cuadrícula no pasaba de ~790 px aunque su columna
+     midiera ~1250, y quedaba un hueco entre la matriz y "Pares más relacionados". Ahora el ancho se reparte entre las columnas (1fr)
+     y el alto de la celda crece con él (≈ 0.62 de su ancho, tope 1.45 × --cmax) para llenar la columna sin volver la matriz más alta
+     que la pantalla. Con columnas angostas (≤ --cmax) siguen siendo cuadradas, como antes. --cw = ancho de una columna de datos. */
+  .pfc-scroll { container-type: inline-size; }
+  .pfc-grid { --cw: calc((100cqw - var(--lw) - var(--n) * 2px) / var(--n)); grid-template-columns: var(--lw) repeat(var(--n), minmax(var(--cmin), 1fr)); }
+  .pfc-c { aspect-ratio: auto; height: clamp(min(var(--cw), var(--cmax)), calc(var(--cw) * 0.62), calc(var(--cmax) * 1.45)); font-size: clamp(12px, calc(var(--cw) * 0.13), 16px); }
 }
 @media (min-width: 1100px) {
   .pfc-cols { grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); align-items: start; }
