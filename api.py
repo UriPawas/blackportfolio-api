@@ -19,6 +19,7 @@ from persistence import (
     is_demo_account,
 )
 import hashlib
+import math
 import requests
 import os
 import json
@@ -3780,16 +3781,19 @@ def quant_vol_forecast(request: Request, body: QuantVolBody, token: dict = Depen
     for i, t in enumerate(body.tickers[:40]):
         t = str(t or "").strip().upper()
         w = body.weights[i] if i < len(body.weights) else 0
-        if t and len(t) <= 20 and all(c.isalnum() or c in ".-^=_" for c in t) and t not in tks and isinstance(w, (int, float)) and w > 0:
+        # finito y acotado: un Infinity/NaN (json.loads los acepta) rompería la normalización y daría HTTP 500
+        if t and len(t) <= 20 and all(c.isalnum() or c in ".-^=_" for c in t) and t not in tks and isinstance(w, (int, float)) and math.isfinite(w) and 0 < w <= 1000:
             tks.append(t); ws.append(float(w)); cs.append(str(body.ccys[i] if i < len(body.ccys) else "").upper()[:3])
     base = str(body.base or "MXN").upper()[:3]
     if not tks:
         raise HTTPException(status_code=400, detail="Sin emisoras válidas")
-    key = "|".join(f"{t}:{round(w / sum(ws), 2)}:{c}" for t, w, c in sorted(zip(tks, ws, cs))) + "|" + base
+    # los pesos van SIN normalizar: el motor escala la serie por su suma (el resto del portafolio es deuda/efectivo), así que
+    # 10 % de VOO y 100 % de VOO son pronósticos distintos y no pueden compartir entrada de caché (3 cifras significativas)
+    key = "|".join(f"{t}:{w:.3g}:{c}" for t, w, c in sorted(zip(tks, ws, cs))) + "|" + base
     hit = _QUANT_VOL_CACHE.get(key)
     if hit is not None:
         return hit
-    out = _quant_engine().vol_forecast(_HTTP_SESSION, tks, ws, cs, base) or {"error": "Historia insuficiente (menos de 3 años en común)."}
+    out = _quant_engine().vol_forecast(_HTTP_SESSION, tks, ws, cs, base) or {"error": "Historia insuficiente (menos de 3 años en común) o sin variación de precios."}
     _QUANT_VOL_CACHE.set(key, out)
     _quant_trim()
     return out

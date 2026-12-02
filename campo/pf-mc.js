@@ -407,7 +407,7 @@
     /* ---------- estado de simulación ---------- */
     var res = null, chart = null, started = false, srT = 0;
     function opts() { return { years: P.years, monthly: P.monthly, goal: P.mode === 'ret' ? 0 : P.goal || 0, real: P.real, indexed: P.indexed, dist: P.dist, drift: P.drift, rebalance: P.reb, fee: P.fee / 100, tradeCost: P.tc / 100, tax: P.tax, paramUnc: P.unc,
-      mode: P.mode === 'ret' ? 'retire' : 'accumulate', withdraw: P.wd, gk: P.gk, fx: P.fx, inflation: P.infl, views: P.views || null }; }
+      mode: P.mode === 'ret' ? 'retire' : 'accumulate', withdraw: P.wd, gk: P.gk, fx: P.fx, inflation: P.infl, views: P.views || null, viewMonths: P.views && P.views.length ? P.viewMonths || null : null }; }
     function regLabel() { var g = Mod.regimeInfo && Mod.regimeInfo(); if (!g) return ''; var r = g.regime, lb = (r.labels || ['Calma', 'Transición', 'Estrés'])[r.current]; return lb + ' (' + fN(r.probs[r.current] * 100, 0) + ' %)'; }
     /* píldora del régimen de hoy, con los indicadores que lo explican */
     function paintReg() {
@@ -601,7 +601,7 @@
     }
     if (TR.tactical && Mod.tactical) Mod.tactical(inp).then(paintTac, function () { paintTac(null); });
     /* hipótesis con IA → vistas editables → Black-Litterman (Advisor Pro y Wealth Desk) */
-    var AIV = [], UNI = {}, aiq = $('[data-aiq]');
+    var AIV = [], AIH = null, UNI = {}, aiq = $('[data-aiq]'); /* AIH: meses que rige la hipótesis (horizon_months del servidor) */
     if (aiq && Mod.viewUniverse) Mod.viewUniverse(inp).forEach(function (u) { UNI[u.id] = u.label; });
     function paintViews() {
       var ul = $('[data-aiv]'), bar = $('[data-aia]'); if (!ul) return;
@@ -623,6 +623,7 @@
           busy = false; go.disabled = false; if (dead) return;
           if (!j || j.error) { aist.textContent = (j && j.error) || 'No se pudo traducir.'; return; }
           AIV = (j.views || []).map(function (v) { return { target: v.target, kind: v.kind, benchmark: v.benchmark, delta: v.delta, confidence: v.confidence, rationale: v.rationale }; });
+          AIH = j.horizon_months > 0 ? Math.round(+j.horizon_months) : null;
           aist.textContent = AIV.length ? (j.note || 'Revisa y ajusta cada supuesto antes de aplicarlo.') + (j.dropped ? ' (' + j.dropped + ' se descartaron por no corresponder a tu portafolio)' : '') : 'La hipótesis no toca nada de este portafolio.';
           paintViews();
         });
@@ -635,8 +636,8 @@
         if (e.target.matches('[data-vc]')) v.confidence = clamp(parseNum(e.target.value) / 100, 0.1, 0.9);
       });
       on($('[data-aiv]'), 'click', function (e) { var x = e.target.closest('[data-vx]'); if (!x) return; AIV.splice(+x.closest('[data-vi]').dataset.vi, 1); paintViews(); });
-      on($('[data-aiapply]'), 'click', function () { P.views = AIV.map(function (v) { return Object.assign({}, v); }); aist.textContent = P.views.length ? 'Aplicada: ' + P.views.length + (P.views.length === 1 ? ' vista' : ' vistas') + '. Los cálculos son del motor, no de la IA.' : ''; paintViews(); queue(); });
-      on($('[data-aioff]'), 'click', function () { P.views = null; aist.textContent = 'Proyección sin hipótesis.'; paintViews(); queue(); });
+      on($('[data-aiapply]'), 'click', function () { P.views = AIV.map(function (v) { return Object.assign({}, v); }); P.viewMonths = P.views.length ? AIH : null; aist.textContent = P.views.length ? 'Aplicada: ' + P.views.length + (P.views.length === 1 ? ' vista' : ' vistas') + (P.viewMonths ? ' durante ' + P.viewMonths + ' meses (después, el supuesto de largo plazo)' : '') + '. Los cálculos son del motor, no de la IA.' : ''; paintViews(); queue(); });
+      on($('[data-aioff]'), 'click', function () { P.views = null; P.viewMonths = null; aist.textContent = 'Proyección sin hipótesis.'; paintViews(); queue(); });
     }
     if (mount.animate && !reduce()) mount.animate([{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }], { duration: 220, easing: EASE });
     if (window.ResizeObserver) { var ro_ = new ResizeObserver(function () { chart.size(); if (!started && visible()) start(); }); ro_.observe($('[data-stage]')); ro_.observe(mount); off.push(function () { ro_.disconnect(); }); }

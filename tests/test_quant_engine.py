@@ -2,6 +2,7 @@
 import math
 
 import numpy as np
+import pytest
 
 import quant_engine as qe
 
@@ -111,6 +112,118 @@ def test_modelo_tactico_con_agrupamiento_de_volatilidad_tiene_habilidad():
     q = m["ddQuantiles"]
     assert q["0.5"] <= q["0.75"] <= q["0.9"] <= q["0.95"]
     assert "10" in m["pDrawdown"] and 0 <= m["pDrawdown"]["10"]["p"] <= 1
+
+
+def test_modelo_tactico_con_serie_plana_o_tramos_sin_variacion_no_produce_nan():
+    # deuda a tasa fija: varianza 0 → ln 0 = −∞ → NaN/inf en la respuesta → Starlette lanzaba ValueError (HTTP 500)
+    assert qe.tactical_model(np.zeros(1500)) is None
+    rng = np.random.default_rng(11)
+    r = rng.normal(0, 0.01, 2500)
+    r[400:700] = 0.0                                                   # emisora ilíquida: 300 días sin movimiento
+    m = qe.tactical_model(r)
+    assert m is not None
+    import json
+    json.dumps(m, allow_nan=False)                                     # JSON estricto, como el que arma Starlette
+    assert m["volForecast"] is not None and math.isfinite(m["qlike"]["har"]) and math.isfinite(m["qlike"]["naive63"])
+
+
+def test_hmm_no_colapsa_con_choque_en_la_ultima_semana_ni_con_entradas_invalidas():
+    import pytest
+    rng = np.random.default_rng(3)
+    Y = np.column_stack([rng.normal(0, 1, 300), rng.normal(0, 1, 300)])
+    Y[-1] = [40.0, 40.0]                                               # el estado de estrés solo se ve en la última semana
+    fit = qe.hmm_fit(Y, K=3, restarts=3)
+    assert np.isfinite(fit["A"]).all() and np.isfinite(fit["xi_T"]).all() and np.isfinite(fit["ll"])
+    assert np.allclose(fit["A"].sum(1), 1) and abs(fit["xi_T"].sum() - 1) < 1e-9
+    bad_nan = Y.copy(); bad_nan[5, 0] = np.nan
+    for args in ((Y[:2], 3), (Y, 1), (bad_nan, 3)):
+        with pytest.raises(ValueError):
+            qe.hmm_fit(args[0], K=args[1], restarts=2)
+
+
+def test_vol_forecast_no_comparte_cache_entre_pesos_distintos_y_rechaza_no_finitos(monkeypatch):
+    import api
+    import persistence
+    from fastapi.testclient import TestClient
+    from conftest import FakeAuth
+    api.app.dependency_overrides[persistence.verify_firebase_user] = FakeAuth()
+    calls = []
+    # el motor escala la serie por la SUMA de pesos: 10 % de VOO (resto deuda) y 100 % de VOO no son el mismo pronóstico
+    monkeypatch.setattr(qe, "vol_forecast", lambda s, t, w, c, b="MXN": calls.append(list(w)) or {"vol": round(sum(w) * 0.2215, 6)})
+    api._QUANT_VOL_CACHE._store.clear()
+    try:
+        c = TestClient(api.app)
+        a = c.post("/api/quant/vol-forecast", json={"tickers": ["VOO"], "weights": [0.10], "ccys": ["USD"], "base": "MXN"}).json()
+        b = c.post("/api/quant/vol-forecast", json={"tickers": ["VOO"], "weights": [1.0], "ccys": ["USD"], "base": "MXN"}).json()
+        assert a["vol"] != b["vol"] and calls == [[0.10], [1.0]]
+        again = c.post("/api/quant/vol-forecast", json={"tickers": ["VOO"], "weights": [0.10], "ccys": ["USD"], "base": "MXN"}).json()
+        assert again == a and len(calls) == 2                          # el mismo portafolio sí reutiliza la caché
+        for w in ("Infinity", "NaN", "-Infinity", "1e999"):            # json.loads los acepta; antes: HTTP 500 al normalizar
+            r = c.post("/api/quant/vol-forecast", content='{"tickers": ["VOO"], "weights": [%s]}' % w, headers={"content-type": "application/json"})
+            assert r.status_code == 400, (w, r.status_code)
+    finally:
+        api.app.dependency_overrides.clear()
+        api._QUANT_VOL_CACHE._store.clear()
+
+
+def test_multiplicadores_de_regimen_con_estados_gaussianos_y_estado_sin_masa():
+    rng = np.random.default_rng(5)
+    T = 6000
+    st = rng.choice(3, T, p=[0.6, 0.3, 0.1])
+    r = np.array([0.002, 0.0, -0.012])[st] + np.array([0.008, 0.015, 0.03])[st] * rng.standard_normal(T)
+    g = np.zeros((T, 3)); g[np.arange(T), st] = 1.0
+    pi = g.mean(0)
+    m, dmu, ku = qe.regime_class_stats(g, r, pi)
+    # varianza DENTRO del estado: una gaussiana pura tiene curtosis en exceso ~0 en todos (antes el estrés daba −0.69 por centrar en la media global)
+    assert np.all(np.abs(ku) < 0.4), ku
+    # un activo joven que no vivió el estrés: sin masa en el estado 2 el multiplicador salía 0 (volatilidad nula en estrés)
+    g2 = g.copy(); g2[:, 0] += g2[:, 2]; g2[:, 2] = 0
+    pi2 = np.array([0.6, 0.3, 0.1])
+    m2, d2, k2 = qe.regime_class_stats(g2, r, pi2)
+    assert m2[2] == 1.0 and d2[2] == 0.0 and k2[2] == 0.0
+    assert abs(float(np.dot(pi2, m2 ** 2)) - 1) < 1e-9 and abs(float(np.dot(pi2, d2))) < 1e-12
+
+
+def test_correlaciones_por_pares_con_fechas_escalonadas_se_reparan_a_psd():
+    rng = np.random.default_rng(9)
+    n = 300
+
+    def par(rho, k):
+        z = rng.standard_normal((k, 2)); return z[:, 0], rho * z[:, 0] + math.sqrt(1 - rho ** 2) * z[:, 1]
+    A, B, C = np.full(n, np.nan), np.full(n, np.nan), np.full(n, np.nan)
+    a1, b1 = par(0.9, 100); A[:100], B[:100] = a1, b1                  # A–B en las primeras 100 semanas
+    b2, c2 = par(0.9, 100); B[100:200], C[100:200] = b2, c2            # B–C en las siguientes 100
+    a3, c3 = par(-0.9, 100); A[200:], C[200:] = a3, c3                 # A–C (opuesta) en las últimas 100
+    raw = qe.weighted_corr(np.column_stack([A, B, C]), np.ones(n))
+    assert np.linalg.eigvalsh(raw).min() < -0.3                        # no es una correlación
+    fix = qe.nearest_corr(raw)
+    assert np.linalg.eigvalsh(fix).min() >= -1e-12 and np.allclose(np.diag(fix), 1) and np.allclose(fix, fix.T)
+    nan = raw.copy(); nan[0, 2] = nan[2, 0] = np.nan
+    assert np.isnan(qe.nearest_corr(nan)[0, 2])                        # lo que no tiene datos sigue sin tenerlos
+
+
+def test_probabilidades_de_caida_no_crecen_con_el_umbral():
+    assert qe._pav_nonincreasing([0.7425, 0.8468, 0.3, 0.1]) == pytest.approx([0.79465, 0.79465, 0.3, 0.1])
+    assert qe._pav_nonincreasing([0.5, 0.4, 0.4, 0.1]) == pytest.approx([0.5, 0.4, 0.4, 0.1])
+    assert qe._pav_nonincreasing([0.1, 0.2, 0.3]) == pytest.approx([0.2, 0.2, 0.2])
+    rg = np.random.default_rng(300)
+    h, e, x = 1e-4, 0.0, []
+    for _ in range(3200):
+        h = 2e-6 + (0.05 + (0.12 if e < 0 else 0)) * e * e + 0.86 * h
+        e = math.sqrt(h) * rg.standard_normal(); x.append(e)
+    p = [v["p"] for k, v in sorted(qe.tactical_model(np.array(x))["pDrawdown"].items(), key=lambda kv: int(kv[0])) if v["p"] is not None]
+    assert all(p[i] >= p[i + 1] for i in range(len(p) - 1)), p
+
+
+def test_black_litterman_con_vistas_contradictorias_y_con_un_activo_sin_varianza():
+    S = np.diag([0.04, 0.09, 0.0]); Pi = np.array([0.08, 0.1, 0.05])
+    # dos vistas sobre el mismo activo que se contradicen, confianza 1.0 (Ω = 0): antes LinAlgError: Singular matrix
+    mu = qe.bl_posterior(Pi, S, np.array([[1, 0, 0], [1, 0, 0.0]]), np.array([0.05, -0.05]), np.array([1.0, 1.0]), 0.03)
+    assert np.isfinite(mu).all()
+    # una vista sobre el activo sin varianza no borra la válida
+    dos = qe.bl_posterior(Pi, S, np.array([[1, 0, 0], [0, 0, 1.0]]), np.array([0.02, 0.2]), np.array([0.6, 0.6]), 0.03)
+    sola = qe.bl_posterior(Pi, S, np.array([[1, 0, 0.0]]), np.array([0.02]), np.array([0.6]), 0.03)
+    assert abs(sola[0] - Pi[0]) > 1e-4 and np.allclose(dos[:2], sola[:2], atol=1e-9)
 
 
 def test_vistas_se_validan_y_acotan_sin_aritmetica_del_modelo():

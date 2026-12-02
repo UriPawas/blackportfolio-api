@@ -75,7 +75,10 @@
      E[e^ε] = E_W[e^{s²S²/2}]: se integra una vez por ν y se guarda en una tabla de s², así cada paso descuenta su propia
      corrección (también con la varianza que cambia por GARCH) y el rendimiento aritmético esperado sigue siendo el supuesto. */
   var TT = {};
-  var TS2 = 0.5, TN = 128; /* tabla hasta s² = 0.5 (σ de 70 % en un solo paso); más allá se extrapola */
+  /* tabla hasta s² = 4 (σ de 200 % en un solo paso, paso de 0.0156: el error de interpolación es ~1e-5 por paso); más allá la
+     curva ya es una recta de pendiente ½·tCap²·fz² (domina la masa en el tope de la escala), no la última pendiente de la tabla:
+     antes, tras s² = 0.5 la corrección se quedaba corta (ν = 4.5: −1.12 en s² = 1.5 y −6.37 en s² = 3, e^6.4 ≈ 580× de deriva) */
+  var TS2 = 4, TN = 256;
   function tTable(nu, tCap) {
     var key = nu + '|' + tCap; if (TT[key]) return TT[key];
     var a = nu / 2, lc = -a * Math.LN2 - lgamma(a), NQ = 4000, lo = Math.log(1e-4), hi = Math.log(nu * 12 + 200), h = (hi - lo) / NQ, i, j;
@@ -87,13 +90,14 @@
     m2 /= m0; m4 /= m0;
     var fz2 = 1 / m2, lm = new Float64Array(TN + 1);
     for (j = 0; j <= TN; j++) { var s2 = TS2 * j / TN, e = 0; for (i = 0; i <= NQ; i++) e += pw[i] * Math.exp(0.5 * s2 * S2[i] * fz2); lm[j] = Math.log(e / m0); }
-    return (TT[key] = { nu: nu, tCap: tCap, fz: Math.sqrt(fz2), kurt: 3 * m4 * fz2 * fz2, lm: lm });
+    return (TT[key] = { nu: nu, tCap: tCap, fz: Math.sqrt(fz2), kurt: 3 * m4 * fz2 * fz2, lm: lm,
+      sl: 0.5 * tCap * tCap * fz2 /* pendiente asintótica en s² */, slq: 0.5 * tCap * tCap * fz2 * TS2 / TN /* …por unidad de la rejilla */ });
   }
   /* log E[e^{sZ}] con Z = S·g normalizada: de la tabla (interpolación lineal en s²) */
   function lmgf(tb, s2) {
     if (!tb) return s2 / 2;
     var f = s2 / TS2 * TN, j = Math.floor(f);
-    if (j >= TN) { var sl = (tb.lm[TN] - tb.lm[TN - 1]) / (TS2 / TN); return tb.lm[TN] + sl * (s2 - TS2); }
+    if (j >= TN) return tb.lm[TN] + tb.sl * (s2 - TS2);
     return tb.lm[j] + (tb.lm[j + 1] - tb.lm[j]) * (f - j);
   }
 
@@ -216,11 +220,13 @@
   function capProportional(w, cap) {
     var k = w.length, fixed = new Uint8Array(k), i, it;
     for (it = 0; it <= k; it++) {
-      var ex = 0, free = 0; for (i = 0; i < k; i++) { if (!fixed[i] && w[i] > cap) { ex += w[i] - cap; w[i] = cap; fixed[i] = 1; } }
+      var ex = 0, free = 0, nf = 0; for (i = 0; i < k; i++) { if (!fixed[i] && w[i] > cap) { ex += w[i] - cap; w[i] = cap; fixed[i] = 1; } }
       if (ex <= 1e-15) break;
-      for (i = 0; i < k; i++) if (!fixed[i]) free += w[i];
-      if (!(free > 0)) break;
-      for (i = 0; i < k; i++) if (!fixed[i]) w[i] += ex * w[i] / free;
+      for (i = 0; i < k; i++) if (!fixed[i]) { free += w[i]; nf++; }
+      if (!nf) break; /* todos topados: el tope es inalcanzable (cap·k < 1) */
+      /* si los demás pesan 0 (p. ej. un activo sin varianza se llevó todo el árbol), el excedente se reparte parejo en vez de perderse */
+      if (free > 0) { for (i = 0; i < k; i++) if (!fixed[i]) w[i] += ex * w[i] / free; }
+      else { for (i = 0; i < k; i++) if (!fixed[i]) w[i] += ex / nf; }
     }
     return w;
   }
@@ -245,7 +251,7 @@
       var merged = cl[bi].concat(cl[bj]); cl.splice(bj, 1); cl[bi] = merged;
     }
     var order = cl[0], w = new Float64Array(k).fill(1);
-    function cvar(items) { var iv = 0, t, u; for (t = 0; t < items.length; t++) iv += 1 / Math.max(cov[items[t] * k + items[t]], 1e-12); var v = 0; for (t = 0; t < items.length; t++) for (u = 0; u < items.length; u++) v += cov[items[t] * k + items[u]] / Math.max(cov[items[t] * k + items[t]], 1e-12) / Math.max(cov[items[u] * k + items[u]], 1e-12); return v / (iv * iv); }
+    function cvar(items) { var iv = 0, t, u; for (t = 0; t < items.length; t++) iv += 1 / Math.max(cov[items[t] * k + items[t]], 1e-12); var v = 0; for (t = 0; t < items.length; t++) for (u = 0; u < items.length; u++) v += cov[items[t] * k + items[u]] / Math.max(cov[items[t] * k + items[t]], 1e-12) / Math.max(cov[items[u] * k + items[u]], 1e-12); return Math.max(v / (iv * iv), 1e-12); /* piso: varianza 0 deja al resto con peso ~0, no con 0 exacto */ }
     var stack = [order];
     while (stack.length) {
       var L = stack.pop(); if (L.length < 2) continue;
@@ -263,6 +269,9 @@
     for (i = 0; i < k; i++) for (j = 0; j < K; j++) { var s = 0; for (q = 0; q < k; q++) s += S[i * k + q] * P[j * k + q]; SPt[i * K + j] = s; }
     for (i = 0; i < K; i++) { for (j = 0; j < K; j++) { var t = 0; for (q = 0; q < k; q++) t += P[i * k + q] * SPt[q * K + j]; A[i * K + j] = tau * t; } var pp = 0; for (q = 0; q < k; q++) pp += P[i * k + q] * Pi[q]; r[i] = Qv[i] - pp; }
     for (i = 0; i < K; i++) { var c = Math.min(0.99, Math.max(0.01, conf[i])); A[i * K + i] += (1 - c) / c * A[i * K + i]; }
+    /* una vista sobre algo sin varianza (A_ii = 0: efectivo, deuda a tasa fija) no aporta información y dejaba la matriz singular:
+       solveLin devolvía null y TODAS las vistas válidas se perdían. Se descarta ella sola (fila y columna neutras, r = 0). */
+    for (i = 0; i < K; i++) if (!(A[i * K + i] > 1e-14)) { for (j = 0; j < K; j++) { A[i * K + j] = 0; A[j * K + i] = 0; } A[i * K + i] = 1; r[i] = 0; }
     var y = solveLin(A, r, K); if (!y) return Float64Array.from(Pi);
     var mu = Float64Array.from(Pi); for (i = 0; i < k; i++) { var a = 0; for (j = 0; j < K; j++) a += SPt[i * K + j] * y[j]; mu[i] += tau * a; }
     return mu;
@@ -283,6 +292,28 @@
     }
     return tax;
   };
+  /* retiro "solo con aportes": se vende primero lo más sobreponderado. Umbral θ de razón valor/peso tal que Σ máx(0, vᵢ − θ·Wᵢ) = need
+     (lo que está por encima de θ·Wᵢ se vende; lo de peso objetivo 0 se vende entero). Solución exacta por tramos ordenando las razones
+     (antes: 60 bisecciones, ~5× más lento por mes: inviable para recalcular el retiro seguro sobre el libro real). */
+  var _stR = new Float64Array(0), _stO = new Int32Array(0);
+  function sellThreshold(val, W, k, need) {
+    if (_stR.length < k) { _stR = new Float64Array(k); _stO = new Int32Array(k); }
+    var Z = 0, n = 0, i, j, rmax = 0;
+    for (i = 0; i < k; i++) {
+      if (!(W[i] > 0)) { Z += val[i]; continue; }
+      var r = val[i] / W[i]; _stR[i] = r; if (r > rmax) rmax = r;
+      for (j = n; j > 0 && _stR[_stO[j - 1]] < r; j--) _stO[j] = _stO[j - 1]; /* inserción: razones de mayor a menor */
+      _stO[j] = i; n++;
+    }
+    if (need <= Z) return rmax;
+    var SV = 0, SW = 0;
+    for (j = 0; j < n; j++) {
+      var ix = _stO[j]; SV += val[ix]; SW += W[ix];
+      var rn = j + 1 < n ? _stR[_stO[j + 1]] : 0;
+      if (Z + SV - rn * SW >= need) return (Z + SV - need) / SW;
+    }
+    return 0;
+  }
   /* una cartera crece un mes, recibe su flujo (aporte > 0, retiro < 0), se rebalancea y paga ISR; devuelve el valor antes del flujo */
   function stepBook(b, P, gr, flow, m, k) {
     var W = P.W, val = b.val, bas = b.bas, tc = P.tc, taxOn = P.tax, tcl = P.tcl, i, pre = 0;
@@ -292,9 +323,7 @@
       var need = -flow / (1 - tc);
       if (need >= tot) { for (i = 0; i < k; i++) { val[i] = 0; bas[i] = 0; } b.tot = 0; return pre; }
       if (reb === 'contrib') { /* se vende primero lo sobreponderado (a la inversa del reparto de aportes) */
-        var lo = 0, hi = 0, th, it; for (i = 0; i < k; i++) if (W[i] > 0 && val[i] / W[i] > hi) hi = val[i] / W[i];
-        for (it = 0; it < 60; it++) { th = (lo + hi) / 2; var s = 0; for (i = 0; i < k; i++) s += Math.max(0, val[i] - th * W[i]); if (s > need) lo = th; else hi = th; }
-        th = lo; var sold = 0, cut = new Float64Array(k); for (i = 0; i < k; i++) { cut[i] = Math.max(0, val[i] - th * W[i]); sold += cut[i]; }
+        var th = sellThreshold(val, W, k, need); var sold = 0, cut = new Float64Array(k); for (i = 0; i < k; i++) { cut[i] = Math.max(0, val[i] - th * W[i]); sold += cut[i]; }
         var sc = sold > 0 ? need / sold : 0; for (i = 0; i < k; i++) { var x = cut[i] * sc; if (x > 0 && val[i] > 0) { var f = x / val[i]; if (taxOn && tcl[i] >= 0) b.ytd[tcl[i]] += x - f * bas[i]; bas[i] *= 1 - f; val[i] -= x; } }
       } else {
         for (i = 0; i < k; i++) { var x2 = need * val[i] / tot; if (x2 > 0) { var f2 = x2 / val[i]; if (taxOn && tcl[i] >= 0) b.ytd[tcl[i]] += x2 - f2 * bas[i]; bas[i] *= 1 - f2; val[i] -= x2; } }
@@ -341,6 +370,10 @@
     var mdd = new Float32Array(n), uwd = new Int16Array(n), uwc = new Uint8Array(n), ruin = new Int16Array(n), seq = P.wd > 0 ? new Float32Array(n) : null;
     var TA = P.trackA ? new Float32Array(n) : null, TB = P.trackB ? new Float32Array(n) : null;
     var GR = P.keepG ? new Float32Array(n * M) : null, PIs = P.keepG ? new Float32Array(n * M1) : null;
+    /* con 'solo con aportes' o ISR, el libro sombra de retiros a prorrata NO es el motor: swr() recalcula el retiro seguro sobre el libro
+       real en las primeras nGA trayectorias, para lo que necesita el crecimiento de cada activo (nGA·M·k flotantes) */
+    var nGA = P.keepG && P.swrQ && P.wd > 0 && (P.reb === 'contrib' || P.tax) ? Math.min(n, Math.max(200, Math.min(1500, Math.floor(2.5e5 / M))) & ~1) : 0;
+    var GRA = nGA ? new Float32Array(nGA * M * k) : null;
     var stress = regime ? new Float32Array(M1) : null;
     /* tablas de la t: por régimen (modo 'regime') o una sola (v1 con t) */
     var nuS = regime ? P.nu : null, tbS = regime ? [tTable(nuS[0], P.tCap), tTable(nuS[1], P.tCap), tTable(nuS[2], P.tCap)] : null;
@@ -354,6 +387,8 @@
     /* modo 'regime': todo lo del bucle caliente en arreglos locales, con la varianza objetivo (VB), el intercepto del GARCH (OM)
        y la deriva por subpaso (DR) ya calculados por régimen y factor */
     var dA = regime ? P.dA : 0, nF = regime ? (P.nF || 0) : 0, gch = regime && !!P.garch, feeM = P.feeM, MU = P.mu, FXO = P.fxOf, HEDG = !!P.hedged, HDR = P.hedgeDrift, dTh = P.dTheta;
+    /* hipótesis con horizonte: P.dView (log mensual por activo) se suma a la deriva SOLO los primeros P.viewM meses */
+    var DVW = P.dView || null, VMW = P.viewM || 0;
     var GA = P.ga, GG = P.gg, GB = P.gb, VB = null, OM = null, DR = null, KG = null, rF = regime ? new Float64Array(d) : null, TSC = TN / TS2;
     if (regime) {
       VB = new Float64Array(3 * d); OM = new Float64Array(3 * d); DR = new Float64Array(3 * d); KG = new Float64Array(d);
@@ -420,14 +455,14 @@
           var PiPrev = S.Pi;
           if (regime) {
             for (j = 0; j < d; j++) rF[j] = 0;
-            var ro = St * d, lmT = tb.lm, fS = SUB / nsb, gw = gch && wk;
+            var ro = St * d, lmT = tb.lm, slT = tb.slq, fS = SUB / nsb, gw = gch && wk;
             for (var sb3 = 0; sb3 < nsb; sb3++) {
               var o1 = sb3 * d;
               for (j = 0; j < dA; j++) { /* activos y divisas con GARCH anclado al régimen */
                 var vbar = VB[ro + j] * fS, hj = gw && S.h[j] > 0 ? S.h[j] : vbar;
                 var e1 = sgn * Math.sqrt(hj) * uS[o1 + j];
                 /* log E[e^ε] de la t de este régimen, de la tabla (en línea: es el paso más caliente) */
-                var fq = hj * TSC, jq = fq | 0, lmv = jq >= TN ? lmT[TN] + (lmT[TN] - lmT[TN - 1]) * (fq - TN) : lmT[jq] + (lmT[jq + 1] - lmT[jq]) * (fq - jq);
+                var fq = hj * TSC, jq = fq | 0, lmv = jq >= TN ? lmT[TN] + slT * (fq - TN) : lmT[jq] + (lmT[jq + 1] - lmT[jq]) * (fq - jq);
                 rF[j] += (DR[ro + j] + (j >= k ? KG[j] * S.gap[j - k] : 0)) * fS - lmv + e1;
                 if (gw) S.h[j] = OM[ro + j] + (GA[j] + (e1 < 0) * GG[j]) * e1 * e1 + GB[j] * hj;
               }
@@ -438,12 +473,12 @@
             if (ou) { var zp = 0; for (sb3 = 0; sb3 < nsb; sb3++) zp += uS[sb3 * d + d - 1]; zp *= sgn / Math.sqrt(nsb); S.pi += ou.kap * (ou.bar - S.pi) / 12 + ou.sig / Math.sqrt(12) * zp; S.Pi *= Math.exp(S.pi / 12); }
             else S.Pi = Pdet[Math.min(m, Pdet.length - 1)];
             for (i = 0; i < k; i++) {
-              var fxi = FXO[i], rr = rF[i] + (S.expm[i] - MU[i]);
+              var fxi = FXO[i], rr = rF[i] + (S.expm[i] - MU[i]) + (DVW && m <= VMW ? DVW[i] : 0);
               if (fxi >= 0) rr += HEDG ? HDR[fxi] : rF[k + fxi];
               gr[i] = Math.exp(rr) * feeM;
             }
           } else {
-            for (i = 0; i < k; i++) gr[i] = Math.exp(S.expm[i] + sgn * zc[i] + adj[i]) * P.feeM;
+            for (i = 0; i < k; i++) gr[i] = Math.exp(S.expm[i] + sgn * zc[i] + adj[i] + (DVW && m <= VMW ? DVW[i] : 0)) * P.feeM;
             S.Pi = Pdet[Math.min(m, Pdet.length - 1)];
           }
           /* --- flujos --- */
@@ -458,7 +493,14 @@
           }
           /* cartera sombra sin flujos: su rendimiento mensual es el de la cartera con retiros a prorrata (mismos pesos), aun después
              de una ruina — es lo que usan la tasa de retiro segura y el riesgo de secuencia */
-          if (S.Gk) { var gp0 = S.Gk.tot, gp1 = stepBook(S.Gk, P, gr, 0, m, k), gg = gp0 > 0 ? gp1 / gp0 : 1; if (GR && m <= M) GR[idx * M + m - 1] = gg; S.gx *= gg * (P.real ? PiPrev / S.Pi : 1); }
+          if (S.Gk) {
+            /* rendimiento NETO del mes: tot (con comisión de rebalanceo e ISR de sus ventas), no el valor bruto que devuelve stepBook */
+            var gp0 = S.Gk.tot; stepBook(S.Gk, P, gr, 0, m, k);
+            var gg = gp0 > 0 ? S.Gk.tot / gp0 : 1; if (GR && m <= M) GR[idx * M + m - 1] = gg;
+            if (GRA && idx < nGA && m <= M) { var oa = (idx * M + m - 1) * k; for (i = 0; i < k; i++) GRA[oa + i] = gr[i]; }
+            if (PIs && m <= M) PIs[idx * M1 + m] = S.Pi; /* también en trayectorias ya arruinadas: swr() recorre sus meses con otro retiro */
+            S.gx *= gg * (P.real ? PiPrev / S.Pi : 1);
+          }
           if (S.dead) { if (m <= M) vals[idx * M1 + m] = 0; else if (ext) ext[idx * (Mx - M) + m - M - 1] = 0; continue; }
           var totPrev = bk.tot, pre = stepBook(bk, P, gr, flow, m, k);
           if (S.A) stepBook(S.A, P, gr, 0, m, k);
@@ -484,7 +526,7 @@
       if (PIs) { PIs[(2 * q) * M1] = 1; PIs[(2 * q + 1) * M1] = 1; }
     }
     if (stress) for (m = 1; m <= M; m++) stress[m] /= nPairs;
-    return { n: n, M: M, Mx: Mx, nx: nx, vals: vals, ext: ext, mdd: mdd, uwd: uwd, uwc: uwc, ruin: ruin, seq: seq, TA: TA, TB: TB, GR: GR, PIs: PIs, stress: stress };
+    return { n: n, M: M, Mx: Mx, nx: nx, vals: vals, ext: ext, mdd: mdd, uwd: uwd, uwc: uwc, ruin: ruin, seq: seq, TA: TA, TB: TB, GR: GR, GRA: GRA, nGA: nGA, PIs: PIs, stress: stress };
   }
 
   /* TIR anual de un plan: V0·(1+r)^M + Σ c_m·(1+r)^(M−m) = VT */
@@ -564,23 +606,63 @@
   /* tasa de retiro segura: el mayor retiro mensual (en valor de hoy) con el que al menos q de las trayectorias llega al final.
      Usa los rendimientos mensuales de cartera YA simulados (mismos números aleatorios): con retiros a prorrata los pesos no
      cambian, así que la cartera rinde lo mismo con cualquier monto; solo cambia la recursión V_m = V_{m−1}·G_m − w·Π_m.
-     Supervivencia monótona en w → bisección. No incluye el ISR de las ventas para retirar (se avisa en la interfaz). */
+     Supervivencia monótona en w → bisección. El rendimiento sombra es NETO de comisión de rebalanceo e ISR de esas ventas y la
+     regla de Guyton-Klinger (si está activa) se aplica igual que en simulate().
+     Con 'solo con aportes' o ISR el libro sombra NO es el motor (aquel nunca vende lo sobreponderado; este paga ISR por las ventas
+     del retiro): ahí el retiro seguro se recalcula con el libro REAL (stepBook) en las primeras nGA trayectorias, y el cociente
+     real/sombra de esa muestra corrige el resultado de las n trayectorias (misma muestra en ambos: casi sin ruido). */
   function swr(P, R, qs) {
-    var n = R.n, M = R.M, M1 = M + 1, GR = R.GR, PIs = R.PIs, accM = P.accM, tc = P.tc;
-    function surv(w) {
+    var n = R.n, M = R.M, M1 = M + 1, k = P.k, GR = R.GR, PIs = R.PIs, GRA = R.GRA, nGA = R.nGA || 0, accM = P.accM, tc = P.tc, gk = !!P.gk;
+    function surv(w, nP) {
       var ok = 0;
-      for (var p = 0; p < n; p++) {
-        var V = P.V0, o = p * M, alive = true;
-        for (var m = 1; m <= M; m++) { V *= GR[o + m - 1]; var Pi = PIs[p * M1 + m] || 1; if (m <= accM) V += P.c * (P.indexed ? Pi : 1) / (1 + tc); else { V -= w * Pi / (1 - tc); if (V <= 0) { alive = false; break; } } }
+      for (var p = 0; p < nP; p++) {
+        var V = P.V0, o = p * M, alive = true, wc = w, w0r = 0;
+        for (var m = 1; m <= M; m++) {
+          var Pi = PIs[p * M1 + m] || 1;
+          if (m > accM && gk) { /* Guyton-Klinger: igual que simulate() (V aquí es el valor antes del crecimiento del mes) */
+            if (m === accM + 1) w0r = V > 0 ? 12 * w * Pi / V : 0;
+            else if ((m - accM - 1) % 12 === 0 && V > 0) { var rate = 12 * wc * Pi / V; if (rate > 1.2 * w0r) wc *= 0.9; else if (rate < 0.8 * w0r) wc *= 1.1; }
+          }
+          V *= GR[o + m - 1];
+          if (m <= accM) V += P.c * (P.indexed ? Pi : 1) / (1 + tc); else { V -= wc * Pi / (1 - tc); if (V <= 0) { alive = false; break; } }
+        }
         if (alive) ok++;
       }
-      return ok / n;
+      return ok / nP;
+    }
+    var bk = GRA ? new Book(k) : null, gr = new Float64Array(k);
+    function survReal(w) { /* el motor: stepBook con el rebalanceo, la comisión y el ISR de verdad */
+      var ok = 0;
+      for (var p = 0; p < nGA; p++) {
+        bk.init(P.val0, P.bas0, 1, k); var alive = true, wc = w, w0r = 0;
+        for (var m = 1; m <= M; m++) {
+          var Pi = PIs[p * M1 + m] || 1, oa = (p * M + m - 1) * k, flow, i;
+          for (i = 0; i < k; i++) gr[i] = GRA[oa + i];
+          if (m <= accM) flow = P.c * (P.indexed ? Pi : 1);
+          else {
+            if (m === accM + 1) w0r = bk.tot > 0 ? 12 * w * Pi / bk.tot : 0;
+            else if (gk && (m - accM - 1) % 12 === 0 && bk.tot > 0) { var rate = 12 * wc * Pi / bk.tot; if (rate > 1.2 * w0r) wc *= 0.9; else if (rate < 0.8 * w0r) wc *= 1.1; }
+            flow = -wc * Pi;
+          }
+          stepBook(bk, P, gr, flow, m, k);
+          if (bk.tot <= 0 && m > accM) { alive = false; break; }
+        }
+        if (alive) ok++;
+      }
+      return ok / nGA;
+    }
+    function solve(f, q, hi, grow, iters) {
+      var lo = 0; if (grow) while (f(hi) >= q && hi < 1e12) hi *= 2;
+      for (var it = 0; it < iters; it++) { var mid = (lo + hi) / 2; if (f(mid) >= q) lo = mid; else hi = mid; }
+      return lo;
     }
     return qs.map(function (q) {
-      var lo = 0, hi = Math.max(1, P.V0 / Math.max(1, M - accM) * 3);
-      while (surv(hi) >= q && hi < 1e12) hi *= 2;
-      for (var it = 0; it < 22; it++) { var mid = (lo + hi) / 2; if (surv(mid) >= q) lo = mid; else hi = mid; }
-      return { q: q, monthly: lo };
+      var hi0 = Math.max(1, P.V0 / Math.max(1, M - accM) * 3), w = solve(function (x) { return surv(x, n); }, q, hi0, true, 22);
+      if (GRA && w > 0) {
+        var ws = solve(function (x) { return surv(x, nGA); }, q, hi0, true, 22);
+        if (ws > 0) { var wr = solve(survReal, q, 2.5 * ws, false, 11); w *= Math.min(3, Math.max(0.2, wr / ws)); }
+      }
+      return { q: q, monthly: w };
     });
   }
 

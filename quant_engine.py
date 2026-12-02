@@ -75,6 +75,8 @@ def hmm_fit(Y, K=3, iters=300, restarts=5, seed=7, ridge=1e-4):
     Devuelve el mejor ajuste: {mu, cov, A, pi0, gamma (T×K suavizada), xi_T (filtrada hoy), ll}, con los estados
     ordenados por la media de la primera columna (ln VIX): 0 = Calma … K−1 = Estrés."""
     Y = np.asarray(Y, float)
+    if Y.ndim != 2 or K < 2 or Y.shape[0] < K or not np.all(np.isfinite(Y)):
+        raise ValueError("hmm_fit: hace falta K ≥ 2, al menos K observaciones y datos finitos")
     T, d = Y.shape
     rng = np.random.default_rng(seed)
     best = None
@@ -104,7 +106,8 @@ def hmm_fit(Y, K=3, iters=300, restarts=5, seed=7, ridge=1e-4):
             lxi = la[:-1, :, None] + logA[None] + (logB[1:] + lb[1:])[:, None, :] - ll
             xi = np.exp(lxi).sum(0)
             pi0 = g[0] / g[0].sum()
-            A = xi / xi.sum(1, keepdims=True)
+            # suavizado de Dirichlet: un estado sin transiciones salientes (p. ej. visto solo en la última semana) daría 0/0 = NaN
+            A = (xi + 1e-6) / (xi.sum(1, keepdims=True) + K * 1e-6)
             for k in range(K):
                 w = g[:, k]; sw = w.sum() + 1e-12
                 mu[k] = (w[:, None] * Y).sum(0) / sw
@@ -113,9 +116,11 @@ def hmm_fit(Y, K=3, iters=300, restarts=5, seed=7, ridge=1e-4):
             if ll - prev < 1e-7 * abs(ll):
                 break
             prev = ll
-        if best is None or ll > best["ll"]:
+        if np.isfinite(ll) and (best is None or ll > best["ll"]):
             filt = np.exp(la[-1] - _logsumexp(la[-1], axis=0))
             best = {"mu": mu.copy(), "cov": cov.copy(), "A": A.copy(), "pi0": pi0.copy(), "gamma": g.copy(), "xi_T": filt, "ll": float(ll)}
+    if best is None:
+        raise ValueError("hmm_fit: ningún arranque convergió a una verosimilitud finita")
     o = np.argsort(best["mu"][:, 0])
     best["mu"], best["cov"], best["pi0"], best["gamma"], best["xi_T"] = best["mu"][o], best["cov"][o], best["pi0"][o], best["gamma"][:, o], best["xi_T"][o]
     best["A"] = best["A"][np.ix_(o, o)]
@@ -146,15 +151,28 @@ def regime_class_stats(gamma, rets, pi_star, shrink_drift=0.5):
     ok = np.isfinite(r)
     g, r = g[ok], r[ok]
     K = g.shape[1]
-    w = g / (g.sum(0, keepdims=True) + 1e-12)
+    pi_star = np.asarray(pi_star, float)
+    mass = g.sum(0)
+    # un estado con menos de ~10 semanas de masa (un activo joven que no vivió el estrés) no se puede estimar: sin él el peso es
+    # 0/0 y el multiplicador salía 0 (volatilidad nula en estrés); se queda neutro (m = 1, δ = 0, curtosis 0)
+    thin = mass < 10.0
+    w = g / (mass[None, :] + 1e-12)
     m_all = r.mean()
     mk = (w * r[:, None]).sum(0)
-    vk = (w * (r[:, None] - m_all) ** 2).sum(0)
+    # varianza DENTRO del estado (centrada en su media): centrarla en la media global le sumaba (mk − m_all)², que ya entra aparte
+    # como desplazamiento de deriva, y deflactaba la curtosis (una gaussiana pura daba exceso < 0 en el estrés)
+    vk = (w * (r[:, None] - mk[None, :]) ** 2).sum(0)
+    if thin.all():
+        return np.ones(K), np.zeros(K), np.zeros(K)
+    pv = pi_star * (~thin)
+    vk = np.where(thin, float(np.dot(pv, np.where(thin, 0.0, vk)) / max(float(pv.sum()), 1e-18)), vk)   # neutro: m = 1 tras normalizar
     mult = np.sqrt(vk / max(float(np.dot(pi_star, vk)), 1e-18))
-    dmu = shrink_drift * (mk - m_all) * 52.0
-    dmu = dmu - float(np.dot(pi_star, dmu))
+    dmu = np.where(thin, 0.0, shrink_drift * (mk - m_all) * 52.0)
+    dmu = np.where(thin, 0.0, dmu - float(np.dot(pv, dmu) / max(float(pv.sum()), 1e-18)))   # Σπ·δ = 0 con los estados estimados
     kurt = []
     for k in range(K):
+        if thin[k]:
+            kurt.append(0.0); continue
         z = (r - mk[k]) / math.sqrt(max(vk[k], 1e-18))
         m4 = float((w[:, k] * z ** 4).sum()); kurt.append(m4 - 3.0)
     return mult, dmu, np.array(kurt)
@@ -178,6 +196,21 @@ def weighted_corr(X, w):
             ca = (ww * (a - ma) * (b - mb)).sum(); va = (ww * (a - ma) ** 2).sum(); vb = (ww * (b - mb) ** 2).sum()
             C[i, j] = C[j, i] = ca / math.sqrt(max(va * vb, 1e-300))
     return C
+
+
+def nearest_corr(C, eps=1e-6):
+    """Repara una correlación por pares a semidefinida positiva (recorte de eigenvalores + diagonal 1). Con fechas escalonadas cada
+    par usa otra muestra y el conjunto puede no ser una correlación (λmín < 0): la distancia de Mahalanobis daba negativo. Las
+    entradas sin datos (NaN) quedan NaN."""
+    C = np.asarray(C, float)
+    bad = ~np.isfinite(C)
+    A = np.where(bad, 0.0, C); A = (A + A.T) / 2; np.fill_diagonal(A, 1.0)
+    w, V = np.linalg.eigh(A)
+    if w.min() >= eps:
+        return C
+    B = (V * np.maximum(w, eps)) @ V.T
+    d = np.sqrt(np.diag(B)); B = B / np.outer(d, d)
+    return np.where(bad, np.nan, B)
 
 
 # ───────────────────────────── GJR-GARCH(1,1) ─────────────────────────────
@@ -342,8 +375,8 @@ def calibrate_from(raw: dict, until: Optional[str] = None, restarts: int = 5):
     cvol = {c: round(float(np.nanstd(r) * math.sqrt(52)), 5) for c, r in proxies.items() if np.isfinite(r).sum() >= 150}
     names = [c for c in CLASS_PROXY if c in mult]
     Xc = np.column_stack([proxies[c] for c in names])
-    by = [weighted_corr(Xc, gamma[:, k]) for k in range(3)]
-    allc = weighted_corr(Xc, np.ones(len(Xc)))
+    by = [nearest_corr(weighted_corr(Xc, gamma[:, k])) for k in range(3)]
+    allc = nearest_corr(weighted_corr(Xc, np.ones(len(Xc))))
     last = len(dates) - 1
     vix = float(al["^VIX"][last])
     vix_hist = al["^VIX"][np.isfinite(al["^VIX"])]
@@ -518,37 +551,64 @@ def tactical_targets(r, H=H_TAC):
     return vol, dd
 
 
+def _pav_nonincreasing(v):
+    """Regresión isotónica no creciente (pool-adjacent-violators, pesos iguales)."""
+    blocks = []  # [media del bloque, tamaño]
+    for x in v:
+        blocks.append([float(x), 1])
+        while len(blocks) > 1 and blocks[-2][0] < blocks[-1][0]:
+            b, a = blocks.pop(), blocks.pop()
+            n = a[1] + b[1]
+            blocks.append([(a[0] * a[1] + b[0] * b[1]) / n, n])
+    return [m for m, n in blocks for _ in range(n)]
+
+
 def tactical_model(r, vix=None, H=H_TAC, step=5):
     X, names = tactical_features(r, vix)
     vol, dd = tactical_targets(r, H)
-    ok = np.all(np.isfinite(X), 1) & np.isfinite(vol) & np.isfinite(dd)
+    # vol > 1e-6: una ventana sin variación (deuda a tasa fija, emisora ilíquida) daría ln 0 = −∞ y arrastraría todo a NaN
+    ok = np.all(np.isfinite(X), 1) & np.isfinite(vol) & (vol > 1e-6) & np.isfinite(dd)
     idx = np.where(ok)[0][::step]
     if len(idx) < 250:
         return None
     Xs = X[idx]
-    mu, sd = Xs.mean(0), Xs.std(0) + 1e-12
-    Z = (Xs - mu) / sd
     yv, yd = np.log(vol[idx]), dd[idx]
     cut = int(len(idx) * 0.7)
     emb = int(math.ceil(H / step))
     tr, te = np.arange(cut - emb), np.arange(cut, len(idx))
-    # 1) volatilidad: HAR log con Ridge (λ elegido en la prueba) frente a la volatilidad de 63 días como pronóstico ingenuo
+
+    def stdz(rows):  # media y desviación de SOLO esas filas
+        return Xs[rows].mean(0), Xs[rows].std(0) + 1e-12
+    # todo lo que se evalúa fuera de muestra (λ, ajuste, probabilidades) se estandariza y se ajusta con el ENTRENAMIENTO únicamente:
+    # antes la media/desviación salían de todo el conjunto y λ se elegía minimizando el error de la propia prueba (fuga doble)
+    mu_t, sd_t = stdz(tr)
+    Zt = (Xs - mu_t) / sd_t
+    # 1) volatilidad: HAR log con Ridge, λ por validación cronológica DENTRO del entrenamiento (con embargo), frente a la
+    #    volatilidad de 63 días como pronóstico ingenuo
+    n_in = int(len(tr) * 0.7)
+    tr_in, va = np.arange(n_in - emb), np.arange(n_in, len(tr))
+    mu_i, sd_i = stdz(tr_in)
+    Zi = (Xs - mu_i) / sd_i
     best = None
     for lam in (0.1, 1.0, 10.0, 100.0):
-        b = _ridge(Z[tr], yv[tr], lam)
-        mse = float(np.mean((yv[te] - _pred(b, Z[te])) ** 2))
+        b = _ridge(Zi[tr_in], yv[tr_in], lam)
+        mse = float(np.mean((yv[va] - _pred(b, Zi[va])) ** 2))
         if best is None or mse < best[0]:
             best = (mse, lam)
     lam = best[1]
-    bt = _ridge(Z[tr], yv[tr], lam)
-    s2 = float(np.var(yv[tr] - _pred(bt, Z[tr])))
-    f_te = np.exp(_pred(bt, Z[te]) + s2 / 2)
+    bt = _ridge(Zt[tr], yv[tr], lam)
+    s2 = float(np.var(yv[tr] - _pred(bt, Zt[tr])))
+    f_te = np.exp(_pred(bt, Zt[te]) + s2 / 2)
     naive = np.exp(Xs[te, names.index("lnRV63")])
     real = vol[idx][te]
 
     def qlike(s, f):
+        s, f = np.maximum(s, 1e-6), np.maximum(f, 1e-6)
         return float(np.mean((s * s) / (f * f) - np.log((s * s) / (f * f)) - 1))
     q_har, q_naive = qlike(real, f_te), qlike(real, naive)
+    # producción ("hoy"): se reajusta con TODOS los datos, que es lo que sí se puede usar para pronosticar lo que viene
+    mu, sd = stdz(np.arange(len(idx)))
+    Z = (Xs - mu) / sd
     b_all = _ridge(Z, yv, lam)
     s2a = float(np.var(yv - _pred(b_all, Z)))
     znow = (X[-1] - mu) / sd
@@ -570,8 +630,8 @@ def tactical_model(r, vix=None, H=H_TAC, step=5):
         yb = (yd > th).astype(float)
         if yb[tr].sum() < 10 or yb[tr].sum() > len(tr) - 10:
             continue
-        bl = _logit_fit(Z[tr], yb[tr])
-        p_te = _sig(bl[0] + Z[te] @ bl[1:])
+        bl = _logit_fit(Zt[tr], yb[tr])
+        p_te = _sig(bl[0] + Zt[te] @ bl[1:])
         base = float(yb[tr].mean())
         bs, bs0 = float(np.mean((p_te - yb[te]) ** 2)), float(np.mean((base - yb[te]) ** 2))
         bss = 1 - bs / bs0 if bs0 > 0 else 0.0
@@ -583,11 +643,19 @@ def tactical_model(r, vix=None, H=H_TAC, step=5):
                                             "brierSkill": round(bss, 3), "ece": round(ece, 3),
                                             # solo se presenta como pronóstico si supera con claridad a la tasa histórica y está calibrado
                                             "useful": bool(bss >= 0.05 and ece <= 0.10)}
-    hist = vol[np.isfinite(vol)]
-    return {"horizonDays": H, "volForecast": None if vol_now is None else round(vol_now, 4), "volHistMedian": round(float(np.median(hist)), 4),
-            "volPercentile": None if vol_now is None else round(float((hist <= vol_now).mean()), 3),
-            "volNow63": round(float(math.exp(X[-1, names.index("lnRV63")])), 4),
-            "qlike": {"har": round(q_har, 4), "naive63": round(q_naive, 4), "gain": round(1 - q_har / q_naive, 3) if q_naive > 0 else None},
+    # las logísticas son independientes y pueden cruzarse (P(caída > 5 %) < P(caída > 10 %) es imposible): proyección isotónica
+    # (promedio de bloques que violan; PAV) para que la probabilidad no crezca con el umbral
+    ks = sorted((k for k in probs if probs[k]["p"] is not None), key=int)
+    for k, v in zip(ks, _pav_nonincreasing([probs[k]["p"] for k in ks])):
+        probs[k]["p"] = round(v, 4)
+    hist = vol[np.isfinite(vol) & (vol > 1e-6)]
+
+    def rnd(x, nd):  # un número no finito rompería el JSON de la respuesta (Starlette lanza ValueError → HTTP 500)
+        return None if x is None or not math.isfinite(x) else round(x, nd)
+    return {"horizonDays": H, "volForecast": rnd(vol_now, 4), "volHistMedian": rnd(float(np.median(hist)), 4),
+            "volPercentile": None if vol_now is None else rnd(float((hist <= vol_now).mean()), 3),
+            "volNow63": rnd(float(math.exp(X[-1, names.index("lnRV63")])), 4),
+            "qlike": {"har": rnd(q_har, 4), "naive63": rnd(q_naive, 4), "gain": rnd(1 - q_har / q_naive, 3) if q_naive > 0 else None},
             "ddQuantiles": {k: round(v, 4) for k, v in qs.items()}, "pDrawdown": probs, "ridgeLambda": lam,
             "nTrain": int(len(tr)), "nTest": int(len(te)), "features": names}
 
@@ -702,7 +770,10 @@ def bl_posterior(Pi, Sigma, P, Qv, conf, tau):
     """Black-Litterman en forma de Woodbury (solo invierte K×K): μ = Π + τΣPᵀ(τPΣPᵀ + Ω)⁻¹(Q − PΠ), con
     Ω_jj = (1 − c_j)/c_j · τ(PΣPᵀ)_jj (Idzorek). Igual que el espejo en JS (CampoQuant.blWoodbury); aquí para probarlo."""
     Pi, S, P, Qv, c = (np.asarray(x, float) for x in (Pi, Sigma, P, Qv, conf))
+    c = np.clip(c, 0.01, 0.99)   # con c = 1 Ω = 0 y dos vistas que se contradicen (o se repiten) dejan la matriz singular
     PS = P @ S
     A = tau * PS @ P.T
     Om = np.diag((1 - c) / c * np.diag(A))
-    return Pi + tau * S @ P.T @ np.linalg.solve(A + Om, Qv - P @ Pi)
+    M = A + Om
+    M = M + np.eye(len(M)) * 1e-12   # una vista sobre un activo sin varianza (A_jj = 0) no debe borrar las demás
+    return Pi + tau * S @ P.T @ np.linalg.solve(M, Qv - P @ Pi)

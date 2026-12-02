@@ -1,10 +1,17 @@
 /* Backtest fuera de muestra del motor cuantitativo (blueprint §5) — paso 2.
-   Corre el MISMO núcleo del navegador (campo/quant-core.js) en cada origen trimestral 2016–2025 con dos motores:
+   Corre el MISMO núcleo del navegador (campo/quant-core.js) en cada origen trimestral 2016–2025 con cuatro motores:
      v1     — choques normales con la covarianza del último año en pesos (lo que hacía la app);
-     regime — régimen de 3 estados + GJR-GARCH + cópula t + activos nativos y USD/MXN como factor, calibrado SOLO con el pasado.
-   Ambos con la MISMA deriva (prior de largo plazo por clase): se compara el modelo de RIESGO, no una apuesta de rendimiento.
-   4 portafolios en pesos; horizontes de 1, 3 y 12 meses; métricas: PIT (Kolmogorov-Smirnov), Kupiec (VaR 95 %),
-   Christoffersen (independencia de las violaciones), pérdida pinball por cuantil y CRPS. Escribe docs/quant-backtest.md.
+     v1-5y  — lo mismo con la covarianza de 5 años: es la línea base justa del motor de regímenes, que usa volatilidad de 5 años
+              (comparar regime contra v1 mezclaba "regímenes + GARCH" con "5 años en vez de 1");
+     regime — réplica simplificada del motor de regímenes (GJR-GARCH, cópula t, activos nativos + USD/MXN, UIP completa);
+     prod   — el motor de PRODUCCIÓN: el pf-model.js real (toRegime/mcBundle) con paridad descubierta amortiguada, reversión a la
+              paridad de poder de compra, incertidumbre de la deriva y volatilidades/correlaciones de 5 años de la calibración.
+   Todos con la MISMA deriva (prior de largo plazo por clase): se compara el modelo de RIESGO, no una apuesta de rendimiento.
+   4 portafolios en pesos; horizontes de 1, 3 y 12 meses. Los 4 portafolios comparten las MISMAS fechas y están muy correlacionados,
+   así que NO son 136 observaciones independientes: las pruebas de calibración (PIT, Kupiec, Christoffersen) se hacen por portafolio
+   (Bonferroni) y la de cobertura también por conglomerados de origen; las comparaciones de pérdida (CRPS, colas) son Diebold-Mariano
+   sobre el diferencial promedio por origen, con varianza HAC (Newey-West; a 12 meses los pronósticos se traslapan). Escribe
+   docs/quant-backtest.md.
        uv run python tests/quant_backtest/build.py && node tests/quant_backtest/run.js */
 'use strict';
 const fs = require('fs'), path = require('path');
@@ -65,6 +72,12 @@ function bundles(port, cal, o) {
   const R = new Float64Array(k * k); for (let i = 0; i < k; i++) for (let j = 0; j < k; j++) R[i * k + j] = i === j ? 1 : sig[i] > 1e-4 && sig[j] > 1e-4 ? C[i * k + j] / (sig[i] * sig[j]) : 0;
   const mu = Float64Array.from(E.map((e, i) => (Math.log(1 + e) - sig[i] * sig[i] / 2) / 12));
   const v1 = baseBundle(tk, w, sig, Q.chol(C, k), Q.chol(Q.nearCorr(R, k), k), mu);
+  /* v1-5y: la misma receta con la covarianza de hasta 5 años (1 260 días; menos si algún activo no tiene tanta historia) */
+  const n5 = Math.max(252, Math.min(1260, ...tk.filter(t => t !== 'CETES').map(t => histDays(t, o) - 2)));
+  const X5 = tk.map(t => dailyBase(t, o, n5)), C5 = cov(X5), sig5 = new Float64Array(k), R5 = new Float64Array(k * k);
+  for (let i = 0; i < k; i++) sig5[i] = Math.sqrt(Math.max(C5[i * k + i], 1e-12));
+  for (let i = 0; i < k; i++) for (let j = 0; j < k; j++) R5[i * k + j] = i === j ? 1 : sig5[i] > 1e-4 && sig5[j] > 1e-4 ? C5[i * k + j] / (sig5[i] * sig5[j]) : 0;
+  const v1y5 = baseBundle(tk, w, sig5, Q.chol(C5, k), Q.chol(Q.nearCorr(R5, k), k), Float64Array.from(E.map((e, i) => (Math.log(1 + e) - sig5[i] * sig5[i] / 2) / 12)));
   /* régimen: nativo + USD/MXN (paridad descubierta COMPLETA: misma deriva en pesos que v1) */
   const Rg = cal.regime, A = cal.assets, fxOf = tk.map(t => t !== 'CETES' && (D.ccy[t] || 'USD') === 'USD' ? 0 : -1), nF = fxOf.some(x => x === 0) ? 1 : 0, d = k + nF, SUB = 4;
   const fx = fxDaily(o, 252), Xn = X.map((x, i) => fxOf[i] === 0 ? x.map((r, t) => r - fx[t]) : x), all = nF ? Xn.concat([fx]) : Xn, Cn = cov(all);
@@ -88,7 +101,46 @@ function bundles(port, cal, o) {
   const rg = Object.assign(baseBundle(tk, w, Float64Array.from(sd.subarray(0, k)), v1.L, v1.Lpu, new Float64Array(k)), {
     mode: 'regime', d, dA: d, nF, sub: SUB, nC: d, cls: Int16Array.from({ length: d }, (_, j) => j), mult, dmu, vq, msub, Lr, nu: Rg.nuWeekly.map(x => Math.max(4.5, Math.min(60, x))), tCap: 3,
     garch: true, ga, gg, gb, h0, Pm, xi: Float64Array.from(Rg.probs), fxOf: Int16Array.from(fxOf), fxLam: Float64Array.from(nF ? [Math.log(1 + uip) / 12] : []), kap: new Float64Array(nF), dTheta: new Float64Array(nF), gap0: new Float64Array(nF), hedged: false, hedgeDrift: new Float64Array(nF), ou: null });
-  return { v1, regime: rg, w: port };
+  return { v1, 'v1-5y': v1y5, regime: rg, w: port, spec: { tk, w, X, C, sig, R, E } };
+}
+function histDays(sym, end) { /* días hábiles de historia de un activo hasta end */
+  const i1 = grid.findIndex(d => d > end) - 1, i0 = grid.findIndex(d => d >= P[sym].d[0]); return i1 - Math.max(0, i0);
+}
+
+/* ---------- motor de producción: el pf-model.js REAL ---------- */
+const vm = require('vm');
+const PF_SRC = fs.readFileSync(path.join(__dirname, '..', '..', 'campo', 'pf-model.js'), 'utf8');
+function weeklyCorr(syms, o) { /* correlación de 5 años semanales, en la moneda de cada activo (lo que entrega /api/quant/portfolio-inputs) */
+  const i1 = grid.findIndex(d => d > o) - 1, ds = []; for (let q = 0; q <= 260 && i1 - 5 * q >= 0; q++) ds.unshift(grid[i1 - 5 * q]);
+  const R = syms.map(s => { const out = []; for (let t = 1; t < ds.length; t++) { const a = at(s, ds[t - 1]), b = at(s, ds[t]); out.push(a && b ? Math.log(b / a) : NaN); } return out; });
+  return syms.map((a, i) => syms.map((b, j) => {
+    if (i === j) return 1; let n = 0, sa = 0, sb = 0, saa = 0, sbb = 0, sab = 0;
+    for (let t = 0; t < R[i].length; t++) { const x = R[i][t], y = R[j][t]; if (isFinite(x) && isFinite(y)) { n++; sa += x; sb += y; saa += x * x; sbb += y * y; sab += x * y; } }
+    if (n < 60) return null; const c = sab / n - sa * sb / n / n, va = saa / n - sa * sa / n / n, vb = sbb / n - sb * sb / n / n; return va > 0 && vb > 0 ? c / Math.sqrt(va * vb) : null;
+  }));
+}
+async function prodBundle(B, cal, o) {
+  const { tk, w, X, C, sig, E } = B.spec, k = tk.length;
+  const i1 = grid.findIndex(d => d > o) - 1, ds = grid.slice(i1 - 251, i1 + 1), fxLvl = ds.map(d => at('MXN=X', d));   /* 252 fechas: t = 0…251 */
+  const T = { base: 'MXN', rates: c => c === 'MXN' ? { rf: RF_MXN, infl: 0.04, rfName: '', inflName: '' } : { rf: RF_USD, infl: 0.025 },
+    rate: (c, t) => c === 'MXN' ? 1 : fxLvl[t == null ? 251 : Math.min(251, t)] };
+  const syms = tk.filter(t => t !== 'CETES').concat(['MXN=X']), corrM = weeklyCorr(syms, o);
+  const win = { PORTIFY_DEMO: {}, CampoTracker: T, CampoPfResumen: { calc: {} }, CampoQuant: Q, addEventListener() { },
+    CAMPO_REAL: { demo: true, quant: {
+      regime: () => Promise.resolve({ ready: true, regime: cal.regime, asOf: o }),
+      inputs: () => Promise.resolve({ assets: Object.fromEntries(syms.map(s => [s, cal.assets[s] ? Object.assign({ weeks: 260 }, cal.assets[s]) : null])), names: syms, corr: corrM }) } } };
+  const ctx = vm.createContext({ window: win, console, Math, Float64Array, Int16Array, Int8Array, Uint8Array, Float32Array, Object, Array, JSON, Promise, setTimeout, CustomEvent: function () { } });
+  vm.runInContext(PF_SRC, ctx, { filename: 'pf-model.js' });
+  const M = win.CampoModel, R = []; for (let i = 0; i < k; i++) { R.push([]); for (let j = 0; j < k; j++) R[i].push(B.spec.R[i * k + j]); }
+  const ch = Q.chol(C, k), cholRows = []; for (let i = 0; i < k; i++) cholRows.push(Float64Array.from(ch.slice(i * k, i * k + k)));
+  const inp = { id: 'bt|' + o + '|' + tk.join(), k, Y: 1, value: 1, X: X.map(x => Float64Array.from(x)), cov: R.map((row, i) => row.map((_, j) => C[i * k + j])), corr: R, chol: cholRows,
+    assets: tk.map((t, i) => { const usd = t !== 'CETES' && (D.ccy[t] || 'USD') === 'USD', ccy = usd ? 'USD' : 'MXN';
+      return { ticker: t, name: t, ck: t === 'CETES' ? 'debt' : (D.classes[t] || 'gold'), clsName: '', ccy, lc: ccy, mv: w[i], basis: w[i], w: w[i], sigma: sig[i], beta: 1, er: E[i], prior: E[i],
+        muS: X[i].reduce((a, b) => a + b, 0) / X[i].length * 252, muP: Math.log(1 + E[i]) - sig[i] * sig[i] / 2 }; }) };
+  await M.quantLoad(inp);
+  const Pm = M.mcBundle(inp, { dist: 'regime', years: 1, n: N, seed: 12345, real: false, drift: 'prior', paramUnc: true, rebalance: 'none', fee: 0, tradeCost: 0, mode: 'accumulate', monthly: 0, fx: 'unhedged', samples: 0, dens: false });
+  if (Pm.mode !== 'regime') throw new Error('prod no entró en modo regime (' + o + '): el backtest estaría midiendo v1');
+  return Pm;
 }
 
 /* ---------- métricas ---------- */
@@ -109,49 +161,91 @@ function christoffersen(seqs) { /* suma de las transiciones de cada portafolio *
   const lr = Math.max(0, -2 * (L0 - L1)); return { lr, p: chi1P(lr), n11 };
 }
 
-/* ---------- corrida ---------- */
-const ENG = ['v1', 'regime'], acc = {};
-ENG.forEach(e => HZ.forEach(h => { acc[e + h] = { pit: [], viol: {}, pin: TAUS.map(() => 0), crps: 0, n: 0 }; }));
-const lastDate = grid[grid.length - 1];
-let t0 = Date.now(), nf = 0;
-for (const cal of D.calibrations) {
-  const o = cal.origin;
-  for (const name in PORTS) {
-    const B = bundles(PORTS[name], cal, o); if (!B) continue;
-    for (const e of ENG) {
-      const R = Q.simulate(B[e]), M1 = 13;
-      for (const h of HZ) {
-        if (addMonths(o, h) > lastDate) continue;
-        const y = realized(B.w, o, h), xs = new Float64Array(R.n); for (let p = 0; p < R.n; p++) xs[p] = R.vals[p * M1 + h] - 1; xs.sort();
-        const a = acc[e + h]; let below = 0; for (let p = 0; p < xs.length; p++) if (xs[p] <= y) below++; a.pit.push((below + 0.5) / (xs.length + 1));
-        const q05 = xs[Math.floor(0.05 * (xs.length - 1))]; (a.viol[name] = a.viol[name] || []).push(y < q05 ? 1 : 0);
-        TAUS.forEach((t, i) => { a.pin[i] += pinball(xs[Math.round(t * (xs.length - 1))], y, t); });
-        a.crps += crps(xs, y); a.n++;
-      }
-    }
-    nf++;
-  }
+/* ---------- comparaciones: Diebold-Mariano con varianza HAC ---------- */
+const mean = a => a.reduce((x, y) => x + y, 0) / Math.max(1, a.length);
+function dm(d, lag) { /* H0: el diferencial promedio es 0; Newey-West (Bartlett) con `lag` rezagos; p de dos colas (normal asintótica) */
+  const G = d.length, m = mean(d); let v = 0;
+  for (let l = -lag; l <= lag; l++) { let c = 0; for (let t = Math.abs(l); t < G; t++) c += (d[t] - m) * (d[t - Math.abs(l)] - m); v += (1 - Math.abs(l) / (lag + 1)) * c / G; }
+  const z = m / Math.sqrt(Math.max(v, 1e-300) / G); return { mean: m, z, p: chi1P(z * z), G };
 }
-const res = {}; ENG.forEach(e => HZ.forEach(h => { const a = acc[e + h], v = [].concat(...Object.values(a.viol)); res[e + h] = { n: a.n, ks: ksP(a.pit), kup: kupiec(v, 0.05), chr: christoffersen(Object.values(a.viol)), pin: a.pin.map(x => x / a.n), crps: a.crps / a.n }; }));
 
-/* ---------- informe ---------- */
-const f = (x, d = 3) => x == null || !isFinite(x) ? '—' : x.toFixed(d), pc = x => (x * 100).toFixed(1) + ' %';
-let md = '# Backtest fuera de muestra del motor cuantitativo\n\n';
-md += `Generado por \`tests/quant_backtest/run.js\` el ${new Date().toISOString().slice(0, 10)} con datos de Yahoo al ${lastDate} (calibraciones de \`build.py\` del ${D.built}). ` +
-  `${D.calibrations.length} orígenes trimestrales (${D.calibrations[0].origin} a ${D.calibrations[D.calibrations.length - 1].origin}), 4 portafolios en pesos, ${N} trayectorias por pronóstico, ${nf} pares origen-portafolio. ` +
-  'Mismo núcleo que el navegador (`campo/quant-core.js`). Ambos motores con la MISMA deriva (prior por clase, paridad descubierta completa): se compara el modelo de riesgo. ' +
-  'Cada calibración usa solo datos hasta su origen (HMM, multiplicadores, correlaciones por régimen y GJR-GARCH de 5 años). Cetes como tasa fija de 6.5 % (sin token de Banxico al construir).\n\n';
-md += '| Horizonte | Motor | n | PIT KS (p) | Violaciones VaR 95 % | Kupiec p | Christoffersen p | Pinball τ=5 % | τ=10 % | τ=50 % | τ=90 % | τ=95 % | CRPS |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|\n';
-HZ.forEach(h => ENG.forEach(e => { const r = res[e + h]; md += `| ${h} M | ${e} | ${r.n} | ${f(r.ks.D)} (${f(r.ks.p)}) | ${pc(r.kup.rate)} | ${f(r.kup.p)} | ${f(r.chr.p)} | ${r.pin.map(x => f(x * 100, 3)).join(' | ')} | ${f(r.crps * 100, 3)} |\n`; }));
-md += '\nPinball y CRPS en puntos porcentuales de rendimiento (menor es mejor).\n\n## Criterios del blueprint\n\n| Criterio | Meta | Resultado |\n|---|---|---|\n';
-HZ.forEach(h => {
-  const a = res['v1' + h], b = res['regime' + h], css = 1 - b.crps / a.crps, tail = 1 - (b.pin[0] + b.pin[1]) / (a.pin[0] + a.pin[1]);
-  md += `| CRPSS ${h} M | > 0 | ${f(css)} ${css > 0 ? '✔' : '✘'} |\n`;
-  md += `| Pinball en colas (τ 5 y 10 %) ${h} M | reducción ≥ 10 % | ${pc(tail)} ${tail >= 0.10 ? '✔' : '✘'} |\n`;
-  md += `| Kupiec ${h} M (régimen) | p > 0.05 y error de cobertura < v1 | p ${f(b.kup.p)}; error ${pc(Math.abs(b.kup.rate - 0.05))} vs ${pc(Math.abs(a.kup.rate - 0.05))} ${b.kup.p > 0.05 && Math.abs(b.kup.rate - 0.05) < Math.abs(a.kup.rate - 0.05) ? '✔' : '✘'} |\n`;
-  md += `| PIT uniforme ${h} M (régimen) | KS p > 0.05 | ${f(b.ks.p)} ${b.ks.p > 0.05 ? '✔' : '✘'} |\n`;
-  if (h < 12) md += `| Christoffersen ${h} M (régimen) | p > 0.05 | ${f(b.chr.p)} ${b.chr.p > 0.05 ? '✔' : '✘'} |\n`;
-});
-md += '\nCon orígenes trimestrales, los horizontes de 1 y 3 meses no se traslapan; a 12 meses sí (4 pronósticos comparten cada año), así que sus pruebas de independencia y de cobertura no son válidas como tales y no se reportan como criterio. Las pruebas de QLIKE (HAR-RV) y Brier/ECE (probabilidad de caída) están en la respuesta de `/api/quant/vol-forecast` de cada portafolio; HRP walk-forward queda pendiente.\n';
-const out = path.join(__dirname, '..', '..', 'docs', 'quant-backtest.md'); fs.writeFileSync(out, md);
-console.log(md); console.log('segundos', ((Date.now() - t0) / 1000).toFixed(1));
+/* ---------- corrida ---------- */
+const ENG = ['v1', 'v1-5y', 'regime', 'prod'], NAMES = Object.keys(PORTS), REC = {};   /* REC[motor+h] = [{ oi, name, pit, viol, pin[], crps }], mismo orden en todos los motores */
+ENG.forEach(e => HZ.forEach(h => { REC[e + h] = []; }));
+const lastDate = grid[grid.length - 1];
+const t0 = Date.now(); let nf = 0;
+
+function stats(e, h) {
+  const rs = REC[e + h], per = NAMES.map(n => { const a = rs.filter(r => r.name === n); return { n: a.length, ks: ksP(a.map(r => r.pit)), kup: kupiec(a.map(r => r.viol), 0.05), chr: christoffersen([a.map(r => r.viol)]), rate: mean(a.map(r => r.viol)) }; });
+  const byO = {}; rs.forEach(r => { (byO[r.oi] = byO[r.oi] || []).push(r.viol); });
+  const cl = Object.values(byO).map(mean), G = cl.length, rate = mean(cl), sd = Math.sqrt(cl.reduce((a, x) => a + (x - rate) * (x - rate), 0) / (G - 1)), z = (rate - 0.05) / (sd / Math.sqrt(G));
+  return { n: rs.length, per, rate, cl: { G, z, p: chi1P(z * z) }, pin: TAUS.map((_, i) => mean(rs.map(r => r.pin[i]))), crps: mean(rs.map(r => r.crps)),
+    minKs: Math.min(...per.map(x => x.ks.p)), minChr: Math.min(...per.map(x => x.chr.p)) };
+}
+function cmp(e, b, h, f) { /* diferencial por origen (promedio sobre portafolios) de la pérdida de b menos la de e: > 0 = e mejor */
+  const m = {}; REC[e + h].forEach((r, i) => { (m[r.oi] = m[r.oi] || []).push(f(REC[b + h][i]) - f(r)); });
+  const d = Object.keys(m).sort((x, y) => x - y).map(k => mean(m[k])), lb = mean(REC[b + h].map(f));
+  return Object.assign(dm(d, h === 12 ? 3 : 0), { rel: mean(d) / lb });   /* a 12 meses se traslapan 3 orígenes previos */
+}
+
+function informe(res) {
+  const f = (x, d = 3) => x == null || !isFinite(x) ? '—' : x.toFixed(d), pc = x => (x * 100).toFixed(1) + ' %', MARK = ok => ok ? '✔' : '✘';
+  let md = '# Backtest fuera de muestra del motor cuantitativo\n\n';
+  md += `Generado por \`tests/quant_backtest/run.js\` el ${new Date().toISOString().slice(0, 10)} con datos de Yahoo al ${lastDate} (calibraciones de \`build.py\` del ${D.built}). ` +
+    `${D.calibrations.length} orígenes trimestrales (${D.calibrations[0].origin} a ${D.calibrations[D.calibrations.length - 1].origin}), ${NAMES.length} portafolios en pesos, ${N} trayectorias por pronóstico, ${nf} pares origen-portafolio. ` +
+    'Mismo núcleo que el navegador (`campo/quant-core.js`). Todos los motores con la MISMA deriva (prior por clase): se compara el modelo de riesgo. ' +
+    'Cada calibración usa solo datos hasta su origen (HMM, multiplicadores, correlaciones por régimen y GJR-GARCH de 5 años).\n\n' +
+    '**Motores.** `v1`: choques normales con la covarianza del último año (lo que hacía la app). `v1-5y`: igual, con 5 años de historia — es la línea base del motor de regímenes, que usa volatilidad de 5 años. ' +
+    '`regime`: réplica simplificada del motor de regímenes (GJR-GARCH, t, activos nativos + USD/MXN, paridad descubierta completa). ' +
+    '`prod`: el `pf-model.js` real (toRegime/mcBundle): paridad descubierta amortiguada, reversión a la paridad de poder de compra, incertidumbre de la deriva y volatilidades/correlaciones de 5 años semanales.\n\n' +
+    '**Metodología.** Los 4 portafolios comparten las mismas fechas y están muy correlacionados: no son 136 observaciones independientes. Las pruebas de calibración se hacen **por portafolio** (n ≈ 34; umbral de Bonferroni 0.05/4 = 0.0125); la cobertura del VaR 95 % también por **conglomerados de origen** (la tasa de violación de cada origen es el promedio de sus portafolios; z con la dispersión entre orígenes). ' +
+    'Las comparaciones de pérdida (CRPS, pinball de colas) son **Diebold-Mariano** sobre el diferencial promedio por origen, con varianza HAC (Newey-West; a 12 meses se traslapan 3 orígenes previos).\n\n' +
+    '**Límites.** Cetes como tasa fija de 6.5 % (sin token de Banxico al construir: no hay historia de tasas ni de inflación); `prod` corre sin inflación de Ornstein-Uhlenbeck (necesita Banxico) y con la covarianza muestral de un año en lugar de la encogida del libro de movimientos; el oro no tiene clase de régimen.\n\n';
+  md += '## Pérdidas (promedio de todos los pares; puntos porcentuales, menor es mejor)\n\n| Horizonte | Motor | n | Pinball τ=5 % | τ=10 % | τ=50 % | τ=90 % | τ=95 % | CRPS |\n|---|---|---|---|---|---|---|---|---|\n';
+  HZ.forEach(h => ENG.forEach(e => { const r = res[e + h]; md += `| ${h} M | ${e} | ${r.n} | ${r.pin.map(x => f(x * 100, 3)).join(' | ')} | ${f(r.crps * 100, 3)} |\n`; }));
+  md += '\n## Calibración por portafolio\n\nCada celda lista los 4 portafolios en este orden: ' + NAMES.join(' · ') + '. Violaciones = tasa de pérdidas peores que el VaR 95 % del motor (meta 5 %). «Conglomerados» = tasa por origen y p (z).\n\n' +
+    '| Horizonte | Motor | Violaciones VaR 95 % | Conglomerados (p) | PIT KS p | Kupiec p | Christoffersen p |\n|---|---|---|---|---|---|---|\n';
+  HZ.forEach(h => ENG.forEach(e => { const r = res[e + h]; md += `| ${h} M | ${e} | ${r.per.map(x => pc(x.rate)).join(' · ')} | ${pc(r.rate)} (${f(r.cl.p)}) | ${r.per.map(x => f(x.ks.p, 2)).join(' · ')} | ${r.per.map(x => f(x.kup.p, 2)).join(' · ')} | ${h === 12 ? 'n/a (traslape)' : r.per.map(x => f(x.chr.p, 2)).join(' · ')} |\n`; }));
+  md += '\n## Comparaciones Diebold-Mariano (mejora relativa de la pérdida; p HAC de dos colas)\n\n| Horizonte | Motor vs línea base | CRPS | p | Colas (pinball τ 5 + 10 %) | p |\n|---|---|---|---|---|---|\n';
+  const cmps = {};
+  HZ.forEach(h => ['regime', 'prod'].forEach(e => ['v1-5y', 'v1'].forEach(b => {
+    const c = cmps[e + b + h] = { crps: cmp(e, b, h, r => r.crps), tail: cmp(e, b, h, r => r.pin[0] + r.pin[1]) };
+    md += `| ${h} M | ${e} vs ${b} | ${pc(c.crps.rel)} | ${f(c.crps.p)} | ${pc(c.tail.rel)} | ${f(c.tail.p)} |\n`; })));
+  md += '\n## Criterios del blueprint (línea base: `v1-5y`)\n\n| Criterio | Meta | regime | prod |\n|---|---|---|---|\n';
+  let pass = 0, tot = 0;
+  const row = (name, goal, fn) => { const cells = ['regime', 'prod'].map(e => { const [txt, ok] = fn(e); tot++; if (ok) pass++; return `${txt} ${MARK(ok)}`; }); md += `| ${name} | ${goal} | ${cells.join(' | ')} |\n`; };
+  HZ.forEach(h => {
+    row(`CRPS ${h} M`, 'mejora > 0 con p < 0.10', e => { const c = cmps[e + 'v1-5y' + h].crps; return [`${pc(c.rel)} (p ${f(c.p, 2)})`, c.rel > 0 && c.p < 0.10]; });
+    row(`Pinball en colas ${h} M`, 'reducción ≥ 10 %', e => { const c = cmps[e + 'v1-5y' + h].tail; return [`${pc(c.rel)} (p ${f(c.p, 2)})`, c.rel >= 0.10]; });
+    row(`Cobertura VaR 95 % ${h} M`, 'conglomerados p > 0.05 y error < v1-5y', e => { const a = res[e + h], b = res['v1-5y' + h], er = Math.abs(a.rate - 0.05), eb = Math.abs(b.rate - 0.05); return [`p ${f(a.cl.p, 2)}; error ${pc(er)} vs ${pc(eb)}`, a.cl.p > 0.05 && er < eb]; });
+    row(`PIT uniforme ${h} M`, 'KS p > 0.0125 en cada portafolio', e => { const a = res[e + h]; return [`mín p ${f(a.minKs, 3)}`, a.minKs > 0.0125]; });
+    if (h < 12) row(`Christoffersen ${h} M`, 'p > 0.0125 en cada portafolio', e => { const a = res[e + h]; return [`mín p ${f(a.minChr, 3)}`, a.minChr > 0.0125]; });
+  });
+  md += `\nCriterios cumplidos: ${pass} de ${tot} (regime y prod cuentan por separado). Con orígenes trimestrales los horizontes de 1 y 3 meses no se traslapan; a 12 meses sí (4 pronósticos comparten cada año): la independencia de las violaciones no se prueba a ese plazo y la varianza de las diferencias de pérdida es HAC. ` +
+    'Las pruebas de QLIKE (HAR-RV) y Brier/ECE (probabilidad de caída) están en la respuesta de `/api/quant/vol-forecast` de cada portafolio; HRP walk-forward queda pendiente.\n';
+  const out = path.join(__dirname, '..', '..', 'docs', 'quant-backtest.md'); fs.writeFileSync(out, md);
+  console.log(md); console.log('segundos', ((Date.now() - t0) / 1000).toFixed(1));
+}
+
+(async () => {
+  for (let oi = 0; oi < D.calibrations.length; oi++) {
+    const cal = D.calibrations[oi], o = cal.origin;
+    for (const name of NAMES) {
+      const B = bundles(PORTS[name], cal, o); if (!B) continue;
+      B.prod = await prodBundle(B, cal, o);
+      for (const e of ENG) {
+        const R = Q.simulate(B[e]), M1 = 13;
+        for (const h of HZ) {
+          if (addMonths(o, h) > lastDate) continue;
+          const y = realized(B.w, o, h), xs = new Float64Array(R.n); for (let p = 0; p < R.n; p++) xs[p] = R.vals[p * M1 + h] - 1; xs.sort();
+          let below = 0; for (let p = 0; p < xs.length; p++) if (xs[p] <= y) below++;
+          REC[e + h].push({ oi, name, pit: (below + 0.5) / (xs.length + 1), viol: y < xs[Math.floor(0.05 * (xs.length - 1))] ? 1 : 0,
+            pin: TAUS.map(t => pinball(xs[Math.round(t * (xs.length - 1))], y, t)), crps: crps(xs, y) });
+        }
+      }
+      nf++;
+    }
+  }
+  const res = {}; ENG.forEach(e => HZ.forEach(h => { res[e + h] = stats(e, h); }));
+  informe(res);
+})().catch(e => { console.error(e); process.exit(1); });

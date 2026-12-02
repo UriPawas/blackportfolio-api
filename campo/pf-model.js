@@ -404,7 +404,7 @@
       real: o.real == null ? MC_DEF.real : !!o.real, PiFix: PiFix, infl: infl, goal: +o.goal || 0, samples: o.samples == null ? 18 : o.samples, dens: o.dens !== false,
       keepG: wd > 0, swrQ: wd > 0 ? [0.9, 0.95] : null, trackA: !!o.trackA, trackB: !!o.trackB,
       drift: drift, driftWeightSample: ws, paramUnc: o.paramUnc !== false, feeY: o.fee || 0 };
-    if (o.views && o.views.length) applyViews(P, inp, o.views);
+    if (o.views && o.views.length) applyViews(P, inp, o.views, +o.viewMonths || 0);
     return wantReg ? toRegime(P, inp, o) : P;
   }
   /* ---------- hipótesis → vistas de Black-Litterman ----------
@@ -431,30 +431,39 @@
     for (i = 0; i < k; i++) row[i] /= n;
     return { row: row, sign: sg };
   }
-  function applyViews(P, inp, views) {
-    var k = inp.k, Pi = new Float64Array(k), i, rows = [], Qv = [], cf = [];
+  /* viewM: meses que rige la hipótesis (horizon_months del modelo de lenguaje). Antes se descartaba y un choque de 12 meses se aplicaba
+     todo el plazo (30 años). Con viewM < plazo, la deriva de base (P.mu) queda intacta y la diferencia de las vistas (P.dView, log
+     mensual) solo se suma los primeros viewM meses; después el activo vuelve al supuesto de largo plazo. */
+  function applyViews(P, inp, views, viewM) {
+    var k = inp.k, Pi = new Float64Array(k), i, rows = [], Qv = [], cf = [], m0 = P.mu;
     for (i = 0; i < k; i++) Pi[i] = Math.exp(P.mu[i] * 12 + P.sig[i] * P.sig[i] / 2) - 1;
     /* el tipo de cambio no es un portafolio de activos: en la moneda base, una vista sobre él caería sobre las mismas emisoras que
        una vista de sus acciones y Black-Litterman las "promediaría" (y la contagiaría por covarianza a lo que no está en dólares).
        Se aplica como desplazamiento c·δ solo a lo que está en esa moneda — lo mismo que daría una vista sola — y el resto va a BL. */
+    /* fxViewShift: lo que las vistas de tipo de cambio le sumaron a cada activo; con cobertura cambiaria toRegime() lo descuenta */
+    var fvs = new Float64Array(k); P.fxViewShift = fvs;
     views.forEach(function (v) {
       if (!/^factor:/.test(v.target || '') || v.kind === 'relative') return;
       var t = viewRow(inp, v.target); if (!t) return;
       var sh = t.sign * clamp(+v.delta || 0, -0.35, 0.35) * clamp(+v.confidence || 0.5, 0.1, 0.9);
-      for (i = 0; i < k; i++) if (t.row[i] > 0) Pi[i] += sh;
+      for (i = 0; i < k; i++) if (t.row[i] > 0) { Pi[i] += sh; fvs[i] += sh; }
     });
     views.forEach(function (v) {
       if (/^factor:/.test(v.target || '') && v.kind !== 'relative') return;
       var t = viewRow(inp, v.target); if (!t) return;
       var row = Float64Array.from(t.row);
-      if (v.kind === 'relative') { var b = viewRow(inp, v.benchmark); if (!b) return; for (i = 0; i < k; i++) row[i] -= b.row[i]; }
+      /* el benchmark también lleva su signo (en base USD, "el dólar sube" resta a lo que está en pesos): sin él la vista relativa
+         sumaba lo que debía restar */
+      if (v.kind === 'relative') { var b = viewRow(inp, v.benchmark); if (!b) return; for (i = 0; i < k; i++) row[i] -= b.sign * b.row[i]; }
       var pp = 0; for (i = 0; i < k; i++) pp += row[i] * Pi[i];
       rows.push(row); Qv.push(pp + t.sign * clamp(+v.delta || 0, -0.35, 0.35)); cf.push(clamp(+v.confidence || 0.5, 0.1, 0.9));
     });
     var K = rows.length, Pf = new Float64Array(K * k); rows.forEach(function (r, j) { Pf.set(r, j * k); });
     var mu = K ? Q.blWoodbury(Pi, flat(inp.cov), Pf, Qv, cf, 1 / (inp.Y + A.kUnc), k, K) : Pi;
     var m2 = new Float64Array(k); for (i = 0; i < k; i++) m2[i] = (Math.log(Math.max(1e-6, 1 + mu[i])) - P.sig[i] * P.sig[i] / 2) / 12;
-    P.mu = m2; P.muShow = m2; P.views = views.length;
+    P.muShow = m2; P.views = views.length;
+    if (viewM >= 1 && viewM < P.M) { var dv = new Float64Array(k); for (i = 0; i < k; i++) dv[i] = m2[i] - m0[i]; P.dView = dv; P.viewM = Math.round(viewM); }
+    else P.mu = m2;
     return P;
   }
   function blViews(inp, prompt) {
@@ -517,11 +526,14 @@
     var Rg = G.regime, cc = Rg.classCorr || {}, nm = cc.names || [], V = Rg.classVol || {}, MU = Rg.classVolMult || {};
     var ix = CF_CLS.map(function (c) { return nm.indexOf(c); });
     if (ix.some(function (x) { return x < 0; }) || CF_CLS.some(function (c) { return !(V[c] > 0) || !MU[c]; })) return null;
-    var n = CF.length, S = new Float64Array(n * n), i, j;
-    for (i = 0; i < n; i++) for (j = 0; j < n; j++) {
-      var rho = i === j ? 1 : cc.byRegime[2][ix[i]][ix[j]]; if (rho == null) rho = 0;
-      S[i * n + j] = rho * V[CF_CLS[i]] * MU[CF_CLS[i]][2] * V[CF_CLS[j]] * MU[CF_CLS[j]][2] * 0.25; /* un trimestre */
-    }
+    var n = CF.length, S = new Float64Array(n * n), R5 = new Float64Array(n * n), i, j;
+    for (i = 0; i < n; i++) for (j = 0; j < n; j++) { var rho = i === j ? 1 : cc.byRegime[2][ix[i]][ix[j]]; R5[i * n + j] = rho == null ? 0 : rho; }
+    /* correlaciones por pares de muestras distintas pueden no ser una correlación (λmín < 0): xᵀS⁻¹x salía negativo, se recortaba a
+       d = 0 y todo escenario quedaba "menor que las crisis de referencia"; y con S singular el contagio se apagaba en silencio */
+    R5 = Q.nearCorr(R5, n);
+    for (i = 0; i < n; i++) for (j = 0; j < n; j++)
+      S[i * n + j] = R5[i * n + j] * V[CF_CLS[i]] * MU[CF_CLS[i]][2] * V[CF_CLS[j]] * MU[CF_CLS[j]][2] * 0.25; /* un trimestre */
+    for (i = 0; i < n; i++) S[i * n + i] *= 1 + 1e-6; /* tope de estabilidad numérica */
     return S;
   }
   function solveSmall(Mx, b, n) { /* Gauss con pivoteo para n ≤ 5 */
@@ -618,10 +630,19 @@
       var dif = rB.rf - rC[j].rf, carry = (dif > 0 ? 1 : -1) * Math.max(0, Math.abs(dif) - U.carryPremium);
       fxLam[j] = Math.log(1 + U.lambda * carry) / 12; kap[j] = U.pppKappa; dTh[j] = Math.log((1 + rB.infl) / (1 + rC[j].infl)) / 12; hedge[j] = Math.log(1 + dif - HEDGE_COST) / 12;
     }
+    /* con cobertura no hay covarianza con la divisa (el rendimiento en la base es el nativo + el diferencial de tasas): el término
+       exp(−cov) solo existe para que el rendimiento SIN cobertura reproduzca el supuesto, y aplicado a la cobertura inventaba un
+       sesgo de ±1–2 pp al año según el signo de la correlación con la divisa. Tampoco una vista de tipo de cambio mueve lo cubierto. */
+    var hed = o.fx === 'hedged', fvs = P.fxViewShift;
     for (i = 0; i < k; i++) {
-      var a = inp.assets[i], Eb = Math.exp(P.mu[i] * 12 + a.sigma * a.sigma / 2) - 1, En = Eb;
-      if (fxOf[i] >= 0) { var fj = fxOf[i], uipF = (1 + rB.rf) / (1 + rC[fj].rf) - 1, cv = R[i * dA + k + fj] * sd[i] * sd[k + fj]; En = (1 + Eb) / (1 + uipF) * Math.exp(-cv) - 1; }
+      /* con horizonte (P.dView) P.mu es la deriva de BASE, sin vistas: lo que sumó la vista de divisa va dentro de dView */
+      var a = inp.assets[i], Eb = Math.exp(P.mu[i] * 12 + a.sigma * a.sigma / 2) - 1 - (hed && fvs && !P.dView ? fvs[i] : 0), En = Eb;
+      if (fxOf[i] >= 0) { var fj = fxOf[i], uipF = (1 + rB.rf) / (1 + rC[fj].rf) - 1, cv = hed ? 0 : R[i * dA + k + fj] * sd[i] * sd[k + fj]; En = (1 + Eb) / (1 + uipF) * Math.exp(-cv) - 1; }
       msub[i] = lnr(1 + En) / (12 * SUB);
+      if (hed && fvs && P.dView) { /* la parte de la vista que era de divisa no mueve lo cubierto */
+        var eV = Math.exp(P.muShow[i] * 12 + a.sigma * a.sigma / 2) - 1 - fvs[i];
+        P.dView[i] = (lnr(1 + eV) - lnr(1 + Eb)) / 12;
+      }
     }
     var nu = (Rg.nuWeekly || [12, 7, 4.5]).map(function (x) { return clamp(+x || 12, 4.5, 60); });
     var Pm = new Float64Array(9); for (i = 0; i < 3; i++) for (j = 0; j < 3; j++) Pm[i * 3 + j] = Rg.transitionMonthly[i][j];
@@ -637,6 +658,10 @@
   /* supuestos que la pestaña muestra junto al resultado */
   function decorate(r, P, inp) {
     var W = P.W, wst = stats(inp, W);
+    /* el rendimiento esperado del portafolio es el de la deriva QUE SE SIMULÓ (mezcla, prior o muestra, y las vistas de Black-
+       Litterman), no el de las entradas por omisión: la fila "Portafolio" de la tabla quedaba congelada en el supuesto base */
+    var erU = 0, ui; for (ui = 0; ui < W.length; ui++) erU += W[ui] * (Math.exp(P.muShow[ui] * 12 + inp.assets[ui].sigma * inp.assets[ui].sigma / 2) - 1);
+    wst = Object.assign({}, wst, { er: erU, mu: Math.log(1 + erU) - wst.sigma * wst.sigma / 2 });
     r.assumptions = { engine: P.mode, drift: P.drift, driftWeightSample: P.driftWeightSample, dist: P.dist, fee: P.feeY, rebalance: P.reb, tradeCost: P.tc, tax: P.tax, infl: P.infl, rf: A.rf, paramUnc: P.paramUnc,
       er: wst.er, sigma: wst.sigma, mu: wst.mu, weights: Array.prototype.slice.call(W),
       assets: inp.assets.map(function (a, i) { return { ticker: a.ticker, clsName: a.clsName, w: W[i], prior: a.prior, sample: Math.exp(a.muS + a.sigma * a.sigma / 2) - 1, used: Math.exp(P.muShow[i] * 12 + a.sigma * a.sigma / 2) - 1, sigma: a.sigma, sigmaSim: P.sig[i] }; }), regime: P.regimeMeta || null };

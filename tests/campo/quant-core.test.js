@@ -37,6 +37,30 @@ test('t truncada: varianza normalizada a 1 y log E[e^{sZ}] exacto contra Monte C
   assert.ok(tb.kurt > 3.5, 'colas más gruesas que la normal');
 });
 
+test('log-MGF de la t truncada: tabla hasta s² = 4 y cola con la pendiente asintótica, contra la integral exacta', () => {
+  /* antes la tabla llegaba a 0.5 y la cola seguía la última pendiente: ν = 4.5, s² = 1.5 → error −1.12; s² = 3 → −6.37 (e^6.4 ≈ 580×) */
+  function exacto(nu, cap, s2) {
+    const a = nu / 2, lg = Q.lgamma(a), N = 120000, lo = Math.log(1e-6), hi = Math.log(nu * 40 + 400), h = (hi - lo) / N; let m0 = 0, m2 = 0;
+    const pw = new Float64Array(N + 1), S2 = new Float64Array(N + 1);
+    for (let i = 0; i <= N; i++) { const x = lo + i * h, w = Math.exp(x), f = Math.exp(-a * Math.LN2 - lg + (a - 1) * x - w / 2) * w * h * (i === 0 || i === N ? 0.5 : 1); pw[i] = f; S2[i] = Math.min(cap * cap, (nu - 2) / w); m0 += f; m2 += f * S2[i]; }
+    const fz2 = m0 / m2; let e = 0; for (let i = 0; i <= N; i++) e += pw[i] * Math.exp(0.5 * s2 * S2[i] * fz2); return Math.log(e / m0);
+  }
+  for (const nu of [4.5, 5, 9]) {
+    const tb = Q.tTable(nu, 3);
+    /* dentro de la tabla (s² ≤ 4, σ de 200 % en un solo paso) el error es < 0.2 %; s² = 6 queda fuera: la recta asintótica aún no
+       converge del todo (ν = 9: 0.11 en el log) pero ya no es la subestimación de e^−6 de antes */
+    for (const s2 of [0.05, 0.5, 0.9, 1.5, 3, 3.9, 6]) { const ex = exacto(nu, 3, s2), err = Math.abs(Q.lmgf(tb, s2) - ex); assert.ok(err < (s2 > 4 ? 0.15 : 2e-3 * Math.max(1, ex)), 'ν=' + nu + ' s²=' + s2 + ': error ' + err); }
+  }
+});
+
+test('Black-Litterman: una vista sobre un activo sin varianza se descarta sola y no borra las demás', () => {
+  const k = 3, S = Float64Array.from([0.04, 0, 0, 0, 0.09, 0, 0, 0, 0]), Pi = Float64Array.from([0.08, 0.1, 0.05]), tau = 0.03;
+  const dos = Q.blWoodbury(Pi, S, Float64Array.from([1, 0, 0, 0, 0, 1]), [0.02, 0.2], [0.6, 0.6], tau, k, 2);   /* la 2.ª es sobre el activo sin varianza */
+  const sola = Q.blWoodbury(Pi, S, Float64Array.from([1, 0, 0]), [0.02], [0.6], tau, k, 1);
+  assert.ok(Math.abs(sola[0] - Pi[0]) > 1e-4, 'la vista válida sí mueve');
+  for (let i = 0; i < k; i++) assert.ok(Math.abs(dos[i] - sola[i]) < 1e-12, 'activo ' + i + ': ' + dos[i] + ' vs ' + sola[i]);
+});
+
 test('Cholesky reconstruye y nearCorr devuelve una correlación PSD', () => {
   const R = Float64Array.from([1, 0.9, 0.9, 0.9, 1, -0.9, 0.9, -0.9, 1]); /* no PSD */
   const C = Q.nearCorr(R, 3), e = Q.eigSym(C, 3);
@@ -74,6 +98,19 @@ test('HRP: suma 1, respeta el tope y no premia duplicados (VOO ≈ IVV)', () => 
   assert.ok(Math.abs(w[0] - w[1]) < 1e-9, 'gemelos con el mismo peso'); assert.ok(w[3] > w[0] && w[3] > w[2], 'el bono, menos volátil y poco correlacionado, pesa más');
 });
 
+test('HRP con un activo de varianza 0 no pierde capital: suma 1 y respeta el tope', () => {
+  /* sin piso, cvar([0]) = 0 daba w = [1,0,0,0]; el tope dejaba 0.35 y el resto se perdía (Σw = 0.35) */
+  const sig = [0, 0.18, 0.22, 0.50], R = Float64Array.from([1, 0.2, 0.2, 0.2, 0.2, 1, 0.5, 0.3, 0.2, 0.5, 1, 0.3, 0.2, 0.3, 0.3, 1]);
+  const w = Q.hrp(covFrom(sig, R), R, 4, 0.35);
+  assert.ok(Math.abs(w.reduce((a, b) => a + b) - 1) < 1e-9, 'Σw = ' + w.reduce((a, b) => a + b));
+  assert.ok(Math.max(...w) <= 0.35 + 1e-9); assert.ok(w.every(x => x >= 0));
+  /* y la rutina del tope sola: si los demás pesan exactamente 0, el excedente se reparte parejo */
+  const c = Q.capProportional(Float64Array.from([1, 0, 0, 0]), 0.35);
+  assert.ok(Math.abs(c.reduce((a, b) => a + b) - 1) < 1e-9 && Math.max(...c) <= 0.35 + 1e-9, Array.from(c).join());
+  const inf = Q.capProportional(Float64Array.from([0.5, 0.5]), 0.3); /* tope inalcanzable (cap·k < 1): no se inventa nada ni se cuelga */
+  assert.deepEqual(Array.from(inf), [0.3, 0.3]);
+});
+
 test('Monte Carlo v1: E[V_T] = V0·(1+E)^Y (normal, sin costos) y CRN deterministas', () => {
   const P = bundle({ sig: [0.16, 0.25], E: [0.08, 0.10], R: Float64Array.from([1, 0.5, 0.5, 1]), M: 120, n: 20000, reb: 'annual' });
   const a = Q.run(P), b = Q.run(P), Er = 0.5 * 0.08 + 0.5 * 0.10, expect = 100000 * Math.pow(1 + Er, 10);
@@ -104,6 +141,33 @@ test('retiro: ruina absorbente, supervivencia monótona y tasa de retiro segura 
   const chk = Q.run(bundle(Object.assign({ wd: sw[0].monthly }, base)));
   assert.ok(Math.abs(chk.stats.pSurv - 0.9) < 0.01, 'supervivencia ' + chk.stats.pSurv);
   assert.ok(lo.stats.sorr && lo.stats.sorr.badStart <= lo.stats.sorr.rest, 'un mal arranque no mejora la supervivencia');
+});
+
+/* el retiro seguro (libro sombra) debe coincidir con lo que el motor completo da a ese retiro: supervivencia ≈ q */
+function swrVsMotor(o) {
+  const base = Object.assign({ M: 240, n: 3000, V0: 1e6, accM: 0, keepG: true, swrQ: [0.9] }, o);
+  const a = Q.run(bundle(Object.assign({ wd: 3000 }, base)));
+  const w = a.swr[0].monthly, b = Q.run(bundle(Object.assign({}, base, { wd: w, keepG: false, swrQ: null })));
+  return { w, surv: b.stats.pSurv };
+}
+const R2 = Float64Array.from([1, 0.3, 0.3, 1]), CRIPTO = { sig: [0.16, 0.7], E: [0.07, 0.25], R: R2 };
+test('retiro seguro: neto de comisión e ISR (antes el libro sombra usaba el valor bruto)', () => {
+  const r = swrVsMotor(Object.assign({}, CRIPTO, { W: [0.5, 0.5], reb: 'quarterly', tc: 0.01, extra: { tax: true, tcl: Int8Array.from([0, 1]) } }));
+  assert.ok(Math.abs(r.surv - 0.9) < 0.015, 'supervivencia al retiro seguro ' + r.surv);
+});
+test('retiro seguro con "solo con aportes": el libro sombra nunca vendía lo sobreponderado (83.5 % en lugar de 90 %)', () => {
+  const r = swrVsMotor(Object.assign({}, CRIPTO, { W: [0.2, 0.8], reb: 'contrib' }));
+  assert.ok(Math.abs(r.surv - 0.9) < 0.02, 'supervivencia al retiro seguro ' + r.surv);
+});
+test('retiro seguro con Guyton-Klinger: el retiro seguro sube con la regla (antes quedaba congelado)', () => {
+  const o = Object.assign({}, CRIPTO, { W: [0.6, 0.4], reb: 'annual' }), sin = swrVsMotor(o), con = swrVsMotor(Object.assign({ gk: true }, o));
+  assert.ok(con.w > sin.w * 1.3, 'con GK ' + con.w + ' vs sin ' + sin.w);
+  assert.ok(Math.abs(con.surv - 0.9) < 0.015, 'supervivencia con GK ' + con.surv);
+});
+test('retiro seguro con inflación y un retiro de partida que arruina a casi todos: usa el índice de precios de cada mes', () => {
+  /* las trayectorias ya arruinadas no guardaban Π (leía 1): con 4 % de inflación el retiro seguro salía 40 % alto y sobrevivía 64 % */
+  const r = swrVsMotor(Object.assign({}, CRIPTO, { W: [0.5, 0.5], reb: 'none', infl: 0.04, real: true, wd: 9000 }));
+  assert.ok(Math.abs(r.surv - 0.9) < 0.015, 'supervivencia al retiro seguro ' + r.surv);
 });
 
 test('Metas: V_T = A + c·B exacto sin costos (linealidad que usa la pestaña)', () => {
