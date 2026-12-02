@@ -77,7 +77,11 @@
     if (res.invested[M] > hi) hi = res.invested[M];
     var offGoal = goal > 0 && goal > res.pct.p95[M] * 1.5;
     if (goal > 0 && !offGoal && goal * 1.04 > hi) hi = goal * 1.04;
-    var ymax = hi * 1.06, ymin = Math.max(0, lo - 0.08 * (ymax - lo)), st = niceStep(ymax - ymin, 4);
+    var ymax = hi * 1.06, ymin = Math.max(0, lo - 0.08 * (ymax - lo));
+    /* sin capital ni aportaciones (V0 = 0, c = 0) todo es 0: el rango queda de ancho 0, niceStep da 0/0 = NaN y los ejes (y con
+       ellos lerpInto) se llenan de NaN. Un rango mínimo de 4 deja marcas enteras 0…4. */
+    if (!(ymax - ymin > 0)) ymax = ymin + 4;
+    var st = niceStep(ymax - ymin, 4);
     ymax = Math.ceil(ymax / st) * st; ymin = Math.max(0, Math.floor(ymin / st) * st);
     return { ymin: ymin, ymax: ymax, step: st, offGoal: offGoal };
   }

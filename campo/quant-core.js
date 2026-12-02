@@ -143,13 +143,17 @@
   /* Marchenko-Pastur (Laloux et al., 1999; López de Prado, 2020): en una correlación muestral de N series con T observaciones,
      los eigenvalores por debajo de λ+ = σ²(1 + √(N/T))² son indistinguibles de ruido. σ² = 1 − λ₁/N (lo que no explica el modo
      de mercado). Los eigenvalores de ruido se reemplazan por su promedio (la traza sigue siendo N) y la diagonal vuelve a 1.
-     Con N < 5 no se toca: no hay espectro que separar. */
+     Con N < 5 no hay espectro que separar y con T ≤ N la muestral tiene rango ≤ T − 1 (sus eigenvalores nulos salen negativos por
+     redondeo, o muy negativos si los pares tienen muestras distintas): ahí no se recorta por MP, pero SIEMPRE se repara a PSD con
+     piso 1e-6 (nearCorr). Antes esas ramas devolvían C tal cual, y una indefinida (λmín ≈ −0.8) llegaba al Cholesky. */
+  var RMT_FLOOR = 1e-6;
   function rmtClean(C, d, T) {
-    if (d < 5 || !(T > d)) return { C: Float64Array.from(C), nSignal: d, lplus: null };
+    if (d < 5 || !(T > d)) return { C: nearCorr(C, d, RMT_FLOOR), nSignal: d, lplus: null };
     var e = eigSym(C, d), s2 = clamp(1 - e.val[0] / d, 0.05, 1), lp = s2 * Math.pow(1 + Math.sqrt(d / T), 2), j, nN = 0, sN = 0;
     for (j = 0; j < d; j++) if (e.val[j] <= lp) { nN++; sN += e.val[j]; }
-    if (nN < 2) return { C: Float64Array.from(C), nSignal: d - nN, lplus: lp };
-    var val = Float64Array.from(e.val); for (j = 0; j < d; j++) if (e.val[j] <= lp) val[j] = sN / nN;
+    if (nN < 2) return { C: nearCorr(C, d, RMT_FLOOR), nSignal: d - nN, lplus: lp };
+    /* el promedio del ruido puede salir ≤ 0 si la matriz de entrada era indefinida: piso en todos los eigenvalores */
+    var val = Float64Array.from(e.val); for (j = 0; j < d; j++) val[j] = Math.max(e.val[j] <= lp ? sN / nN : e.val[j], RMT_FLOOR);
     var R = recon(e.vec, val, d), dg = new Float64Array(d); for (j = 0; j < d; j++) dg[j] = Math.sqrt(Math.max(R[j * d + j], 1e-300));
     for (var i = 0; i < d; i++) for (j = 0; j < d; j++) R[i * d + j] = i === j ? 1 : R[i * d + j] / (dg[i] * dg[j]);
     return { C: R, nSignal: d - nN, lplus: lp };

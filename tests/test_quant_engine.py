@@ -1,5 +1,6 @@
 """Calibraciones del motor cuantitativo con datos sintéticos de parámetros conocidos (sin red)."""
 import math
+import time
 
 import numpy as np
 import pytest
@@ -280,3 +281,72 @@ def test_endpoint_de_vistas_bl_valida_plan_catalogo_y_cachea(monkeypatch):
         assert c.post("/api/quant/bl-views", json=dict(body, prompt="hola")).status_code == 400
     finally:
         api.app.dependency_overrides.clear()
+
+
+# ───────────── P2 del motor cuantitativo (dic-2026) ─────────────
+def test_ou_con_phi_recortado_no_infla_el_nivel_de_largo_plazo():
+    # inflación sin persistencia alrededor de 4 %: φ̂ ≈ 0 se recorta a 0.5, y con el intercepto de la regresión libre
+    # (c ≈ 0.04) π̄ = c/(1 − 0.5) salía 8 %. Re-estimando c con φ fijo sale 4 %
+    rng = np.random.default_rng(11)
+    pi = 0.04 + 0.003 * rng.standard_normal(240)
+    o = qe.ou_fit(list(pi))
+    assert abs(o["bar"] - 0.04) < 0.004, o
+    assert abs(o["kappa"] - (-12.0 * math.log(0.5))) < 1e-3          # φ sí quedó recortado en 0.5
+    # sin recorte nada cambia: la serie persistente del test anterior conserva su π̄
+    pers = [0.04]
+    for _ in range(300):
+        pers.append(pers[-1] + 0.5 * (0.035 - pers[-1]) / 12 + 0.006 / math.sqrt(12) * rng.standard_normal())
+    assert abs(qe.ou_fit(pers)["bar"] - 0.035) < 0.01
+
+
+def test_gjr_corta_el_polvo_de_punto_flotante_antes_de_filtrar(monkeypatch):
+    import importlib
+    opt = importlib.import_module("scipy.optimize")
+    fake = type("Res", (), {"x": np.array([1e-38, 3e-9, 0.9]), "fun": 1.0})()
+    monkeypatch.setattr(opt, "minimize", lambda *a, **k: fake)
+    vistos = []
+    orig = qe.gjr_filter
+    monkeypatch.setattr(qe, "gjr_filter", lambda r, a, g, b, v: vistos.append((a, g, b)) or orig(r, a, g, b, v))
+    rng = np.random.default_rng(3)
+    out = qe.gjr_fit(rng.standard_normal(500) * 0.01)
+    assert vistos[-1] == (0.0, 0.0, 0.9), vistos[-1]                  # antes: (1e-38, 3e-9, 0.9)
+    assert out["alpha"] == 0.0 and out["gamma"] == 0.0 and out["persistence"] == 0.9
+
+
+def test_parse_views_con_texto_y_otras_llaves_alrededor():
+    uni = {"asset:AAPL", "factor:USDMXN"}
+    real = '{"views": [{"target": "asset:AAPL", "annual_return_delta": -0.05, "confidence": 0.6}], "horizon_months": 12, "note": "ok"}'
+    # un \{.*\} codicioso abarcaba de la primera llave a la última y no era JSON
+    for txt in (f"Aquí va {real} y como nota {{no es json}}", f'Ejemplo de forma: {{"a": 1}}\n{real}\nFin {{x}}', f"```json\n{real}\n```"):
+        o = qe.parse_views(txt, uni)
+        assert o is not None and [v["target"] for v in o["views"]] == ["asset:AAPL"], txt
+    assert qe.parse_views('Solo {"a": 1} sin vistas {y} nada', uni) is None
+    assert qe.parse_views("{roto", uni) is None
+
+
+def _fx_mundo(monkeypatch, base, ccy):
+    """Un activo y los cruces a pesos sintéticos; captura la serie que llega al modelo táctico."""
+    rng = np.random.default_rng(8)
+    n = 900
+    fechas = [time.strftime("%Y-%m-%d", time.gmtime(1.6e9 + 86400 * i)) for i in range(n)]
+    camino = lambda sd, p0: p0 * np.exp(np.cumsum(sd * rng.standard_normal(n)))
+    datos = {"AAA": camino(0.01, 100), "MXN=X": camino(0.005, 18), "EURMXN=X": camino(0.006, 20)}
+    monkeypatch.setattr(qe, "yahoo_daily", lambda s, sym, y, i: (fechas, datos[sym]) if sym in datos else ([], np.array([])))
+    cap = {}
+    monkeypatch.setattr(qe, "tactical_model", lambda r, vix: cap.setdefault("r", np.array(r)) is not None and {})
+    qe.vol_forecast(None, ["AAA"], [1.0], [ccy], base)
+    return cap["r"], {k: np.diff(np.log(v)) for k, v in datos.items()}
+
+
+def test_vol_forecast_convierte_cualquier_divisa_a_la_base(monkeypatch):
+    r, d = _fx_mundo(monkeypatch, "EUR", "USD")
+    assert np.allclose(r, d["AAA"] + d["MXN=X"] - d["EURMXN=X"])      # USD → EUR vía pesos; antes: sin convertir
+    r, d = _fx_mundo(monkeypatch, "EUR", "EUR")
+    assert np.allclose(r, d["AAA"])                                    # ya está en la base
+    r, d = _fx_mundo(monkeypatch, "MXN", "EUR")
+    assert np.allclose(r, d["AAA"] + d["EURMXN=X"])                    # euros en base pesos
+    # los casos de siempre no cambian
+    r, d = _fx_mundo(monkeypatch, "MXN", "USD")
+    assert np.allclose(r, d["AAA"] + d["MXN=X"])
+    r, d = _fx_mundo(monkeypatch, "USD", "MXN")
+    assert np.allclose(r, d["AAA"] - d["MXN=X"])

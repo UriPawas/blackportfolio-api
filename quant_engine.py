@@ -247,7 +247,9 @@ def gjr_fit(r):
         res = opt.minimize(nll, x0, method="L-BFGS-B", bounds=[(0, 0.3), (0, 0.5), (0.3, 0.98)])
         if best is None or res.fun < best.fun:
             best = res
-    a, g, b = (float(x) for x in best.x)
+    # polvo de punto flotante (1e-38…): un parámetro en su cota inferior sale del optimizador como ~0, no como 0. Se corta a 0
+    # antes de filtrar para que lo que se reporta (y el pronóstico) corresponda al mismo modelo
+    a, g, b = (float(x) if abs(x) >= 1e-8 else 0.0 for x in best.x)
     h = gjr_filter(r, a, g, b, vbar)
     e = r[-1]; hT1 = vbar * (1 - a - g / 2 - b) + (a + (g if e < 0 else 0.0)) * e * e + b * h[-1]
     return {"alpha": round(a, 4), "gamma": round(g, 4), "beta": round(b, 4), "persistence": round(a + g / 2 + b, 4),
@@ -262,7 +264,12 @@ def ou_fit(infl_monthly):
         return None
     X = np.column_stack([np.ones(len(p) - 1), p[:-1]])
     (c, phi), *_ = np.linalg.lstsq(X, p[1:], rcond=None)
-    phi = float(min(max(phi, 0.5), 0.995))
+    phi0 = float(phi)
+    phi = float(min(max(phi0, 0.5), 0.995))
+    if phi != phi0:
+        # φ recortado: el intercepto de la regresión libre ya no corresponde a ese φ (π̄ = c/(1−φ) se inflaba: con φ̂ ≈ 0 y
+        # inflación de 4 %, φ = 0.5 daba π̄ = 8 %). Con φ fijo, el MCO del intercepto es c = media(p₁) − φ·media(p₀)
+        c = float(np.mean(p[1:]) - phi * np.mean(p[:-1]))
     resid = p[1:] - (c + phi * p[:-1])
     return {"kappa": round(-12.0 * math.log(phi), 4), "sigma": round(float(np.std(resid, ddof=2) * math.sqrt(12)), 5),
             "bar": round(float(c / (1 - phi)), 5), "pi0": round(float(p[-1]), 5), "n": int(len(p))}
@@ -661,31 +668,43 @@ def tactical_model(r, vix=None, H=H_TAC, step=5):
 
 
 def vol_forecast(session, tickers, weights, ccys, base="MXN", years=12):
-    """Serie diaria del portafolio con los pesos de hoy (en la moneda base para USD↔MXN) y su modelo táctico.
+    """Serie diaria del portafolio con los pesos de hoy (en la moneda base, con cruces vía pesos para cualquier divisa) y su modelo táctico.
     Un día en que una emisora aún no cotizaba, los pesos se reparten entre las que sí (se informa cuántos años hay)."""
     syms = list(dict.fromkeys(tickers))[:40]
     # pesos de la parte con riesgo SIN normalizar: si el resto es deuda a tasa fija o efectivo (sin historia en Yahoo y casi
     # sin volatilidad), la serie se escala por esa parte
     w = np.array([float(x) for x in weights[:len(syms)]], float)
     tot = float(w.sum())
-    raw = {s: yahoo_daily(session, s, years, "1d") for s in syms + ["^VIX", "MXN=X"]}
+    base = (base or "MXN").upper()
+    ccy_of = [((ccys[i] if i < len(ccys) else base) or base).upper() for i in range(len(syms))]
+    # cruces a pesos que hacen falta: Yahoo cotiza USD en "MXN=X" y las demás divisas en "<DIV>MXN=X" (EURMXN=X…). Con ellos
+    # cualquier moneda se lleva a cualquier base (antes solo USD↔MXN: en base EUR la serie ni se convertía)
+    legs = sorted({c for c in ccy_of + [base] if c not in ("MXN", "USD") and len(c) == 3 and c.isalpha()})
+    raw = {s: yahoo_daily(session, s, years, "1d") for s in syms + ["^VIX", "MXN=X"] + [f"{c}MXN=X" for c in legs]}
     dates = sorted({d for s in syms for d in raw[s][0]})
     if len(dates) < 800:
         return None
     al = _align({s: raw[s] for s in raw if len(raw[s][0])}, dates)
-    fx = al.get("MXN=X")
-    lfx = np.nan_to_num(np.diff(np.log(fx))) if fx is not None else np.zeros(len(dates) - 1)
+
+    def lmxn(c):
+        """ln(MXN por unidad de c) alineado a `dates`; None si no hay cotización."""
+        if c == "MXN":
+            return np.zeros(len(dates))
+        a = al.get("MXN=X" if c == "USD" else f"{c}MXN=X")
+        return None if a is None else np.log(a)
+
+    def dlfx(c):
+        """Variación diaria de 1 unidad de c medida en la base; 0 si c es la base o falta alguna de las dos patas."""
+        if c == base:
+            return np.zeros(len(dates) - 1)
+        lc, lb = lmxn(c), lmxn(base)
+        return np.zeros(len(dates) - 1) if lc is None or lb is None else np.nan_to_num(np.diff(lc) - np.diff(lb))
     R, W = np.zeros(len(dates) - 1), np.zeros(len(dates) - 1)
     for i, s in enumerate(syms):
         a = al.get(s)
         if a is None:
             continue
-        r = np.diff(np.log(a))
-        c = (ccys[i] if i < len(ccys) else base) or base
-        if base == "MXN" and c == "USD":
-            r = r + lfx
-        elif base == "USD" and c == "MXN":
-            r = r - lfx
+        r = np.diff(np.log(a)) + dlfx(ccy_of[i])
         ok = np.isfinite(r)
         R[ok] += w[i] * r[ok]
         W[ok] += w[i]
@@ -744,11 +763,20 @@ def parse_views(text: str, universe_ids: set):
         note: str = ""
     import json as _json
     import re as _re
-    m = _re.search(r"\{.*\}", text or "", _re.S)
-    if not m:
+    # el modelo a veces rodea el JSON de texto o de otras llaves ("{...} y luego {...}"): un \{.*\} codicioso abarcaba de la primera
+    # a la última y no era JSON. raw_decode toma el primer objeto completo que EMPIEZA en cada "{" y se queda con el que trae "views"
+    dec, src, raw = _json.JSONDecoder(), text or "", None
+    for m in _re.finditer(r"\{", src):
+        try:
+            obj, _end = dec.raw_decode(src, m.start())
+        except ValueError:
+            continue
+        if isinstance(obj, dict) and "views" in obj:
+            raw = obj
+            break
+    if raw is None:
         return None
     try:
-        raw = _json.loads(m.group(0))
         out = Out.model_validate(raw)
     except Exception:
         return None

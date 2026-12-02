@@ -277,11 +277,14 @@
     var top = Math.max.apply(null, contrib) / v;
     return { n: Math.exp(H), top: top };
   }
-  /* mínimos cuadrados con intercepto, con errores estándar: y ~ b0 + Σ bj·xj */
+  /* mínimos cuadrados con intercepto, con errores estándar: y ~ b0 + Σ bj·xj. Ridge λ = 1e-6 en los coeficientes (no en el
+     intercepto): un factor casi plano o dos casi idénticos dejaban XᵀX singular y se perdían los nueve factores (reg = null). */
+  var RIDGE = 1e-6, FACTOR_VAR_MIN = 1e-10;
   function olsSE(y, X) {
     var n = y.length, p = X.length + 1, XtX = [], Xty = new Float64Array(p), i, j, t, row = new Float64Array(p);
     for (i = 0; i < p; i++) XtX.push(new Float64Array(p));
     for (t = 0; t < n; t++) { row[0] = 1; for (j = 1; j < p; j++) row[j] = X[j - 1][t]; for (i = 0; i < p; i++) { Xty[i] += row[i] * y[t]; for (j = 0; j < p; j++) XtX[i][j] += row[i] * row[j]; } }
+    for (i = 1; i < p; i++) XtX[i][i] += RIDGE;
     /* inversa por Gauss-Jordan */
     var M = XtX.map(function (r, i2) { var o = new Float64Array(2 * p); for (var c = 0; c < p; c++) o[c] = r[c]; o[p + i2] = 1; return o; });
     for (i = 0; i < p; i++) {
@@ -302,7 +305,12 @@
   function factors() {
     function hist(sym, extra) { var a = extra ? ((window.CAMPO_REAL && window.CAMPO_REAL.extraMarkets) || []) : (D.markets || []); for (var i = 0; i < a.length; i++) if (a[i].sym === sym && a[i].hist && a[i].hist.length === LAST + 1) return a[i].hist; return null; }
     var sp = hist('S&P 500'), nd = hist('Nasdaq 100'), out = [];
-    function add(name, desc, s) { if (s) out.push({ name: name, desc: desc, s: s }); }
+    /* un factor sin variación (serie plana o rellenada con el último cierre) no explica nada y vuelve singular la regresión: fuera */
+    function add(name, desc, s) {
+      if (!s || !s.length) return;
+      var m = 0, v = 0, i2; for (i2 = 0; i2 < s.length; i2++) m += s[i2]; m /= s.length; for (i2 = 0; i2 < s.length; i2++) v += (s[i2] - m) * (s[i2] - m);
+      if (v / s.length >= FACTOR_VAR_MIN) out.push({ name: name, desc: desc, s: s });
+    }
     if (sp) add('S&P 500', 'Bolsa de EE. UU.', lrsOf(sp));
     if (sp && nd) { var a = lrsOf(nd), b = lrsOf(sp); add('Tecnología', 'Nasdaq 100 por encima del S&P', a.map(function (x, i) { return x - b[i]; })); }
     var ipc = hist('S&P/BMV IPC'); if (ipc) add('Bolsa mexicana', 'S&P/BMV IPC', lrsOf(ipc));

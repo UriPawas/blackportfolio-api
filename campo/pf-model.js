@@ -844,14 +844,22 @@
     function real(sym) { var x = hist && RP.symbols[sym]; return x && x.r && x.r[hist] != null && isFinite(x.r[hist]) ? +x.r[hist] : null; }
     var sh = {}; Object.keys(sc.sh || {}).forEach(function (k) { sh[k] = sc.sh[k]; });
     if (hist) { Object.keys(IDX).forEach(function (k) { var v = real(IDX[k]); if (v != null) sh[k] = v; }); var vf = real('MXN=X'); if (vf != null) sh.fx = vf; }
-    var l = function (x) { return Math.log(1 + (x || 0)); }, fx = sh.fx || 0, B = T.base || 'MXN';
+    /* dominio: un rendimiento simple no baja de −100 % (el precio no es negativo) ni puede ser NaN/∞. Sin esto, spx = −1 daba
+       ln 0 = −∞ y beta 0 × (−∞) = NaN en toda la fila, y bondL = −1.5 dejaba precios negativos (−150 %) */
+    Object.keys(sh).forEach(function (k) { var v = +sh[k]; sh[k] = isFinite(v) ? Math.max(v, -1) : 0; });
+    var TINY = 1e-9, l = function (x) { return Math.log(Math.max(1 + (x || 0), TINY)); }, fx = sh.fx || 0, B = T.base || 'MXN';
     /* efecto cambiario por la moneda REAL del activo (EUR, GBP… incluidas) y la base de la vista.
        Escenarios: sh.fx es el movimiento del USD/MXN y se supone un choque del peso (las demás monedas se mueven como el dólar
        frente a él): en base EUR un activo en dólares ya no recibe el +35 % del USD/MXN. Deslizador: sh.fxBase es el movimiento
-       de la moneda "de fuera" frente a la base, tal como lo rotula (en base USD, "Peso frente al dólar +10 %" sube 10 % lo que está en pesos). */
+       de la moneda "de fuera" (T.fx.foreign) frente a la base, tal como lo rotula (en base USD, "Peso frente al dólar +10 %" sube
+       10 % lo que está en pesos). Solo la moneda rotulada se mueve: en base EUR, "Dólar frente al euro +20 %" mueve lo que está
+       en dólares, NO lo que está en pesos (antes todo lo que no fuera la base recibía +20 %). La excepción es la base MXN, donde
+       el deslizador es un choque del peso y, como en los escenarios, las demás monedas se mueven como el dólar. */
+    var FOR = (T.fx && T.fx.foreign) || (B === 'USD' ? 'MXN' : 'USD');
     function fxOf(c) {
-      c = c || B; if (c === B) return 0; if (sh.fxBase != null) return sh.fxBase;
-      var g = function (x) { if (x === 'MXN') return 1; var v = hist && x !== 'USD' ? real(x + 'MXN=X') : null; return 1 + (v != null ? v : fx); }; return g(c) / g(B) - 1;
+      c = c || B; if (c === B) return 0;
+      if (sh.fxBase != null) return c === FOR || B === 'MXN' ? sh.fxBase : 0;
+      var g = function (x) { if (x === 'MXN') return 1; var v = hist && x !== 'USD' ? real(x + 'MXN=X') : null; return Math.max(1 + (v != null ? v : fx), TINY); }; return g(c) / g(B) - 1;
     }
     var fSP = l(sh.spx), fTEC = sh.ndx != null ? l(sh.ndx) - l(sh.spx) : 0, fIPC = l(sh.ipc), fBTC = l(sh.btc), imp = 0, impL = 0;
     var nReal = 0, proj = [];
@@ -862,6 +870,7 @@
       else if (a.ck === 'bond') loc = (a.term === 'long' ? sh.bondL : a.term === 'short' ? sh.bondS : sh.bondI) || 0;
       else if (a.ck === 'fibra' && sh.fibra != null) loc = sh.fibra;
       else loc = Math.exp((b.SP || 0) * fSP + (b.TEC || 0) * fTEC + (b.IPC || 0) * fIPC + (b.BTC || 0) * fBTC) - 1;
+      if (!isFinite(loc)) loc = 0; loc = Math.max(loc, -1); /* tope de la pérdida: −100 % */
       /* el escenario mueve el USD/MXN; lo que eso le hace a ESTE activo depende de su moneda y de la base de la vista */
       var fxm = fxOf(a.lc || a.ccy);
       var mx = (1 + loc) * (1 + fxm) - 1; imp += a.mv * mx; impL += a.mv * loc;

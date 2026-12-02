@@ -78,6 +78,34 @@ test('Marchenko-Pastur: conserva la traza, diagonal 1 y PSD; con N<5 no toca nad
   const small = Q.rmtClean(Float64Array.from([1, 0.3, 0.3, 1]), 2, 100); assert.equal(small.C[1], 0.3);
 });
 
+/* λmín de una plana d×d tras repararla; y que el Cholesky la tome sin recortar pivotes */
+function lmin(C, d) { return Q.eigSym(C, d).val[d - 1]; }
+function cholSano(C, d) { const L = Q.chol(C, d); for (let i = 0; i < d; i++) assert.ok(L[i * d + i] > 1e-4 && isFinite(L[i * d + i]), 'pivote ' + i + ' = ' + L[i * d + i]); }
+
+test('rmtClean: una correlación indefinida (λmín ≪ 0) sale PSD con diagonal 1, también por las ramas que antes no tocaban nada', () => {
+  /* 6 activos muy correlacionados salvo un par que dice lo contrario: imposible juntas (como pares con fechas escalonadas) */
+  const d = 6, R = new Float64Array(d * d).fill(0.9); for (let i = 0; i < d; i++) R[i * d + i] = 1; R[1] = R[d] = -0.9;
+  assert.ok(lmin(R, d) < -0.5, 'la entrada no es PSD: λmín = ' + lmin(R, d));
+  for (const T of [100, 400]) {
+    const out = Q.rmtClean(R, d, T);
+    assert.ok(lmin(out.C, d) > 5e-7, 'T = ' + T + ': λmín = ' + lmin(out.C, d));
+    for (let i = 0; i < d; i++) assert.ok(Math.abs(out.C[i * d + i] - 1) < 1e-12);
+    cholSano(out.C, d);
+  }
+});
+
+test('rmtClean con T ≤ N (muestral de rango deficiente): PSD con piso 1e-6, no devuelve la matriz tal cual', () => {
+  const d = 8, r = new Q.Rng(21);
+  for (const T of [4, 7, 8]) {
+    const X = []; for (let i = 0; i < d; i++) X.push(Float64Array.from({ length: T }, () => r.n()));
+    const mean = X.map(x => x.reduce((a, b) => a + b) / T), sd = X.map((x, i) => Math.sqrt(x.reduce((a, b) => a + (b - mean[i]) ** 2, 0) / T));
+    const C = new Float64Array(d * d); for (let i = 0; i < d; i++) for (let j = 0; j < d; j++) { let s = 0; for (let t = 0; t < T; t++) s += (X[i][t] - mean[i]) * (X[j][t] - mean[j]); C[i * d + j] = s / T / sd[i] / sd[j]; }
+    assert.ok(lmin(C, d) < 1e-6, 'T = ' + T + ': la muestral tiene rango ≤ T−1, λmín = ' + lmin(C, d));
+    const out = Q.rmtClean(C, d, T);
+    assert.ok(lmin(out.C, d) > 5e-7, 'T = ' + T + ': λmín = ' + lmin(out.C, d)); cholSano(out.C, d);
+  }
+});
+
 test('QP: mínima varianza y Máximo Sharpe (Charnes-Cooper) contra búsqueda exhaustiva', () => {
   const sig = [0.18, 0.22, 0.08, 0.60], R = Float64Array.from([1, 0.8, 0.1, 0.4, 0.8, 1, 0.05, 0.45, 0.1, 0.05, 1, 0.0, 0.4, 0.45, 0, 1]), k = 4, cov = covFrom(sig, R), cap = 0.5;
   const e = [0.05, 0.07, 0.01, 0.12];
