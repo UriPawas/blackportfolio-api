@@ -105,19 +105,52 @@
       sumWS: sumWS, sigP: sigP, dr: sigP > 0 ? sumWS / sigP : null, volP: sigP * ANN * 100, volNo: sumWS * ANN * 100,
       saving: sumWS > 0 ? Math.max(0, (1 - sigP / sumWS) * 100) : 0, hi: byR[0] || null, lo: byR[byR.length - 1] || null, top: byAbs.slice(0, 6), rhoP: rhoP, rhoB: rhoB, rc: rc };
   }
-  /* orden por clustering jerárquico (enlace promedio, distancia 1 − ρ); los extremos de cada fusión se orientan para dejar juntos a los más parecidos */
-  function cluster(S, base) {
+  /* Árbol de clustering jerárquico: enlace promedio (UPGMA) con distancia d = 1 − ρ. La altura de cada unión es 1 − (correlación promedio entre
+     las dos ramas), así que se lee directo como "se unen con ρ̄ = …", y las alturas no decrecen. Los extremos de cada unión se orientan para dejar
+     juntos a los más parecidos: ese orden de hojas es el de "Agrupado" en la matriz y el del dendrograma. Un par sin dato cuenta como ρ = 0.
+     Las hojas son los índices de las posiciones (0…n−1); la unión q crea el nodo n + q. */
+  function tree(S, base) {
     function d(i, j) { var r = S.M[i][j].r; return 1 - (r == null ? 0 : r); }
-    var cl = base.map(function (i) { return [i]; });
-    function avg(a, b) { var t = 0; a.forEach(function (x) { b.forEach(function (y) { t += d(x, y); }); }); return t / (a.length * b.length); }
+    var n = base.length, cl = base.map(function (i) { return { o: [i], id: i }; }), merges = [];
+    function avg(a, b) { var t = 0; a.o.forEach(function (x) { b.o.forEach(function (y) { t += d(x, y); }); }); return t / (a.o.length * b.o.length); }
     while (cl.length > 1) {
       var bp = 0, bq = 1, bd = Infinity;
       for (var p = 0; p < cl.length; p++) for (var q = p + 1; q < cl.length; q++) { var v = avg(cl[p], cl[q]); if (v < bd - 1e-12) { bd = v; bp = p; bq = q; } }
       var a = cl[bp], b = cl[bq], best = null, bc = Infinity;
-      [[a, b], [a.slice().reverse(), b], [a, b.slice().reverse()], [a.slice().reverse(), b.slice().reverse()]].forEach(function (c) { var cost = d(c[0][c[0].length - 1], c[1][0]); if (cost < bc - 1e-12) { bc = cost; best = c[0].concat(c[1]); } });
-      cl.splice(bq, 1); cl[bp] = best;
+      [[a.o, b.o], [a.o.slice().reverse(), b.o], [a.o, b.o.slice().reverse()], [a.o.slice().reverse(), b.o.slice().reverse()]].forEach(function (c) { var cost = d(c[0][c[0].length - 1], c[1][0]); if (cost < bc - 1e-12) { bc = cost; best = c[0].concat(c[1]); } });
+      var id = n + merges.length; merges.push({ a: a.id, b: b.id, h: bd, id: id, size: a.o.length + b.o.length });
+      cl.splice(bq, 1); cl[bp] = { o: best, id: id };
     }
-    return cl[0];
+    return { n: n, order: cl[0].o, merges: merges };
+  }
+  function cluster(S, base) { return tree(S, base).order; }
+  /* Grupos al umbral thr: se aplican las uniones cuya correlación promedio entre ramas es ≥ thr (h ≤ 1 − thr). Cada rama que queda es un grupo; las
+     posiciones que no se unen a nadie son "independientes". Por grupo: capital y riesgo (de S.rc, el mismo reparto de "Contribución al riesgo", que
+     suma 100 %), ρ interna (promedio de sus pares) y ρ con el resto (promedio de los pares entre un miembro y quien no es del grupo). Los grupos se
+     ordenan por riesgo y reciben letra A, B, C… Dentro / entre: promedio simple de los pares del mismo grupo / de grupos distintos. */
+  function groupsOf(S, T, thr) {
+    var n = T.n, mem = {}, alive = {}, i, j, m = 0, posOf = {};
+    for (i = 0; i < n; i++) { mem[i] = [i]; alive[i] = true; }
+    while (m < T.merges.length && T.merges[m].h <= 1 - thr + 1e-12) { var g = T.merges[m]; mem[g.id] = mem[g.a].concat(mem[g.b]); delete alive[g.a]; delete alive[g.b]; alive[g.id] = true; m++; }
+    T.order.forEach(function (a, q) { posOf[a] = q; });
+    var sets = Object.keys(alive).map(function (id) { return mem[id].slice().sort(function (x, y) { return posOf[x] - posOf[y]; }); }).sort(function (x, y) { return posOf[x[0]] - posOf[y[0]]; });
+    var gi = new Array(n); sets.forEach(function (s, q) { s.forEach(function (a) { gi[a] = q; }); });
+    function rOf(x, y) { return S.M[x][y].r; }
+    function avgOf(pairs) { var t = 0, c = 0; pairs.forEach(function (p) { var r = rOf(p[0], p[1]); if (r != null) { t += r; c++; } }); return c ? t / c : null; }
+    var inS = 0, inN = 0, outS = 0, outN = 0;
+    for (i = 0; i < n; i++) for (j = i + 1; j < n; j++) { var r = rOf(i, j); if (r == null) continue; if (gi[i] === gi[j]) { inS += r; inN++; } else { outS += r; outN++; } }
+    function sum(ix, k) { var t = 0; ix.forEach(function (a) { t += S.rc[a][k]; }); return t; }
+    var groups = [], solo = [];
+    sets.forEach(function (s) {
+      if (s.length === 1) { solo.push(s[0]); return; }
+      var inP = [], outP = []; s.forEach(function (a) { s.forEach(function (b) { if (a < b) inP.push([a, b]); }); for (var o = 0; o < n; o++) if (gi[o] !== gi[a]) outP.push([a, o]); });
+      groups.push({ members: s, weight: sum(s, 'weight'), risk: sum(s, 'risk'), rin: avgOf(inP), rout: avgOf(outP) });
+    });
+    groups.sort(function (x, y) { return y.risk - x.risk; });
+    var letterOf = new Array(n).fill(null); groups.forEach(function (g, q) { g.letter = q < 26 ? String.fromCharCode(65 + q) : String(q + 1); g.members.forEach(function (a) { letterOf[a] = g.letter; }); });
+    var singles = null;
+    if (solo.length) { var sp = []; solo.forEach(function (a) { for (var o = 0; o < n; o++) if (o !== a && !(solo.indexOf(o) >= 0 && o < a)) sp.push([a, o]); }); singles = { members: solo, weight: sum(solo, 'weight'), risk: sum(solo, 'risk'), rout: avgOf(sp) }; }
+    return { thr: thr, applied: m, k: sets.length, groups: groups, singles: singles, letterOf: letterOf, within: inN ? inS / inN : null, between: outN ? outS / outN : null, nIn: inN, nOut: outN };
   }
   function pairInfo(A, S, i, j) {
     var s = S.s, a = A.list[i].p, b = A.list[j].p, W = LAST - s + 1, la = new Float64Array(W), lb = new Float64Array(W), lo = Infinity, hi = -Infinity;
@@ -154,7 +187,8 @@
     if (piQ >= 0 && piQ !== 3) Pi = piQ;
     var St = stats(A, sIdx(Pi));
     var base = A.w.map(function (x, i) { return i; });
-    function orderFor() { return mode === 'peso' ? base.slice() : cluster(St, base); }
+    var thr = 0.4, TR = tree(St, base), GRP = null; /* umbral de agrupación = el corte de "moderada" de level() */
+    function orderFor() { return mode === 'peso' ? base.slice() : TR.order.slice(); }
     var order = orderFor(), pos = []; function setPos() { order.forEach(function (a, k) { pos[a] = k; }); } setPos();
 
     /* ---------- selector compartido ---------- */
@@ -188,9 +222,9 @@
     /* ---------- bloque 2: matriz ---------- */
     var cmax = n <= 5 ? 88 : n <= 9 ? 72 : 60, cmin = n > 10 ? 34 : 40;
     var gridHTML = '<div class="pfc-corner" aria-hidden="true"></div>';
-    A.tk.forEach(function (t, j) { gridHTML += '<div class="pfc-ch" data-k="c' + j + '" data-j="' + j + '" title="' + esc(t) + '">' + mark(t, 20) + '<span>' + esc(t) + '</span></div>'; });
+    A.tk.forEach(function (t, j) { gridHTML += '<div class="pfc-ch" data-k="c' + j + '" data-j="' + j + '" title="' + esc(t) + '"><b class="pfc-gl" hidden></b>' + mark(t, 20) + '<span>' + esc(t) + '</span></div>'; });
     A.tk.forEach(function (t, i) {
-      gridHTML += '<div class="pfc-rh" data-k="r' + i + '" data-i="' + i + '">' + mark(t, 20) + '<span>' + esc(t) + '</span></div>';
+      gridHTML += '<div class="pfc-rh" data-k="r' + i + '" data-i="' + i + '">' + mark(t, 20) + '<span>' + esc(t) + '</span><b class="pfc-gl" hidden></b></div>';
       A.tk.forEach(function (u, j) { gridHTML += '<button type="button" class="pfc-c' + (i === j ? ' diag' : '') + '" data-k="x' + i + '-' + j + '" data-i="' + i + '" data-j="' + j + '" tabindex="-1"><span class="pfc-v num"></span></button>'; });
     });
     function mxLines() {
@@ -210,6 +244,27 @@
       '<div class="pfc-scale"><span>−1 inversa</span><div class="pfc-sw" aria-hidden="true"><span class="pfc-sbar"></span><div class="pfc-ticks"><span>−1.0</span><span>−0.5</span><span>0</span><span>+0.5</span><span>+1.0</span></div></div><span>+1 idéntica</span></div></div>' + topHTML + '</div>' +
       '<div class="pfc-pair" data-pair hidden role="region" aria-label="Comparación del par seleccionado" aria-live="polite"></div>' +
       dxHTML(id + '-d2', 'Cálculo de la matriz', mxLines()) + '<div class="pfc-tip" data-tip hidden></div></section>';
+
+    /* ---------- bloque 2b: grupos (clustering jerárquico) ---------- */
+    function grpLines() {
+      var G = GRP || groupsOf(St, TR, thr), ns = G.singles ? G.singles.members.length : 0;
+      return [['Distancia d<sub>ij</sub> = 1 − ρ<sub>ij</sub> (ρ del periodo en ' + BS() + '; un par sin dato cuenta como ρ = 0)'],
+        ['Enlace promedio (UPGMA): en cada paso se unen las dos ramas con menor distancia promedio entre sus posiciones. La altura de cada unión es 1 − ρ̄ entre las dos ramas, así que el eje del dendrograma se lee como correlación promedio.'],
+        ['Umbral de agrupación', 'ρ̄ ≥ ' + fN(thr, 2)],
+        ['Un grupo es una rama cuyas uniones llegan al umbral. Una posición que no se une a ninguna otra queda independiente.'],
+        ['Grupos formados', String(G.groups.length)], ['Posiciones independientes', String(ns)],
+        ['Capital del grupo = Σ w<sub>i</sub> de sus miembros · Riesgo = Σ w<sub>i</sub>(Σw)<sub>i</sub> ÷ σ<sub>p</sub>² de sus miembros (el de "Contribución al riesgo": entre grupos e independientes suma 100 %)'],
+        ['ρ interna = promedio de los pares del grupo · con el resto = promedio de los pares entre un miembro y alguien de fuera del grupo'],
+        ['Dentro de los grupos (' + G.nIn + ' pares, promedio simple)', G.within == null ? '—' : fRs(G.within)], ['Entre grupos (' + G.nOut + ' pares, promedio simple)', G.between == null ? '—' : fRs(G.between), 'res'],
+        ['Los grupos salen de las correlaciones del periodo elegido: con pocos retornos pueden cambiar. Compáralos entre periodos.']];
+    }
+    var gpHTML = n < 3 ? '' : '<section class="pfc-s panel pfc-gp" aria-labelledby="' + id + 'hg"><div class="panel-head"><h2 id="' + id + 'hg">Grupos de posiciones</h2><span class="muted" data-gps></span></div>' +
+      '<p class="pfc-gh" data-gh></p><div class="pfc-kp" data-gk></div>' +
+      '<div class="pfc-gcols"><div class="pfc-gd"><div class="pfc-dg" data-dg></div>' +
+      '<div class="pfc-th"><label for="' + id + '-thr">Umbral de agrupación</label><output for="' + id + '-thr" class="num" data-thro></output><input type="range" id="' + id + '-thr" data-thr min="10" max="90" step="5" value="40" aria-describedby="' + id + '-thn"></div>' +
+      '<p class="pfc-note" id="' + id + '-thn">Dos ramas forman un grupo si, en promedio, sus correlaciones llegan al umbral. Más bajo, grupos más grandes; más alto, más estrictos.</p></div>' +
+      '<div class="pfc-gm"><div class="pfc-lg"><span><i class="pfc-lf"></i>Riesgo del grupo</span><span><i class="pfc-lm"></i>Capital</span><span><i class="pfc-lw"></i>Riesgo desproporcionado vs capital</span></div><ul class="pfc-gls" data-gls></ul><p class="pfc-note" data-gn></p></div></div>' +
+      dxHTML(id + '-d5', 'Cálculo de los grupos', grpLines()) + '</section>';
 
     /* ---------- bloque 3: contribución al riesgo ---------- */
     function rcLines() {
@@ -236,7 +291,7 @@
 
     mount.innerHTML = '<div class="pfc">' + bar +
       '<section class="pfc-s panel" aria-labelledby="' + id + 'h1"><div class="panel-head"><h2 id="' + id + 'h1">Resumen de diversificación</h2><span class="muted" data-sp></span></div><div class="pfc-cards">' + cardsHTML + '</div>' + dxHTML(id + '-d1', 'Cálculo de la diversificación', sumLines()) + '</section>' +
-      mxHTML + '<div class="pfc-cols">' + rcHTML + bnHTML + '</div></div>';
+      mxHTML + gpHTML + '<div class="pfc-cols">' + rcHTML + bnHTML + '</div></div>';
 
     var $ = function (s, r) { return (r || mount).querySelector(s); }, $$ = function (s, r) { return Array.prototype.slice.call((r || mount).querySelectorAll(s)); };
     var gridEl = $('[data-grid]'), scrollEl = $('[data-scroll]'), tipEl = $('[data-tip]'), mxEl = $('.pfc-mx'), pairEl = $('[data-pair]');
@@ -347,6 +402,7 @@
       $$('.pfc-c', gridEl).forEach(function (c) { c.tabIndex = -1; });
       var fk = focusKey && cellAt[focusKey] ? focusKey : order[0] + '-' + order[0];
       if (!cellAt[fk]) fk = '0-0'; cellAt[fk].tabIndex = 0; focusKey = fk;
+      if (GRP) paintBlocks();
     }
     function setSelClass() { cells.forEach(function (c) { var i = +c.dataset.i, j = +c.dataset.j; c.classList.toggle('sel', !!sel && i !== j && ((i === sel.i && j === sel.j) || (i === sel.j && j === sel.i))); }); }
 
@@ -501,6 +557,73 @@
       if (go) CampoFlip.play(idx.map(function (i) { return { el: blRows[A.tk[i]], from: tops[A.tk[i]] }; }));
     }
 
+    /* ---------- grupos: dendrograma, cifras y marcas en la matriz ---------- */
+    var gpEl = $('.pfc-gp'), DH = 34, thrEl = $('[data-thr]');
+    function names(ids) { var t = ids.slice(0, 3).map(function (i) { return A.tk[i]; }).join(', '); return ids.length > 3 ? t + ' +' + (ids.length - 3) : t; }
+    function setBadge(b, L) { if (!b) return; b.hidden = !L; if (L) { b.textContent = L; b.setAttribute('aria-label', 'Grupo ' + L); } }
+    /* eje del dendrograma: de ρ̄ = 1 (h = 0) hasta donde llegue la última unión; nunca menos de h = 1 (ρ̄ = 0) para que el umbral siempre quepa */
+    function axisMax() { var m = 1; TR.merges.forEach(function (g) { if (g.h > m) m = g.h; }); return Math.ceil(m * 4 - 1e-9) / 4; }
+    function buildDendro() {
+      if (!gpEl) return;
+      var H = axisMax(), yOf = {}, xOf = {}, memOf = {}, labels = '', paths = '', grid = '', ticks = '', step = H > 1.25 ? 0.5 : 0.25, h, hh = n * DH;
+      TR.order.forEach(function (a, k) { yOf[a] = k * DH + DH / 2; xOf[a] = 0; memOf[a] = [a]; labels += '<li data-a="' + a + '"><b class="pfc-gl" hidden></b>' + mark(A.tk[a], 18) + '<span class="pfc-dt">' + esc(A.tk[a]) + '</span></li>'; });
+      TR.merges.forEach(function (g, k) {
+        yOf[g.id] = (yOf[g.a] + yOf[g.b]) / 2; xOf[g.id] = g.h / H * 100; memOf[g.id] = memOf[g.a].concat(memOf[g.b]);
+        paths += '<path class="pfc-bn" data-m="' + k + '" d="M' + xOf[g.a].toFixed(2) + ',' + yOf[g.a].toFixed(1) + 'H' + xOf[g.id].toFixed(2) + 'V' + yOf[g.b].toFixed(1) + 'H' + xOf[g.b].toFixed(2) + '"><title>' + esc('ρ̄ ' + fRs(1 - g.h) + ' entre ' + names(memOf[g.a]) + ' y ' + names(memOf[g.b])) + '</title></path>';
+      });
+      for (h = 0; h <= H + 1e-9; h += step) { var x = (h / H * 100).toFixed(2); grid += '<line class="pfc-dgl" x1="' + x + '" x2="' + x + '" y1="0" y2="' + hh + '"/>'; ticks += '<span style="left:' + x + '%">' + fR(1 - h) + '</span>'; }
+      $('[data-dg]').innerHTML = '<ul class="pfc-dl" role="list" aria-label="Posiciones en el orden del dendrograma">' + labels + '</ul><div class="pfc-dp"><svg viewBox="0 0 100 ' + hh + '" preserveAspectRatio="none" aria-hidden="true" style="height:' + hh + 'px">' + grid + paths +
+        '<line class="pfc-cut" data-cut y1="0" y2="' + hh + '"/></svg><div class="pfc-dax" aria-hidden="true">' + ticks + '</div><div class="pfc-dcap">Correlación promedio con la que se unen las ramas</div></div>';
+    }
+    function paintCut() {
+      var G = GRP, x = ((1 - thr) / axisMax() * 100).toFixed(2), cut = $('[data-cut]', gpEl);
+      cut.setAttribute('x1', x); cut.setAttribute('x2', x);
+      $$('.pfc-bn', gpEl).forEach(function (p) { p.classList.toggle('in', +p.dataset.m < G.applied); });
+      $$('.pfc-dl li', gpEl).forEach(function (li) { setBadge($('.pfc-gl', li), G.letterOf[+li.dataset.a]); });
+    }
+    function grpRow(g, o, maxV) {
+      var ratio = g.weight > 0 ? g.risk / g.weight : 0, alert = g.weight >= 0.5 && ratio >= 1.5 && g.risk >= 3, tks = g.members.map(function (i) { return A.tk[i]; });
+      var marks = g.members.slice(0, 5).map(function (i) { return mark(A.tk[i], 18); }).join('') + (g.members.length > 5 ? '<span class="pfc-more num">+' + (g.members.length - 5) + '</span>' : '');
+      var st = (g.rin != null ? '<span>ρ interna <b class="num">' + fRs(g.rin) + '</b></span>' : '') + (g.rout != null ? '<span>con el resto <b class="num">' + fRs(g.rout) + '</b></span>' : '');
+      var tip = o.title + ': ' + tks.join(', ') + ' — capital ' + fN(g.weight, 1) + ' % · riesgo ' + fN(g.risk, 1) + ' %' + (g.rin != null ? ' · ρ interna ' + fRs(g.rin) : '') + (g.rout != null ? ' · con el resto ' + fRs(g.rout) : '');
+      return '<li class="pfc-gr' + (alert ? ' alert' : '') + '" title="' + esc(tip) + '"><div class="pfc-id">' + o.badge + '<span class="pfc-idt"><span class="pfc-tkl"><b>' + o.title + '</b>' + (alert ? '<em class="pfc-bd">⚠ ' + fN(ratio, 1) + '×</em>' : '') + '</span><small class="pfc-pm">' + marks + '</small></span></div>' +
+        '<div class="pfc-trk" aria-hidden="true"><i class="pfc-fill" style="--w:' + (Math.abs(g.risk) / maxV).toFixed(4) + '"></i><i class="pfc-mk" style="--w:' + Math.min(1, g.weight / maxV).toFixed(4) + '"></i></div>' +
+        '<div class="pfc-nums"><b class="num">' + fPu(g.risk, 1) + '</b><small class="num">capital ' + fN(g.weight, 1) + ' %</small></div>' +
+        '<p class="pfc-gs"><span class="pfc-gt">' + esc(tks.join(' · ')) + '</span>' + st + '</p></li>';
+    }
+    function paintBlocks() {
+      cells.forEach(function (c) { c.classList.remove('gt', 'gb', 'gl', 'gr'); });
+      if (mode !== 'grupo' || !GRP) return;
+      GRP.groups.forEach(function (g) {
+        var ps = g.members.map(function (i) { return pos[i]; }), p0 = Math.min.apply(null, ps), p1 = Math.max.apply(null, ps);
+        cells.forEach(function (c) {
+          var pi = pos[+c.dataset.i], pj = pos[+c.dataset.j]; if (pi < p0 || pi > p1 || pj < p0 || pj > p1) return;
+          if (pi === p0) c.classList.add('gt'); if (pi === p1) c.classList.add('gb'); if (pj === p0) c.classList.add('gl'); if (pj === p1) c.classList.add('gr');
+        });
+      });
+    }
+    function paintGroups() {
+      if (!gpEl) return;
+      var G = GRP = groupsOf(St, TR, thr), ns = G.singles ? G.singles.members.length : 0, g = G.groups.length, x = fN(thr, 2), maxV = 1, rows = '', top = G.groups[0];
+      thrEl.value = String(Math.round(thr * 100)); thrEl.setAttribute('aria-valuetext', 'correlación promedio de ' + x + ' o más'); $('[data-thro]').textContent = 'ρ̄ ≥\u00a0' + x;
+      $('[data-gps]').textContent = 'Periodo ' + PERIODS[Pi][0] + ' · umbral ρ̄ ≥\u00a0' + x;
+      $('[data-gh]').innerHTML = !g ? 'Con este umbral <b>ninguna posición se junta con otra</b>: ninguna rama llega a una correlación promedio de ' + x + '. Se mueven de forma bastante independiente.'
+        : !ns && g === 1 ? '<b>Las ' + n + ' posiciones forman un solo grupo</b> con correlación promedio de ' + x + ' o más: se mueven casi como una sola apuesta. Sube el umbral para ver cómo se separan.'
+        : 'Tus ' + n + ' posiciones forman <b>' + g + (g === 1 ? ' grupo' : ' grupos') + '</b>' + (ns ? ' y ' + ns + (ns === 1 ? ' queda independiente' : ' quedan independientes') : '') + '. El <b>grupo ' + top.letter + '</b> (' + esc(names(top.members)) + ') pesa ' + fN(top.weight, 0) + ' % del capital y aporta ' + fN(top.risk, 0) + ' % del riesgo.';
+      var kvs = [['Grupos', String(g), ns ? ns + (ns === 1 ? ' posición independiente' : ' posiciones independientes') : 'sin posiciones independientes'],
+        ['Correlación dentro de los grupos', G.within == null ? '—' : fRs(G.within), G.within == null ? 'ningún grupo de 2 o más posiciones' : 'promedio de ' + G.nIn + (G.nIn === 1 ? ' par' : ' pares') + ' del mismo grupo'],
+        ['Correlación entre grupos', G.between == null ? '—' : fRs(G.between), G.between == null ? 'solo hay un grupo' : 'promedio de ' + G.nOut + (G.nOut === 1 ? ' par' : ' pares') + ' de grupos distintos']];
+      $('[data-gk]').innerHTML = kvs.map(function (k) { return '<div class="pfc-kpi"><span class="pfc-kl">' + k[0] + '</span><strong class="num">' + k[1] + '</strong><span class="pfc-ks">' + k[2] + '</span></div>'; }).join('');
+      G.groups.concat(G.singles ? [G.singles] : []).forEach(function (q) { maxV = Math.max(maxV, Math.abs(q.risk), q.weight); });
+      G.groups.forEach(function (q) { rows += grpRow(q, { title: 'Grupo ' + q.letter, badge: '<b class="pfc-gl" aria-hidden="true">' + q.letter + '</b>' }, maxV); });
+      if (G.singles) rows += grpRow(G.singles, { title: ns === 1 ? 'Independiente' : 'Independientes', badge: '<b class="pfc-gl o" aria-hidden="true"></b>' }, maxV);
+      $('[data-gls]').innerHTML = rows;
+      $('[data-gn]').textContent = (St.W < 60 ? 'Solo ' + St.W + ' retornos diarios en el periodo: los grupos pueden cambiar con otro periodo, compáralos arriba. ' : '') + 'Capital y riesgo de cada grupo son la suma de sus posiciones (el riesgo es el de "Contribución al riesgo"). Con "Agrupado" la matriz los muestra como bloques.';
+      $('#' + id + '-d5').querySelector('[data-lines]').innerHTML = lines(grpLines());
+      paintCut(); rhs.forEach(function (r) { setBadge($('.pfc-gl', r), G.letterOf[+r.dataset.i]); }); chs.forEach(function (c) { setBadge($('.pfc-gl', c), G.letterOf[+c.dataset.j]); }); paintBlocks();
+    }
+    if (thrEl) thrEl.addEventListener('input', function () { thr = clamp(+thrEl.value, 10, 90) / 100; paintGroups(); });
+
     /* ---------- periodo y orden ---------- */
     function paintMeta() {
       $('[data-barn]').textContent = dTxt(dates[St.s]) + ' → ' + dTxt(dates[LAST]) + ' · ' + St.W + ' retornos diarios · días hábiles';
@@ -515,9 +638,9 @@
       var b = e.target.closest('button[data-p]'); if (!b) return; var i = +b.dataset.p; if (i === Pi) return; Pi = i;
       if (window.CampoSections && window.CampoSections.setQuery) window.CampoSections.setQuery({ p: Pi === 3 ? '' : PERIODS[Pi][0] });
       $$('button', segP).forEach(function (x) { x.setAttribute('aria-pressed', String(x === b)); }); segP.style.setProperty('--i', Pi);
-      St = stats(A, sIdx(Pi)); hideTip();
+      St = stats(A, sIdx(Pi)); TR = tree(St, base); hideTip();
       if (mode === 'grupo') applyOrder(true);
-      paintMeta(); paintCards(true); paintCells(true); paintPairs(); paintRisk(true); paintBench(true); if (sel) paintPair(true);
+      paintMeta(); paintCards(true); paintCells(true); paintPairs(); paintRisk(true); paintBench(true); buildDendro(); paintGroups(); if (sel) paintPair(true);
     });
     var segO = $('.pfc-so');
     segO.addEventListener('click', function (e) {
@@ -537,7 +660,7 @@
       $$('.pfc-fill, .pfc-mk, .pfc-b1, .pfc-b2').forEach(function (b, i) { if (b.animate) b.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 400, delay: 240 + (i % 16) * 30, easing: EXPO, fill: 'backwards' }); });
     }
     if (mount.animate && !reduce()) mount.animate([{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }], { duration: 220, easing: EXPO });
-    place(); applyOrder(false); paintMeta(); paintCards(false); paintCells(false); paintPairs(); paintRisk(false); paintBench(false); sizeGrid();
+    place(); applyOrder(false); paintMeta(); paintCards(false); paintCells(false); paintPairs(); paintRisk(false); paintBench(false); buildDendro(); paintGroups(); sizeGrid();
     if (window.ResizeObserver) { var ro = new ResizeObserver(function () { sizeGrid(); if (!started && visible()) start(); }); ro.observe(gridEl); ro.observe(mount); off.push(function () { ro.disconnect(); }); }
     var resz = function () { sizeGrid(); hideTip(); }; window.addEventListener('resize', resz); off.push(function () { window.removeEventListener('resize', resz); });
     /* los colores salen de tokens vía color-mix/var(): se repintan solos con html[data-theme]; solo se cierra el tooltip, que mide posiciones */
@@ -547,5 +670,5 @@
     return api;
   }
 
-  window.CampoPfCorrel = { render: render, calc: { assetsOf: assetsOf, stats: stats, corr: corr, cluster: cluster, sIdx: sIdx, PERIODS: PERIODS, pairInfo: pairInfo } };
+  window.CampoPfCorrel = { render: render, calc: { assetsOf: assetsOf, stats: stats, corr: corr, cluster: cluster, tree: tree, groupsOf: groupsOf, sIdx: sIdx, PERIODS: PERIODS, pairInfo: pairInfo } };
 })();

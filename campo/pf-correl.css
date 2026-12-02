@@ -168,6 +168,53 @@
 .pfc-n1 { color: var(--accent-ink) !important; }
 @media (hover: hover) and (pointer: fine) { .pfc-rr:hover, .pfc-br:hover { background: var(--s2); } }
 
+/* ---------- grupos (clustering) ----------
+   Monocromo a propósito: el ocre es solo selección y la línea de la cartera, y la escala cálido/frío ya significa correlación. Un grupo
+   se reconoce por su letra (A, B, C…) y por su forma (bloque con borde en la matriz, rama marcada en el dendrograma), no por un color. */
+.pfc-gl { display: inline-grid; place-items: center; flex: none; width: 18px; height: 18px; border-radius: 50%; background: var(--s3); color: var(--text); font-size: 11px; font-weight: 700; font-style: normal; line-height: 1; }
+.pfc-gl[hidden] { display: none; }
+.pfc-gl.o { background: transparent; box-shadow: inset 0 0 0 1.5px var(--text-3); }
+.pfc-ch { position: relative; }
+.pfc-ch .pfc-gl { position: absolute; bottom: 36px; left: calc(50% + 3px); width: 15px; height: 15px; font-size: 9.5px; box-shadow: 0 0 0 2px var(--s1); }
+.pfc-rh .pfc-gl { width: 16px; height: 16px; font-size: 10px; }
+.pfc-c::after { content: ''; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; border: 0 solid var(--text-2); }
+.pfc-c.gt::after { border-top-width: 1.5px; } .pfc-c.gb::after { border-bottom-width: 1.5px; } .pfc-c.gl::after { border-left-width: 1.5px; } .pfc-c.gr::after { border-right-width: 1.5px; }
+.pfc-gh { margin: 0; font-size: 15px; line-height: 1.5; color: var(--text-2); max-width: 72ch; }
+.pfc-gh b { color: var(--text); font-weight: 600; }
+.pfc-gcols { display: grid; gap: 20px; min-width: 0; }
+.pfc-gcols > * { min-width: 0; }
+.pfc-gd, .pfc-gm { display: grid; gap: 10px; align-content: start; }
+.pfc-dg { display: grid; grid-template-columns: minmax(92px, 124px) minmax(0, 1fr); column-gap: 10px; align-items: start; }
+.pfc-dl { list-style: none; margin: 0; padding: 0; }
+.pfc-dl li { height: 34px; display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 13px; font-weight: 500; color: var(--text); }
+.pfc-dt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pfc-dp { min-width: 0; }
+.pfc-dp svg { display: block; width: 100%; overflow: visible; }
+.pfc-dgl { stroke: var(--line); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.pfc-bn { fill: none; stroke: var(--text-3); stroke-width: 1.5; stroke-linejoin: round; stroke-linecap: round; vector-effect: non-scaling-stroke; opacity: 0.55; transition: stroke 200ms var(--ease-out), opacity 200ms var(--ease-out); }
+.pfc-bn.in { stroke: var(--text); opacity: 1; }
+.pfc-cut { stroke: var(--text-2); stroke-width: 1.5; stroke-dasharray: 4 4; vector-effect: non-scaling-stroke; }
+.pfc-dax { position: relative; height: 18px; margin-top: 6px; font-size: 11.5px; color: var(--text-3); }
+.pfc-dax span { position: absolute; top: 0; translate: -50% 0; white-space: nowrap; }
+.pfc-dcap { font-size: 12.5px; color: var(--text-3); }
+.pfc-th { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 0 12px; }
+.pfc-th label { font-size: 14px; font-weight: 500; color: var(--text-2); }
+.pfc-th output { font-size: 14px; font-weight: 600; color: var(--text); }
+.pfc-th input { grid-column: 1 / -1; width: 100%; min-height: 36px; margin: 0; accent-color: var(--accent); cursor: pointer; }
+.pfc-th input:focus-visible { outline: 2px solid var(--accent-ink); outline-offset: 2px; border-radius: 4px; }
+@media (pointer: coarse) { .pfc-th input { min-height: 44px; } }
+.pfc-gls { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.pfc-gr { display: grid; grid-template-columns: minmax(118px, 168px) minmax(0, 1fr) auto; align-items: center; gap: 2px 10px; padding: 6px 4px 8px; border-radius: var(--r-sm); transition: background-color 150ms var(--ease-out); }
+.pfc-gr .pfc-id { gap: 8px; }
+.pfc-gr .pfc-pm { display: inline-flex; margin-top: 3px; }
+.pfc-gr .pfc-pm .cmk + .cmk, .pfc-gr .pfc-pm .pfc-chip + .pfc-chip { margin-left: -5px; box-shadow: 0 0 0 2px var(--s1); border-radius: 50%; }
+.pfc-more { align-self: center; margin-left: 4px; font-size: 11.5px; color: var(--text-3); }
+.pfc-gs { grid-column: 1 / -1; margin: 0; padding-left: 26px; display: flex; flex-wrap: wrap; gap: 0 14px; font-size: 12.5px; line-height: 1.5; color: var(--text-3); }
+.pfc-gs b { color: var(--text-2); font-weight: 600; }
+.pfc-gt { min-width: 0; color: var(--text-2); overflow-wrap: anywhere; }
+.pfc-gr.alert .pfc-fill { background: var(--pfc-warm); }
+@media (hover: hover) and (pointer: fine) { .pfc-gr:hover { background: var(--s2); } }
+
 /* ---------- anchos ---------- */
 @media (min-width: 600px) {
   .pfc-s { padding: 20px; }
@@ -185,14 +232,17 @@
 }
 @media (min-width: 1100px) {
   .pfc-cols { grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); align-items: start; }
+  .pfc-gcols { grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); align-items: start; gap: 28px; }
 }
 @media (max-width: 599px) {
   .pfc-grid { --lw: 84px; grid-template-columns: var(--lw) repeat(var(--n), 44px); width: max-content; min-width: 100%; }
   .pfc-kp { grid-template-columns: 1fr; }
   .pfc-rr, .pfc-br { grid-template-columns: minmax(76px, 96px) minmax(0, 1fr) auto; gap: 8px; }
+  .pfc-gr { grid-template-columns: minmax(100px, 124px) minmax(0, 1fr) auto; gap: 2px 8px; }
+  .pfc-gs { padding-left: 0; }
 }
 @media (pointer: coarse) { .pfc-c { min-width: 40px; } }
 @media (prefers-reduced-motion: reduce) {
-  .pfc-c, .pfc-fill, .pfc-mk, .pfc-b1, .pfc-b2, .pfc-dx, .pfc-qi, .pfc-card { transition: none; }
+  .pfc-c, .pfc-fill, .pfc-mk, .pfc-b1, .pfc-b2, .pfc-dx, .pfc-qi, .pfc-card, .pfc-bn, .pfc-gr { transition: none; }
   .pfc-fl { opacity: 1; transform: none; transition: none; }
 }
