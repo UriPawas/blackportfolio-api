@@ -621,6 +621,94 @@ def info(request: Request, symbol: str):
     except Exception as e:
         raise _safe_error(e)
 
+# ── Recomendaciones de analistas (tarjeta de Mercados) ───────────────────────
+# Precio objetivo (promedio, mediana, alto, bajo) y cuántos analistas recomiendan comprar, mantener
+# o vender. Es contenido accesorio, como las noticias: sin cobertura o con el proveedor caído se
+# responde 200 con `available: false` —un 404 ensuciaba la consola—, y el fallo se recuerda un minuto.
+# Yahoo solo cubre acciones: ETF, fondos, cripto, índices y divisas devuelven 404 en estas rutas.
+_ANALYSTS_CACHE      = _TTLCache(maxsize=300, ttl=21600)  # 6 h — el consenso cambia por semanas
+_ANALYSTS_FAIL_CACHE = _TTLCache(maxsize=300, ttl=60)     # 1 min — proveedor caído
+_ALL_CACHES.extend([_ANALYSTS_CACHE, _ANALYSTS_FAIL_CACHE])
+_ANALYSTS_NONE = {"available": False}
+_ANALYST_PERIODS = ("0m", "-1m", "-2m", "-3m")
+
+
+def _finite(v):
+    """float finito o None (Yahoo manda None, NaN o cadenas según el valor)."""
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return f if math.isfinite(f) else None
+
+
+def _analyst_ratings(t) -> list:
+    """[{period, strongBuy, buy, hold, sell, strongSell}] del más reciente al más viejo; [] si Yahoo no tiene."""
+    try:
+        df = t.recommendations_summary
+    except Exception:
+        return []
+    if df is None or getattr(df, "empty", True):
+        return []
+    out = []
+    for r in df.to_dict("records"):
+        if r.get("period") not in _ANALYST_PERIODS:
+            continue
+        row = {"period": r["period"]}
+        for k in ("strongBuy", "buy", "hold", "sell", "strongSell"):
+            v = _finite(r.get(k))
+            row[k] = int(v) if v is not None and v > 0 else 0
+        out.append(row)
+    out.sort(key=lambda x: _ANALYST_PERIODS.index(x["period"]))
+    return out
+
+
+@app.get("/api/analysts/{symbol}")
+@limiter.limit("30/minute")
+def analysts(request: Request, symbol: str):
+    """{available, currency, price, target: {mean, median, high, low, n}, ratings: {strongBuy, buy, hold, sell,
+    strongSell, total}, trend: [{period, …}]}. `available: false` si el activo no tiene analistas que lo sigan."""
+    sym = symbol.strip().upper()
+    if not sym or len(sym) > 20 or not all(c.isalnum() or c in "^.-=_" for c in sym):
+        return _ANALYSTS_NONE
+    cached = _ANALYSTS_CACHE.get(sym)
+    if cached is not None:
+        return cached
+    if _ANALYSTS_FAIL_CACHE.get(sym) is not None:
+        return {"available": False, "unavailable": True}
+    try:
+        t = yf.Ticker(sym)
+        d = _INFO_CACHE.get(sym) or t.info or {}
+        if d.get("quoteType") != "EQUITY":
+            _ANALYSTS_CACHE.set(sym, _ANALYSTS_NONE)
+            return _ANALYSTS_NONE
+        trend = _analyst_ratings(t)
+        price = _finite(d.get("currentPrice")) or _finite(d.get("regularMarketPrice"))
+        tgt = {k: _finite(d.get(src)) for k, src in (("mean", "targetMeanPrice"), ("median", "targetMedianPrice"),
+                                                    ("high", "targetHighPrice"), ("low", "targetLowPrice"))}
+        n_t = _finite(d.get("numberOfAnalystOpinions"))
+        tgt["n"] = int(n_t) if n_t else None
+        # Yahoo a veces cotiza el objetivo en otra divisa que el precio (cotizaciones locales de ADR):
+        # un objetivo 10 veces mayor o menor que el precio no es una opinión, es un error de unidades.
+        if not (tgt["mean"] and tgt["mean"] > 0) or (price and not 0.1 <= tgt["mean"] / price <= 10):
+            tgt = None
+        cur = trend[0] if trend else None
+        ratings = None
+        if cur:
+            ratings = {k: cur[k] for k in ("strongBuy", "buy", "hold", "sell", "strongSell")}
+            ratings["total"] = sum(ratings.values())
+            if ratings["total"] <= 0:
+                ratings = None
+        if not tgt and not ratings:
+            _ANALYSTS_CACHE.set(sym, _ANALYSTS_NONE)
+            return _ANALYSTS_NONE
+        out = {"available": True, "currency": d.get("currency"), "price": price, "target": tgt, "ratings": ratings, "trend": trend}
+        _ANALYSTS_CACHE.set(sym, out)
+        return out
+    except Exception:
+        _ANALYSTS_FAIL_CACHE.set(sym, True)
+        return {"available": False, "unavailable": True}
+
 # ── Múltiplos de toda la cartera en una petición (radiografía de riesgo) ─────
 _FUND_CACHE = _TTLCache(maxsize=400, ttl=86400)  # 24 h
 _ALL_CACHES.append(_FUND_CACHE)
