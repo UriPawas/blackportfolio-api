@@ -92,6 +92,7 @@ class _TTLCache:
             self._store.pop(k, None)
 
 _CHART_CACHE          = _TTLCache(maxsize=100, ttl=300)    # 5 min
+_CHART_ALL_CACHE      = _TTLCache(maxsize=16,  ttl=1800)   # 30 min — range=all (respuestas de hasta ~1.3 MB)
 _SEASONALITY_CACHE_V2 = _TTLCache(maxsize=50,  ttl=86400) # 24 h
 _CALENDAR_CACHE_V2    = _TTLCache(maxsize=30,  ttl=3600)  # 1 h
 _TIIE_CACHE_V2        = _TTLCache(maxsize=1,   ttl=86400) # 24 h
@@ -114,7 +115,7 @@ _TICKER_LOGO_CACHE    = _TTLCache(maxsize=300, ttl=86400) # 24 h  — URL de log
 _LOGO_BYTES_CACHE     = _TTLCache(maxsize=150, ttl=86400) # 24 h  — PNG de logo
 
 _ALL_CACHES = [
-    _CHART_CACHE, _SEASONALITY_CACHE_V2, _CALENDAR_CACHE_V2, _TIIE_CACHE_V2,
+    _CHART_CACHE, _CHART_ALL_CACHE, _SEASONALITY_CACHE_V2, _CALENDAR_CACHE_V2, _TIIE_CACHE_V2,
     _SEARCH_CACHE, _INFO_CACHE, _FINANCIALS_CACHE, _HOLDINGS_CACHE,
     _DIVIDENDS_CACHE, _NEWS_CACHE, _NEWS_FAIL_CACHE, _BINANCE_PRICE_CACHE, _SPLITS_CACHE,
     _REPORT_IMG_META, _REPORT_IMG_BYTES, _TICKER_LOGO_CACHE,
@@ -252,6 +253,23 @@ _RANGE_TO_BINANCE = {
     "30y": ("1M", 360),   "max": ("1M", 1000),
 }
 
+# Intervalo de Yahoo → intervalo de Binance (exact=1) y su duración en segundos.
+_YAHOO_IV_TO_BINANCE = {
+    "1m": "1m", "2m": "1m", "5m": "5m", "15m": "15m", "30m": "30m",
+    "60m": "1h", "1h": "1h", "90m": "1h", "4h": "4h",
+    "1d": "1d", "5d": "1d", "1wk": "1w", "1mo": "1M", "3mo": "1M",
+}
+_BINANCE_IV_SECONDS = {
+    "1m": 60, "5m": 300, "15m": 900, "30m": 1800, "1h": 3600, "4h": 14400,
+    "1d": 86400, "1w": 604800, "1M": 2592000,
+}
+# Duración del rango en segundos (`all` = sin tope). Incluye 60d para cripto intradía.
+_RANGE_SECONDS_EXACT = {
+    "1d": 86400, "5d": 432000, "60d": 5184000, "1mo": 2592000, "3mo": 7776000,
+    "6mo": 15552000, "1y": 31536000, "2y": 63072000, "5y": 157680000,
+    "10y": 315360000, "30y": 946080000,
+}
+
 def _binanceus_klines(symbol: str, yf_range: str) -> list:
     """Velas [openTime, O, H, L, C, volume, ...] desde Binance.US (IPs US permitidas)."""
     interval, limit = _RANGE_TO_BINANCE.get(yf_range, ("1d", 365))
@@ -263,6 +281,37 @@ def _binanceus_klines(symbol: str, yf_range: str) -> list:
     )
     res.raise_for_status()
     return res.json()
+
+def _binanceus_klines_exact(symbol: str, yf_range: str, yf_interval: str) -> list:
+    """Velas del intervalo pedido, paginando hacia atrás (máx. 6 páginas de 1000)."""
+    bin_iv = _YAHOO_IV_TO_BINANCE.get(yf_interval, "1d")
+    pair = f"{_crypto_base(symbol)}USDT"
+    if yf_range == "all":
+        needed = None  # sin tope: solo limitan las páginas
+    else:
+        secs = _RANGE_SECONDS_EXACT.get(yf_range)
+        needed = (-(-secs // _BINANCE_IV_SECONDS[bin_iv]) + 2) if secs else 1000
+    velas = {}
+    end_time = None
+    for _ in range(6):
+        params = {"symbol": pair, "interval": bin_iv, "limit": 1000}
+        if end_time is not None:
+            params["endTime"] = end_time
+        res = _HTTP_SESSION.get("https://api.binance.us/api/v3/klines",
+                                params=params, timeout=12)
+        res.raise_for_status()
+        page = res.json()
+        if not page:
+            break
+        for k in page:
+            velas[int(k[0])] = k
+        end_time = min(int(k[0]) for k in page) - 1
+        if len(page) < 1000 or (needed is not None and len(velas) >= needed):
+            break
+    rows = [velas[t] for t in sorted(velas)]
+    if needed is not None:
+        rows = rows[-needed:]
+    return rows
 
 def _binance_klines_to_yahoo(klines: list, symbol: str) -> dict:
     timestamps, opens, highs, lows, closes, volumes = [], [], [], [], [], []
@@ -3036,19 +3085,27 @@ def _chart_has_usable_closes(data) -> bool:
 
 @app.get("/api/chart/{symbol}")
 @limiter.limit("30/minute")
-def chart(request: Request, symbol: str, range: str = "1d", interval: str = "5m"):
+def chart(request: Request, symbol: str, range: str = "1d", interval: str = "5m", exact: int = 0):
     # Crypto: separate CoinGecko cache — never serve stale Yahoo Finance fallback
     if _is_crypto(symbol):
-        crypto_key = f"crypto:{symbol}:{range}"
-        crypto_cached = _CHART_CACHE.get(crypto_key)
+        if exact:
+            crypto_key = f"crypto:x:{symbol}:{range}:{interval}"
+            crypto_cache = _CHART_ALL_CACHE if range == "all" else _CHART_CACHE
+        else:
+            crypto_key = f"crypto:{symbol}:{range}"
+            crypto_cache = _CHART_CACHE
+        crypto_cached = crypto_cache.get(crypto_key)
         if crypto_cached is not None:
             return crypto_cached
         # 1) Binance.US — velas finas con volumen real
         try:
-            klines = _binanceus_klines(symbol, range)
+            if exact:
+                klines = _binanceus_klines_exact(symbol, range, interval)
+            else:
+                klines = _binanceus_klines(symbol, range)
             if klines:
                 data = _binance_klines_to_yahoo(klines, symbol)
-                _CHART_CACHE.set(crypto_key, data)
+                crypto_cache.set(crypto_key, data)
                 return data
         except Exception as _bus_err:
             import logging as _log
@@ -3058,7 +3115,7 @@ def chart(request: Request, symbol: str, range: str = "1d", interval: str = "5m"
             candles = _coingecko_ohlc(symbol, range)
             if candles:
                 data = _coingecko_ohlc_to_yahoo(candles, symbol)
-                _CHART_CACHE.set(crypto_key, data)
+                crypto_cache.set(crypto_key, data)
                 return data
         except Exception as _cg_err:
             import logging as _log
@@ -3094,7 +3151,8 @@ def chart(request: Request, symbol: str, range: str = "1d", interval: str = "5m"
         return yf_data  # not cached — forces CoinGecko retry on next request
 
     cache_key = f"{symbol}:{range}:{interval}"
-    cached = _CHART_CACHE.get(cache_key)
+    cache = _CHART_ALL_CACHE if range == "all" else _CHART_CACHE
+    cached = cache.get(cache_key)
     if cached is not None:
         return cached
 
@@ -3104,8 +3162,16 @@ def chart(request: Request, symbol: str, range: str = "1d", interval: str = "5m"
         "10y": 315360000, "30y": 946080000,
     }
     now = int(_time_module.time())
-    if range in _RANGE_SECONDS:
+    if range == "all":
+        url = (f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}"
+               f"?period1=-2208994789&period2={now}&interval={interval}"
+               f"&includePrePost=false&events=div%2Csplits")
+    elif range in _RANGE_SECONDS:
         p1 = now - _RANGE_SECONDS[range]
+        # Yahoo sólo sirve velas horarias de los últimos 730 días y responde 422
+        # si period1 cae justo en el borde: se pide un día menos.
+        if interval in ("60m", "1h", "90m"):
+            p1 = max(p1, now - 729 * 86400)
         url = (f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}"
                f"?period1={p1}&period2={now}&interval={interval}"
                f"&includePrePost=false&events=div%2Csplits")
@@ -3121,7 +3187,7 @@ def chart(request: Request, symbol: str, range: str = "1d", interval: str = "5m"
     # returns 200s with empty/flat/placeholder closes; caching those would pin the
     # bad data for the full TTL and make charts/optimizer fail across reloads.
     if _chart_has_usable_closes(data):
-        _CHART_CACHE.set(cache_key, data)
+        cache.set(cache_key, data)
     return data
 
 # ── Pexels gallery proxy (la clave nunca sale al frontend) ────────────────────

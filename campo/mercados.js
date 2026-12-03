@@ -1,6 +1,7 @@
 /* Campo · Sección Mercados (banda de mercados + una sola gráfica + lista de seguimiento). Monta en #secMercados; prefijo mk-.
    Contrato: docs/rediseno-gbm-2026-11/24-spec-mercados.md (sección 4; la sección 1 es la capa de datos que vive aquí).
-   Usa window.CampoInd (indicadores) y window.CampoMktChart (lienzo); si faltan, la sección se pinta con el estado "No pudimos cargar la gráfica".
+   Contrato de temporalidades, navegación y dibujo: docs/rediseno-gbm-2026-11/25-spec-graficas-tecnicas.md (sección 4).
+   Usa window.CampoInd (indicadores), window.CampoMktChart (lienzo) y window.CampoMktDraw (dibujo, opcional); si faltan los dos primeros, la sección se pinta con el estado "No pudimos cargar la gráfica".
    Persiste en localStorage['campo.mkt.v1']. Datos públicos de la API (sin token), con caché en memoria y una sola petición en vuelo por clave.
    window.bpFx (fx.js) carga DESPUÉS de este archivo: se usa de forma perezosa al pintar. */
 (function () {
@@ -18,6 +19,21 @@
   var PERIODS = ['1D', '5D', '1M', '3M', '6M', 'YTD', '1A', '5A', 'Máx'];
   var MONTHS = { '1M': 1, '3M': 3, '6M': 6, '1A': 12, '5A': 60 };
   var SLOTS = ['A', 'B', 'C'];
+  /* temporalidades de la vela (spec 25 §4.1): iv = intervalo que se pide, range = historia inicial, more = historia extra que se carga al llegar al inicio, agg = velas de 60m por vela */
+  var TF = {
+    '1m': { lab: '1m', name: '1 minuto', iv: '1m', range: '5d', ms: 6e4, intra: true },
+    '5m': { lab: '5m', name: '5 minutos', iv: '5m', range: '1mo', more: '60d', ms: 3e5, intra: true },
+    '15m': { lab: '15m', name: '15 minutos', iv: '15m', range: '60d', ms: 9e5, intra: true },
+    '30m': { lab: '30m', name: '30 minutos', iv: '30m', range: '60d', ms: 18e5, intra: true },
+    '1h': { lab: '1h', name: '1 hora', iv: '60m', range: '1y', more: '2y', ms: 36e5, intra: true },
+    '4h': { lab: '4h', name: '4 horas', iv: '60m', range: '2y', agg: 4, ms: 144e5, intra: true },
+    '1D': { lab: '1D', name: '1 día', iv: '1d', range: '10y', more: 'all', ms: 864e5 },
+    '1W': { lab: '1S', name: '1 semana', iv: '1wk', range: 'all', ms: 6048e5 },
+    '1M': { lab: '1M', name: '1 mes', iv: '1mo', range: 'all', ms: 2592e6 }
+  };
+  var TF_GROUPS = [{ h: 'Minutos', k: ['1m', '5m', '15m', '30m'] }, { h: 'Horas', k: ['1h', '4h'] }, { h: 'Días', k: ['1D', '1W', '1M'] }];
+  var PER_TF = { '1D': '5m', '5D': '15m', '1M': '1h', '3M': '1D', '6M': '1D', 'YTD': '1D', '1A': '1D', '5A': '1W', 'Máx': '1M' }; /* cada periodo es un atajo: fija la temporalidad y la ventana */
+  var MIN_BARS = 20; /* una ventana de periodo nunca muestra menos velas que estas (1D con velas diarias) */
   var TYPES = { EQUITY: 'Acción', ETF: 'ETF', INDEX: 'Índice', CRYPTOCURRENCY: 'Cripto', MUTUALFUND: 'Fondo', CURRENCY: 'Divisa', FUTURE: 'Futuro' };
   var EASE = 'cubic-bezier(0.22, 1, 0.36, 1)';
   var UNITS = { '^MXX': 'pts', '^GSPC': 'pts', '^NDX': 'pts', '^VIX': 'pts', 'DX-Y.NYB': 'pts', 'MXN=X': 'MXN', 'BTC-USD': 'USD', 'GC=F': 'USD/oz', 'CL=F': 'USD/bbl', '^TNX': '%' };
@@ -138,7 +154,7 @@
   function fmtDate(t, d) {
     var tz = d.tz || 'America/New_York';
     if (d.intraday) return clean(dtf('intra', tz).format(new Date(t)));
-    return clean(dtf(d.per === 'Máx' ? 'mon' : 'day', tz).format(new Date(t)));
+    return clean(dtf(d.key === '1M' ? 'mon' : 'day', tz).format(new Date(t)));
   }
   function fmtShort(t, tz) { return clean(dtf('short', tz || 'America/New_York').format(new Date(t))); }
   function ago(ms) {
@@ -218,10 +234,12 @@
     var out = {
       sym: (SYM_RE.test(up(s.sym)) ? up(s.sym) : '') || defaultSym(),
       period: PERIODS.indexOf(s.period) >= 0 ? s.period : '1A',
+      tf: '', custom: false,
       type: s.type === 'candles' ? 'candles' : 'area',
       ind: Array.isArray(s.ind) ? s.ind.filter(function (k) { return typeof k === 'string'; }) : ['vol'],
       cmp: [], watch: null, recent: []
     };
+    out.custom = !!s.custom && !!TF[s.tf]; out.tf = out.custom ? s.tf : PER_TF[out.period]; /* "personalizado": se conserva la temporalidad elegida a mano, con la ventana del periodo guardado */
     if (Array.isArray(s.cmp)) s.cmp.forEach(function (c) {
       if (c && c.s && out.cmp.length < 3 && SLOTS.indexOf(c.slot) >= 0 && !out.cmp.some(function (x) { return x.slot === c.slot || x.s === up(c.s); })) out.cmp.push({ s: up(c.s), n: c.n || '', slot: c.slot });
     });
@@ -229,7 +247,7 @@
     if (Array.isArray(s.recent)) out.recent = s.recent.map(up).filter(Boolean).slice(0, 5);
     return out;
   })();
-  function save() { lsSet({ sym: st.sym, period: st.period, type: st.type, ind: st.ind, cmp: st.cmp, watch: st.watch || [], recent: st.recent }); }
+  function save() { lsSet({ sym: st.sym, period: st.period, tf: st.tf, custom: st.custom, type: st.type, ind: st.ind, cmp: st.cmp, watch: st.watch || [], recent: st.recent }); }
   function importWatch() {
     if (st.watch) return;
     var out = [];
@@ -315,10 +333,37 @@
       }
     };
   }
-  function chartUrl(sym, range, iv) { return API + '/chart/' + encodeURIComponent(sym) + '?range=' + range + '&interval=' + iv; }
+  function chartUrl(sym, range, iv) { return API + '/chart/' + encodeURIComponent(sym) + '?range=' + range + '&interval=' + iv + '&exact=1'; } /* exact=1: cripto respeta el intervalo pedido */
   function fetchDaily(sym) { return cget('d:' + sym, 15 * 60e3, function () { return getJSON(chartUrl(sym, '5y', '1d')).then(parseChart); }); }
-  function fetchMax(sym) { return cget('m:' + sym, 60 * 60e3, function () { return getJSON(chartUrl(sym, 'max', '1mo')).then(parseChart); }); }
-  function fetchIntra(sym, per) { return cget('i' + per + ':' + sym, 60e3, function () { return getJSON(chartUrl(sym, '5d', per === '1D' ? '5m' : '15m')).then(parseChart); }); }
+  /* velas de 4 h a partir de las de 60 min: cripto y mercados 24 h en cubetas UTC; el resto por sesión (día en tz), bloques de 4 h desde la primera vela de cada sesión */
+  function agg4(bars, tz, h24) {
+    var H = 144e5, out = [], cur = null, key = null, sd = '', s0 = 0, i, b, k, dk;
+    for (i = 0; i < bars.length; i++) {
+      b = bars[i];
+      if (h24) k = Math.floor(b.t / H);
+      else { dk = dayKey(b.t, tz); if (dk !== sd) { sd = dk; s0 = b.t; } k = dk + '|' + Math.floor((b.t - s0) / H); }
+      if (cur && k === key) { if (b.h > cur.h) cur.h = b.h; if (b.l < cur.l) cur.l = b.l; cur.c = b.c; cur.v += b.v; }
+      else { cur = { t: b.t, o: b.o, h: b.h, l: b.l, c: b.c, v: b.v }; key = k; out.push(cur); }
+    }
+    return out;
+  }
+  /* historia extra por delante: se antepone lo anterior a la primera vela que ya se tiene (la fusión por t no deja duplicados) */
+  function mergeBars(old, add) {
+    if (!add || !add.length) return old; if (!old.length) return add.slice();
+    var t0 = old[0].t, i = 0; while (i < add.length && add[i].t < t0) i++;
+    return i ? add.slice(0, i).concat(old) : old;
+  }
+  function fetchTF(sym, key, more) {
+    var T = TF[key], ttl = T.intra ? 60e3 : key === '1D' ? 15 * 60e3 : 60 * 60e3;
+    return cget('tf:' + key + (more ? '+' : '') + ':' + sym, ttl, function () {
+      return getJSON(chartUrl(sym, more ? T.more : T.range, T.iv)).then(parseChart).then(function (raw) {
+        if (!raw) return null;
+        var bars = raw.bars, tz = raw.meta.tz;
+        if (T.agg) { var ty = symType(sym, raw.meta); bars = agg4(bars, tz, ty === 'CRYPTOCURRENCY' || ty === 'CURRENCY' || ty === 'FUTURE'); }
+        return { bars: bars, meta: raw.meta, intraday: !!T.intra, tz: tz };
+      });
+    });
+  }
   function fetchInfo(sym) { return cget('f:' + sym, 60 * 60e3, function () { return getJSON(API + '/info/' + encodeURIComponent(sym)).then(null, function () { return null; }); }); }
   function fetchNews(sym) {
     return cget('n:' + sym, 15 * 60e3, function () {
@@ -337,36 +382,47 @@
       });
     });
   }
-  function windowStart(per, bars) {
-    var n = bars.length, i; if (per === 'Máx' || n < 2) return 0;
-    var d = new Date(bars[n - 1].t);
-    if (per === 'YTD') { var y = d.getUTCFullYear(); for (i = n - 1; i >= 0; i--) if (new Date(bars[i].t).getUTCFullYear() < y) return i; return 0; }
-    var mo = MONTHS[per]; if (!mo) return 0;
-    d.setUTCMonth(d.getUTCMonth() - mo); var cut = d.getTime();
-    for (i = 0; i < n; i++) if (bars[i].t >= cut) return i;
-    return 0;
-  }
-  /* datos del periodo elegido: intradía (1D, 5D) o diario/mensual recortado a la ventana */
-  function fetchPeriod(sym, per) {
+  /* ventana de tiempo de un periodo sobre los datos cargados: sesión = día en tz; 5 sesiones; meses calendario; YTD; Máx = desde la primera vela */
+  function periodView(d) {
+    var b = d.bars, n = b.length, per = st.period, first = b[0].t, last = b[n - 1].t, from = first, i, dk, seen = {}, cnt = 0, lim;
     if (per === '1D' || per === '5D') {
-      return Promise.all([fetchIntra(sym, per), fetchDaily(sym).then(null, function () { return null; })]).then(function (r) {
-        var raw = r[0], dl = r[1]; if (!raw) return null;
-        var bars = raw.bars, tz = raw.meta.tz, prev = null;
-        if (per === '1D') {
-          var dk = dayKey(bars[bars.length - 1].t, tz);
-          bars = bars.filter(function (b) { return dayKey(b.t, tz) === dk; });
-          var lv = rt.live[sym];
-          if (lv && lv.prev > 0) prev = lv.prev;
-          else if (dl) { for (var i = dl.bars.length - 1; i >= 0; i--) if (dayKey(dl.bars[i].t, dl.meta.tz) < dk) { prev = dl.bars[i].c; break; } }
-        }
-        return { bars: bars, all: bars, off: 0, meta: raw.meta, intraday: true, tz: tz, prev: prev, per: per };
-      });
-    }
-    return (per === 'Máx' ? fetchMax(sym) : fetchDaily(sym)).then(function (raw) {
-      if (!raw) return null;
-      var off = windowStart(per, raw.bars);
-      return { bars: raw.bars.slice(off), all: raw.bars, off: off, meta: raw.meta, intraday: false, tz: raw.meta.tz, prev: null, per: per };
-    });
+      lim = per === '1D' ? 1 : 5; from = last;
+      for (i = n - 1; i >= 0; i--) {
+        dk = dayKey(b[i].t, d.tz);
+        if (!seen[dk]) { if (cnt >= lim) break; seen[dk] = 1; cnt++; }
+        from = b[i].t;
+      }
+    } else if (per === 'YTD') from = Date.UTC(new Date(last).getUTCFullYear(), 0, 1);
+    else if (MONTHS[per]) { var c = new Date(last); c.setUTCMonth(c.getUTCMonth() - MONTHS[per]); from = c.getTime(); }
+    if (from < first) from = first;
+    return atLeast(d, { from: from, to: last });
+  }
+  /* una ventana nunca enseña menos de MIN_BARS velas: se cuentan velas, no tiempo (las sesiones dejan huecos) */
+  function atLeast(d, w) {
+    var b = d.bars, i = b.length - 1;
+    while (i > 0 && b[i].t > w.to) i--;
+    var j = Math.max(0, i - MIN_BARS + 1);
+    return b[j].t < w.from ? { from: b[j].t, to: w.to } : w;
+  }
+  /* línea "Cierre ant." solo en el periodo 1D con velas intradía: de la primera vela de la sesión actual hacia la derecha */
+  function decorate(d, dl) {
+    d.prev = null; d.prevFrom = null; d.prevOn = false;
+    if (st.period !== '1D' || !d.intraday) return;
+    d.prevOn = true;
+    var b = d.bars, i = b.length - 1, dk = dayKey(b[i].t, d.tz), lv = rt.live[d.sym], prev = null, j;
+    while (i > 0 && dayKey(b[i - 1].t, d.tz) === dk) i--;
+    if (lv && lv.prev > 0) prev = lv.prev;
+    else { dl = dl || rt.daily; if (dl && dl.bars) for (j = dl.bars.length - 1; j >= 0; j--) if (dayKey(dl.bars[j].t, dl.meta.tz) < dk) { prev = dl.bars[j].c; break; } }
+    if (prev > 0) { d.prev = prev; d.prevFrom = i; }
+  }
+  /* % entre la primera vela con t ≥ t0 y la última con t ≤ t1 */
+  function winPct(bars, t0, t1) {
+    var lo = 0, hi = bars.length, m;
+    while (lo < hi) { m = (lo + hi) >> 1; if (bars[m].t < t0) lo = m + 1; else hi = m; }
+    var a = lo; lo = a; hi = bars.length;
+    while (lo < hi) { m = (lo + hi) >> 1; if (bars[m].t <= t1) lo = m + 1; else hi = m; }
+    var z = lo - 1; if (a >= bars.length || z <= a) return null;
+    return (bars[z].c / bars[a].c - 1) * 100;
   }
 
   /* ================= estado de ejecución ================= */
@@ -374,13 +430,38 @@
     built: false, visible: false, shown: false, loaded: false, tok: 0, ptok: 0, ctok: 0, hasChart: false,
     live: {}, liveAt: 0, polling: null, pt: 0, mt: 0,
     daily: null, meta: null, info: null, main: null, dec: 2, cmpOn: false, cmpOpen: false, newChip: '', tab: 'watch',
-    cross: null, roKey: '', announced: '', newsSym: '', stT: 0
+    cross: null, roKey: '', announced: '', newsSym: '', stT: 0,
+    view: null, chType: '', cmpData: null, ds: null, tfOpen: false
   };
-  var ch = null, mainCombo = null, cmpCombo = null;
+  var ch = null, draw = null, mainCombo = null, cmpCombo = null;
   var els = {};
 
   /* ================= esqueleto estático ================= */
+  /* selector de temporalidad: botón con la actual + ventana con tres grupos */
+  function tfHtml() {
+    return '<div class="mk-tfw" id="mkTfW"><button type="button" class="btn btn-secondary btn-sm mk-tfb" id="mkTfB" aria-haspopup="true" aria-expanded="false" aria-controls="mkTfP"><span class="mk-tfl" id="mkTfL"></span>' + ICON_CHEV + '</button>' +
+      '<div class="mk-tfpop" id="mkTfP" role="group" aria-label="Temporalidad de las velas" hidden>' + TF_GROUPS.map(function (g) {
+        return '<div class="mk-tf-g" role="group" aria-label="' + esc(g.h) + '"><span class="mk-tf-h">' + esc(g.h) + '</span><div class="mk-tf-r">' + g.k.map(function (k) {
+          return '<button type="button" class="mk-tfo" data-tf="' + k + '" aria-pressed="false">' + esc(TF[k].name) + '</button>';
+        }).join('') + '</div></div>';
+      }).join('') + '</div></div>';
+  }
+  /* barra de dibujo (spec 25 §4.4): botones de CampoMktDraw.TOOLS/ICONS + imán, ocultar, eliminar selección y borrar todos; sin la capa de dibujo no hay barra */
+  function drawBarHtml() {
+    var Dr = win.CampoMktDraw; if (!Dr || !Dr.create || !Dr.TOOLS || !Dr.ICONS) return '';
+    var ic = Dr.ICONS;
+    function btn(attr, label, tip, svg) { return '<button type="button" class="mk-db" ' + attr + ' aria-label="' + esc(label) + '" data-tip="' + esc(tip) + '" data-tip0="' + esc(tip) + '">' + (svg || '<span class="mk-db-t" aria-hidden="true">' + esc(label.slice(0, 2)) + '</span>') + '</button>'; }
+    return '<div class="mk-dbar" id="mkDbar" role="toolbar" aria-orientation="vertical" aria-label="Herramientas de dibujo">' + Dr.TOOLS.map(function (t) {
+      var keys = t.keys ? [].concat(t.keys).join(' / ') : '';
+      return btn('data-dt="' + esc(t.key) + '" aria-pressed="false"', t.label, t.label + (keys ? ' · ' + keys : ''), ic[t.key]);
+    }).join('') + '<i class="mk-db-sep" aria-hidden="true"></i>' +
+      btn('data-da="magnet" aria-pressed="false"', 'Imán', 'Imán: ajusta el punto al precio de la vela', ic.magnet) +
+      btn('data-da="hide" aria-pressed="false"', 'Ocultar dibujos', 'Ocultar dibujos', ic.eye) +
+      btn('data-da="del" disabled', 'Eliminar selección', 'Eliminar selección · Supr', ic.trash) +
+      btn('data-da="clear" disabled', 'Borrar todos los dibujos', 'Borrar todos los dibujos', ic.clear) + '</div>';
+  }
   function build() {
+    var db = drawBarHtml();
     var bandHtml = (D.markets || []).map(function (m, i) {
       var unit = m.unit === '%' ? '%' : UNITS[up(m.y)] || '';
       return '<button type="button" class="mkc" data-y="' + esc(up(m.y)) + '" aria-pressed="false" style="--i:' + i + '"><span class="mkc-top">' + mark(up(m.y), 24) + '<span class="mkc-name">' + esc(m.sym) + '</span></span>' +
@@ -406,11 +487,12 @@
       '</div>' +
       '<div class="mk-ro" id="mkRo"></div>' +
       '<div class="mk-tools"><div class="mk-per mkt-per" id="mkPer" role="group" aria-label="Periodo de la gráfica">' + perHtml + '</div>' +
-      '<div class="mk-tools-r"><div class="seg mk-type" id="mkType" role="group" aria-label="Tipo de gráfica" style="--n:2;--i:0"><button type="button" data-t="area" aria-pressed="true">Área</button><button type="button" data-t="candles" aria-pressed="false">Velas</button><i class="seg-pill" aria-hidden="true"></i></div>' +
+      '<div class="mk-tools-r">' + tfHtml() + '<div class="seg mk-type" id="mkType" role="group" aria-label="Tipo de gráfica" style="--n:2;--i:0"><button type="button" data-t="area" aria-pressed="true">Área</button><button type="button" data-t="candles" aria-pressed="false">Velas</button><i class="seg-pill" aria-hidden="true"></i></div>' +
       '<div class="mk-indw" id="mkIndW"><button type="button" class="btn btn-secondary btn-sm mk-indb" id="mkIndB" aria-haspopup="true" aria-expanded="false" aria-controls="mkIndP">Indicadores <span class="mk-cnt" id="mkCnt">0</span></button>' +
       '<div class="mk-ipop" id="mkIndP" role="group" aria-label="Indicadores" hidden></div></div></div></div>' +
-      '<div class="mk-cmp" id="mkCmp" hidden><div class="mk-chips" id="mkChips"></div><div class="mk-cmp-add" id="mkCmpAdd" hidden></div><p class="mk-cmp-note" id="mkCmpNote" hidden>La comparación usa cierres diarios.</p></div>' +
-      '<div class="mk-plot"><div class="mkt-cv mk-cv" id="mkCv"></div><div class="mk-state" id="mkState" role="status" data-k="load"></div></div>' +
+      '<div class="mk-cmp" id="mkCmp" hidden><div class="mk-chips" id="mkChips"></div><div class="mk-cmp-add" id="mkCmpAdd" hidden></div><p class="mk-cmp-note" id="mkCmpNote" hidden>Comparación en pausa: usa velas diarias o mayores.</p></div>' +
+      '<div class="mk-plot' + (db ? ' has-db' : '') + '" id="mkPlot">' + db + '<div class="mk-pcol"><div class="mkt-cv mk-cv" id="mkCv"></div><div class="mk-hist" id="mkHist" role="status" hidden><i class="mk-dot" aria-hidden="true"></i>Cargando más historia…</div>' +
+      '<div class="mk-state" id="mkState" role="status" data-k="load"></div></div></div>' +
       '<dl class="mk-statg" id="mkStatG"></dl>' +
       '<div class="mk-range" id="mkRange" role="img" aria-label="Rango de 52 semanas"><span class="mk-range-t">Rango de 52 semanas</span><div class="mk-range-b"><span class="mk-rlo" id="mkRlo">–</span>' +
       '<div class="mk-track"><i class="mk-fill" id="mkFill"></i><i class="mk-mk52" id="mkMk52"></i></div><span class="mk-rhi" id="mkRhi">–</span></div></div>' +
@@ -428,7 +510,7 @@
       '<p class="mk-foot">Datos de Yahoo Finance, Binance y CoinGecko con retraso. Informativo; no es asesoría de inversión.</p>' +
       '<span class="sr" id="mkLive" aria-live="polite"></span>';
     ['mkH1', 'mkAsof', 'mkStatus', 'mkSearch', 'mkBandHost', 'mkBand', 'mkSym', 'mkHead', 'mkMark', 'mkName', 'mkChip', 'mkExch', 'mkPill', 'mkFollow', 'mkFollowT', 'mkCmpB', 'mkPx', 'mkUnit', 'mkDelta', 'mkWhen', 'mkRo',
-      'mkPer', 'mkType', 'mkIndW', 'mkIndB', 'mkCnt', 'mkIndP', 'mkCmp', 'mkChips', 'mkCmpAdd', 'mkCmpNote', 'mkCv', 'mkState', 'mkStatG', 'mkRange', 'mkRlo', 'mkRhi', 'mkFill', 'mkMk52', 'mkAbout', 'mkPos',
+      'mkPer', 'mkTfW', 'mkTfB', 'mkTfL', 'mkTfP', 'mkType', 'mkIndW', 'mkIndB', 'mkCnt', 'mkIndP', 'mkCmp', 'mkChips', 'mkCmpAdd', 'mkCmpNote', 'mkPlot', 'mkDbar', 'mkCv', 'mkHist', 'mkState', 'mkStatG', 'mkRange', 'mkRlo', 'mkRhi', 'mkFill', 'mkMk52', 'mkAbout', 'mkPos',
       'mkWatch', 'mkTabs', 'mkUlw', 'mkBar', 'mkUl', 'mkMovers', 'mkMvg', 'mkNews', 'mkNewsT', 'mkNewsG', 'mkLive'].forEach(function (id) { els[id] = doc.getElementById(id); });
     odoAll(root);
   }
@@ -663,7 +745,7 @@
     if (per === '1D') { base = q && q.prev > 0 ? q.prev : n > 1 ? b[n - 2].c : null; }
     else if (per === '5D') { base = n > 5 ? b[n - 6].c : null; }
     else if (per === 'YTD') { var y = new Date().getUTCFullYear(); for (i = n - 1; i >= 0; i--) if (new Date(b[i].t).getUTCFullYear() < y) { base = b[i].c; break; } }
-    else if (per === 'Máx') { var mx = cpeek('m:' + sym); base = mx && mx.bars.length ? mx.bars[0].c : null; if (base == null) return undefined; }
+    else if (per === 'Máx') { var mx = cpeek('tf:1D+:' + sym) || cpeek('tf:1M:' + sym) || cpeek('tf:1W:' + sym); base = mx && mx.bars.length ? mx.bars[0].c : null; if (base == null) return undefined; }
     else {
       var cutD = new Date(); cutD.setUTCMonth(cutD.getUTCMonth() - MONTHS[per]); var cut = cutD.getTime();
       if (b[0].t <= cut + 10 * 864e5) for (i = 0; i < n; i++) if (b[i].t >= cut) { base = b[i].c; break; }
@@ -675,7 +757,7 @@
     if (!els.mkPer) return;
     var loading = !rt.daily;
     $$('.mkp', els.mkPer).forEach(function (b) {
-      var p = b.dataset.p, v = b.querySelector('.mkp-v'), on = p === st.period;
+      var p = b.dataset.p, v = b.querySelector('.mkp-v'), on = p === st.period && !st.custom; /* en modo personalizado ninguno queda marcado */
       b.setAttribute('aria-pressed', on ? 'true' : 'false');
       if (loading) { v.innerHTML = '<i class="mk-sk" style="--w:44px"></i>'; return; }
       var x = perfValue(p);
@@ -684,7 +766,8 @@
     });
   }
   function placePerInd(instant) {
-    var ind = $('.mk-per-ind', els.mkPer), btn = $('.mkp[aria-pressed="true"]', els.mkPer); if (!ind || !btn || !btn.offsetWidth) return;
+    var ind = $('.mk-per-ind', els.mkPer), btn = $('.mkp[aria-pressed="true"]', els.mkPer); if (!ind) return;
+    ind.classList.toggle('is-off', !btn); if (!btn || !btn.offsetWidth) return;
     if (instant) ind.classList.add('no-tr');
     ind.style.width = btn.offsetWidth + 'px'; ind.style.height = btn.offsetHeight + 'px'; ind.style.transform = 'translate(' + btn.offsetLeft + 'px, ' + btn.offsetTop + 'px)'; /* en móvil los periodos van en dos filas */
     if (instant) { void ind.offsetWidth; ind.classList.remove('no-tr'); }
@@ -769,7 +852,7 @@
       var n = d.bars.length, x = d.bars[n - 1], pv = n > 1 ? d.bars[n - 2].c : d.prev;
       b = { i: n - 1, t: x.t, o: x.o, h: x.h, l: x.l, c: x.c, v: x.v, chg: pv > 0 ? (x.c / pv - 1) * 100 : null, cmp: null, ind: null };
     }
-    var key = (info ? 'x' : 'r') + b.i + '|' + b.c + '|' + (b.cmp ? b.cmp.map(function (c) { return c.pct; }).join(',') : '') + '|' + st.sym + st.period + cmpMode;
+    var key = (info ? 'x' : 'r') + b.i + '|' + b.c + '|' + (b.cmp ? b.cmp.map(function (c) { return c.pct; }).join(',') : '') + '|' + st.sym + d.key + cmpMode;
     if (key === rt.roKey) return; rt.roKey = key;
     var dec = rt.dec, f = function (v) { return esc(fmtNum(v, dec)); };
     var h = '<span class="mk-ro-d">' + esc(fmtDate(b.t, d)) + '</span>';
@@ -810,13 +893,17 @@
   }
 
   /* ================= gráfica ================= */
-  function applyChart(mode) {
+  function chartPayload(d) {
+    return { bars: d.bars, intraday: d.intraday, tz: d.tz, dec: rt.dec, prev: d.prev, prevFrom: d.prevFrom, tf: { key: d.key, ms: d.tf.ms } };
+  }
+  /* mode: 'sweep' | 'fade' | false; view: { from, to } | { keep: true } | undefined (el motor decide) */
+  function applyChart(mode, view) {
     var d = rt.main; if (!d || !d.bars.length) return;
     if (!ch) { setState('error'); return; }
     rt.dec = decFor(st.sym, d.bars[d.bars.length - 1].c);
     try {
-      ch.setData({ bars: d.bars, intraday: d.intraday, prev: d.prev, tz: d.tz, dec: rt.dec }, { animate: reduce() ? false : mode });
-      ch.setType(st.type);
+      ch.setData(chartPayload(d), { animate: reduce() ? false : mode, view: view });
+      if (rt.chType !== st.type) { ch.setType(st.type); rt.chType = st.type; }
     } catch (e) { setState('error'); return; }
     rt.hasChart = true; applyIndicators();
   }
@@ -825,6 +912,7 @@
     for (var i = 0; i < cat.length; i++) if (cat[i].key === k) return cat[i];
     return null;
   }
+  /* los indicadores se calculan sobre toda la historia cargada (el motor dibuja solo lo visible) */
   function applyIndicators() {
     var d = rt.main; if (!ch || !d) return;
     var ov = [], pn = [];
@@ -832,58 +920,120 @@
       st.ind.forEach(function (k) {
         var e = indEntry(k); if (!e || e.kind === 'volume') return;
         if (e.intraday && !d.intraday) return;
-        var r; try { r = e.compute(d.all, d.tz); } catch (er) { r = null; } if (!r) return;
-        var off = d.off || 0, sl = function (a) { return a && a.slice ? a.slice(off) : a; };
-        if (e.kind === 'pane') pn.push({ key: r.key, label: r.label, min: r.min, max: r.max, guides: r.guides, series: (r.series || []).map(function (s) { return { values: sl(s.values), color: s.color, kind: s.kind }; }) });
-        else ov.push({ key: r.key, color: r.color, values: sl(r.values), band: r.band ? { upper: sl(r.band.upper), lower: sl(r.band.lower) } : undefined });
+        var r; try { r = e.compute(d.bars, d.tz); } catch (er) { r = null; } if (!r) return;
+        if (e.kind === 'pane') pn.push({ key: r.key, label: r.label, min: r.min, max: r.max, guides: r.guides, series: (r.series || []).map(function (s) { return { values: s.values, color: s.color, kind: s.kind }; }) });
+        else ov.push({ key: r.key, color: r.color, values: r.values, band: r.band ? { upper: r.band.upper, lower: r.band.lower } : undefined });
       });
     }
     try {
       ch.setOverlays(ov); ch.setPanes(pn); ch.setVolume(!rt.cmpOn && st.ind.indexOf('vol') >= 0);
     } catch (e) { }
-    els.mkCv.style.setProperty('--mk-panes', pn.length);
+    els.mkPlot.style.setProperty('--mk-panes', pn.length);
     if (ch.resize) setTimeout(function () { try { ch.resize(); } catch (e) { } }, 30);
   }
-  function loadMain(mode) {
-    var sym = st.sym, pt = ++rt.ptok, tok = rt.tok;
+  function showHist(on) { if (els.mkHist) els.mkHist.hidden = !on; }
+  /* carga la temporalidad st.tf (o o.tf) del símbolo y la pinta.
+     o.mode: animación; o.win: 'period' (ventana del periodo) | { from, to };
+     o.onEmpty(err): se llama si no hay velas (o falla la red) y ya había una gráfica: el llamador revierte */
+  function loadMain(o) {
+    o = o || {};
+    var sym = st.sym, key = o.tf || st.tf, T = TF[key], pt = ++rt.ptok;
     loadingSoon(false);
-    return fetchPeriod(sym, st.period).then(function (d) {
+    return Promise.all([fetchTF(sym, key, false), T.intra ? fetchDaily(sym).then(null, function () { return null; }) : null]).then(function (r) {
       if (pt !== rt.ptok || sym !== st.sym) return;
       clearTimeout(rt.stT);
-      if (!d || !d.bars.length) { rt.main = null; setState('empty'); paintRo(null); return; }
-      rt.main = d; onMeta(d.meta); setState('none');
-      applyChart(rt.hasChart ? 'morph' : mode || 'sweep');
-      refreshCompare(); paintRo(null); paintPerf(); paintQuote(); paintHead(); announce(); maybeNews();
+      var raw = r[0];
+      if (!raw || !raw.bars.length) {
+        if (o.onEmpty && rt.main) { setState('none'); o.onEmpty(false); return; }
+        if (T.intra && key !== '1D') { /* sin velas intradía (fondos, algunos índices): se cae a las diarias */
+          if (st.custom) toast('No hay velas de ' + T.name + ' para este símbolo.');
+          st.tf = '1D'; save(); syncQuery(); paintTf(); paintCmp(); paintInd();
+          return loadMain({ mode: o.mode, win: o.win, tf: '1D' });
+        }
+        rt.main = null; rt.view = null; showHist(false); setState('empty'); paintRo(null); return;
+      }
+      var d = { sym: sym, key: key, tf: { key: key, ms: T.ms }, bars: raw.bars, meta: raw.meta, intraday: raw.intraday, tz: raw.tz, prev: null, prevFrom: null, prevOn: false, moreDone: false, moreBusy: false, moreAt: 0 };
+      var mv = T.more ? cpeek('tf:' + key + '+:' + sym) : null; /* si esta historia extra ya se cargó antes, entra de una vez */
+      if (mv && mv.bars.length) { d.bars = mergeBars(d.bars, mv.bars); d.moreDone = true; }
+      decorate(d, r[1]);
+      rt.main = d; onMeta(raw.meta); setState('none'); showHist(false);
+      var view = o.win && o.win !== 'period' ? atLeast(d, o.win) : periodView(d);
+      applyChart(rt.hasChart ? (o.mode || 'fade') : 'sweep', view);
+      refreshCompare(); paintRo(null); paintPerf(); paintQuote(); paintHead(); paintTf(); announce(); maybeNews();
     }, function () {
       if (pt !== rt.ptok || sym !== st.sym) return;
-      clearTimeout(rt.stT); rt.main = null; setState('error');
+      clearTimeout(rt.stT);
+      if (o.onEmpty && rt.main) { setState('none'); o.onEmpty(true); return; }
+      rt.main = null; showHist(false); setState('error');
     });
   }
   function onMeta(meta) { if (!meta) return; if (!rt.meta || rt.meta.sym !== st.sym || !rt.meta.exch) rt.meta = meta; }
+  /* cambios de la ventana visible (motor): un gesto del usuario pasa a "personalizado"; al acercarse al inicio se pide más historia; las fichas de comparación siguen la ventana */
+  function onView(v) {
+    if (!v) return;
+    rt.view = v;
+    if (v.user && !st.custom) { st.custom = true; save(); syncQuery(); paintPerf(); placePerInd(false); }
+    if (v.nearStart) maybeMore();
+    if (rt.cmpOn) { recalcPct(); paintChipPcts(); }
+  }
+  function maybeMore() {
+    var d = rt.main; if (!d || d.moreDone || d.moreBusy || !TF[d.key].more || Date.now() - d.moreAt < 20000) return;
+    d.moreBusy = true; d.moreAt = Date.now(); showHist(true);
+    fetchTF(d.sym, d.key, true).then(function (r) {
+      if (d !== rt.main) return;
+      d.moreBusy = false; showHist(false);
+      if (!r || !r.bars.length) { d.moreDone = true; return; }
+      var merged = mergeBars(d.bars, r.bars); d.moreDone = true;
+      if (merged.length === d.bars.length || !ch) return;
+      d.bars = merged; decorate(d);
+      try { ch.setData(chartPayload(d), { animate: false, view: { keep: true } }); } catch (e) { return; }
+      applyIndicators(); if (st.cmp.length) refreshCompare(); paintRo(null);
+    }, function () { if (d === rt.main) { d.moreBusy = false; showHist(false); } });
+  }
 
   /* ================= comparación ================= */
-  function isIntra() { return st.period === '1D' || st.period === '5D'; }
+  function isIntra() { return !!TF[st.tf].intra; }
   function freeSlot() { for (var i = 0; i < SLOTS.length; i++) if (!st.cmp.some(function (c) { return c.slot === SLOTS[i]; })) return SLOTS[i]; return ''; }
   function shortSym(s) { return s.replace(/\.[A-Z]{1,3}$/, '').replace(/^\^/, ''); }
+  /* % de cada ficha según la ventana visible (primera y última vela visibles) */
+  function recalcPct() {
+    var d = rt.main, v = rt.view; if (!d || !d.bars.length) return;
+    var b = d.bars, t0 = v ? v.fromT : b[0].t, t1 = v ? v.toT : b[b.length - 1].t;
+    d.mainPct = winPct(b, t0, t1);
+    (rt.cmpData || []).forEach(function (x) { x.c.pct = winPct(x.bars, t0, t1); });
+  }
+  function paintChipPcts() {
+    var d = rt.main; if (!els.mkChips || !d) return;
+    $$('.mk-cpv', els.mkChips).forEach(function (el) {
+      var v, k = el.dataset.pv;
+      if (k === 'main') v = d.mainPct; else { var c = st.cmp.filter(function (x) { return x.slot === k; })[0]; v = c ? c.pct : null; }
+      var key = finite(v) ? v.toFixed(3) : ''; if (el._k === key) return; el._k = key;
+      el.innerHTML = finite(v) ? dHTML(v, 'pct') : '';
+    });
+  }
+  function cmpBars(s, d) {
+    var base = fetchTF(s, d.key, false);
+    if (!d.moreDone || !TF[d.key].more) return base;
+    return fetchTF(s, d.key, true).then(null, function () { return null; }).then(function (m) { return m || base; });
+  }
   function refreshCompare() {
     var d = rt.main, tk = ++rt.ctok; if (!d) { paintCmp(); return; }
     var active = st.cmp.length > 0 && !d.intraday; rt.cmpOn = active; paintCmp(); paintInd();
     if (!ch) return;
-    if (!active) { try { ch.setCompare([]); } catch (e) { } applyIndicators(); paintRo(null); return; }
+    if (!active) { rt.cmpData = null; try { ch.setCompare([]); } catch (e) { } applyIndicators(); paintRo(null); return; }
     applyIndicators();
     Promise.all(st.cmp.map(function (c) {
-      return (st.period === 'Máx' ? fetchMax(c.s) : fetchDaily(c.s)).then(function (r) { return { c: c, r: r }; }, function () { return { c: c, r: null }; });
+      return cmpBars(c.s, d).then(function (r) { return { c: c, r: r }; }, function () { return { c: c, r: null }; });
     })).then(function (rs) {
       if (tk !== rt.ctok || d !== rt.main) return;
-      var t0 = d.bars[0].t, list = [], bad = [];
+      var list = [], bad = [], data = [];
       rs.forEach(function (x) {
-        var bars = x.r ? x.r.bars.filter(function (b) { return b.t >= t0; }).map(function (b) { return { t: b.t, c: b.c }; }) : [];
+        var bars = x.r ? x.r.bars.map(function (b) { return { t: b.t, c: b.c }; }) : [];
         if (bars.length < 2) { bad.push(x.c); return; }
-        x.c.pct = (bars[bars.length - 1].c / bars[0].c - 1) * 100;
-        list.push({ label: shortSym(x.c.s), color: x.c.slot, bars: bars });
+        list.push({ label: shortSym(x.c.s), color: x.c.slot, bars: bars }); data.push({ c: x.c, bars: bars });
       });
       if (bad.length) { st.cmp = st.cmp.filter(function (c) { return bad.indexOf(c) < 0; }); save(); toast('No pudimos cargar ' + bad.map(function (c) { return shortSym(c.s); }).join(', ') + ' para comparar.'); }
-      d.mainPct = d.bars.length > 1 ? (d.bars[d.bars.length - 1].c / d.bars[0].c - 1) * 100 : null;
+      rt.cmpData = data; recalcPct();
       rt.cmpOn = list.length > 0;
       try { ch.setCompare(list); } catch (e) { }
       applyIndicators(); paintCmp(); paintInd(); paintRo(null);
@@ -891,20 +1041,21 @@
   }
   function paintCmp() {
     var box = els.mkCmp, d = rt.main, intra = isIntra(); if (!box) return;
+    syncDraw();
     var show = rt.cmpOpen || st.cmp.length > 0;
     box.hidden = !show;
     els.mkCmpB.setAttribute('aria-pressed', rt.cmpOpen ? 'true' : 'false'); els.mkCmpB.setAttribute('aria-expanded', rt.cmpOpen ? 'true' : 'false');
-    els.mkCmpB.disabled = intra; if (intra) els.mkCmpB.setAttribute('data-tip', 'La comparación usa cierres diarios.'); else els.mkCmpB.removeAttribute('data-tip');
+    els.mkCmpB.disabled = intra; if (intra) els.mkCmpB.setAttribute('data-tip', 'La comparación usa velas diarias o mayores.'); else els.mkCmpB.removeAttribute('data-tip');
     els.mkCmpNote.hidden = !(intra && st.cmp.length > 0);
     els.mkChips.hidden = intra; els.mkCmpAdd.hidden = !(rt.cmpOpen && st.cmp.length < 3 && !intra);
     if (intra) return;
     var h = '';
-    if (st.cmp.length) h += '<span class="mk-cc mk-cc-main"><i class="mk-cd main"></i><b>' + esc(shortSym(st.sym)) + '</b>' + (d && finite(d.mainPct) ? dHTML(d.mainPct, 'pct') : '') + '</span>';
+    if (st.cmp.length) h += '<span class="mk-cc mk-cc-main"><i class="mk-cd main"></i><b>' + esc(shortSym(st.sym)) + '</b><span class="mk-cpv" data-pv="main">' + (d && finite(d.mainPct) ? dHTML(d.mainPct, 'pct') : '') + '</span></span>';
     st.cmp.forEach(function (c) {
-      h += '<span class="mk-cc' + (rt.newChip === c.slot ? ' is-new' : '') + '" data-slot="' + c.slot + '"><i class="mk-cd" style="--c:' + esc(chartColor(c.slot)) + '"></i><b>' + esc(shortSym(c.s)) + '</b>' + (finite(c.pct) ? dHTML(c.pct, 'pct') : '') +
+      h += '<span class="mk-cc' + (rt.newChip === c.slot ? ' is-new' : '') + '" data-slot="' + c.slot + '"><i class="mk-cd" style="--c:' + esc(chartColor(c.slot)) + '"></i><b>' + esc(shortSym(c.s)) + '</b><span class="mk-cpv" data-pv="' + c.slot + '">' + (finite(c.pct) ? dHTML(c.pct, 'pct') : '') + '</span>' +
         '<button type="button" class="mk-cx" data-act="cmp-x" data-s="' + esc(c.s) + '" aria-label="Quitar ' + esc(c.s) + ' de la comparación">' + ICON_X + '</button></span>';
     });
-    els.mkChips.innerHTML = h; rt.newChip = '';
+    els.mkChips.innerHTML = h; rt.newChip = ''; paintChipPcts();
   }
   function addCompare(it) {
     var s = up(it.sym);
@@ -962,6 +1113,89 @@
       els.mkIndP.classList.remove('is-in'); void els.mkIndP.offsetWidth; els.mkIndP.classList.add('is-in');
       var f = $('.mk-sw:not(:disabled)', els.mkIndP); if (f) f.focus();
     } else if (refocus) els.mkIndB.focus();
+  }
+
+  /* ================= temporalidad ================= */
+  function paintTf() {
+    if (!els.mkTfB) return;
+    var T = TF[st.tf];
+    els.mkTfL.textContent = T.lab; els.mkTfB.setAttribute('aria-label', 'Temporalidad de las velas: ' + T.name);
+    $$('.mk-tfo', els.mkTfP).forEach(function (b) { b.setAttribute('aria-pressed', b.dataset.tf === st.tf ? 'true' : 'false'); });
+  }
+  function setTfOpen(v, refocus) {
+    if (v === rt.tfOpen) return; rt.tfOpen = v;
+    els.mkTfP.hidden = !v; els.mkTfB.setAttribute('aria-expanded', v ? 'true' : 'false');
+    if (v) {
+      els.mkTfP.classList.remove('is-in'); void els.mkTfP.offsetWidth; els.mkTfP.classList.add('is-in');
+      var f = $('.mk-tfo[aria-pressed="true"]', els.mkTfP) || $('.mk-tfo', els.mkTfP); if (f) f.focus();
+    } else if (refocus) els.mkTfB.focus();
+  }
+  /* cambiar la temporalidad a mano: conserva la ventana de tiempo visible y deja la tira de periodos sin selección */
+  function setTF(key) {
+    if (!TF[key]) return;
+    if (key === st.tf && rt.main && rt.main.key === key) { paintTf(); return; }
+    var prev = { tf: st.tf, custom: st.custom }, v = null;
+    try { v = ch && rt.hasChart ? ch.getView() : null; } catch (e) { }
+    st.tf = key; st.custom = true; save(); syncQuery(); paintPerf(); placePerInd(false); paintTf(); paintCmp(); paintInd();
+    loadMain({
+      mode: 'fade', win: v && v.fromT && v.toT ? { from: v.fromT, to: v.toT } : 'period',
+      onEmpty: function (err) {
+        toast(err ? 'No pudimos cargar las velas de ' + TF[key].name + '.' : 'No hay velas de ' + TF[key].name + ' para este símbolo.');
+        st.tf = prev.tf; st.custom = prev.custom; save(); syncQuery(); paintTf(); paintPerf(); placePerInd(false); paintCmp(); paintInd();
+      }
+    });
+  }
+
+  /* ================= barra de dibujo ================= */
+  var DRAW_OFF = 'Los dibujos se ocultan al comparar';
+  function syncDraw() {
+    if (!draw) return;
+    try { draw.setEnabled(!rt.cmpOn); } catch (e) { }
+    paintDrawBar();
+  }
+  function onDrawState(s) { rt.ds = s || null; paintDrawBar(); }
+  function paintDrawBar() {
+    var bar = els.mkDbar, Dr = win.CampoMktDraw; if (!bar || !draw) return;
+    var s = rt.ds || draw.state() || {}, off = !!rt.cmpOn;
+    bar.classList.toggle('is-off', off);
+    $$('.mk-db', bar).forEach(function (b) {
+      var a = b.dataset.da, on = false, dis = false, tip = b.dataset.tip0;
+      if (b.dataset.dt) on = s.tool === b.dataset.dt;
+      else if (a === 'magnet') on = !!s.magnet;
+      else if (a === 'hide') {
+        on = !!s.hidden; tip = on ? 'Mostrar dibujos' : 'Ocultar dibujos';
+        b.setAttribute('aria-label', tip); b.innerHTML = Dr.ICONS[on ? 'eyeOff' : 'eye'] || '';
+      }
+      else if (a === 'del') dis = !s.selected;
+      else if (a === 'clear') dis = !s.count;
+      if (b.dataset.dt || a === 'magnet' || a === 'hide') b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      if (a === 'del' || a === 'clear') { b.disabled = dis && !off; b.classList.toggle('is-dis', off || dis); }
+      else b.classList.toggle('is-dis', off);
+      b.setAttribute('aria-disabled', off ? 'true' : 'false'); if (!off) b.removeAttribute('aria-disabled');
+      b.setAttribute('data-tip', off ? DRAW_OFF : tip);
+    });
+  }
+  function onDrawClick(b) {
+    if (!draw || rt.cmpOn || b.disabled) return;
+    var s = rt.ds || draw.state() || {}, a = b.dataset.da;
+    if (b.dataset.dt) { draw.setTool(s.tool === b.dataset.dt && b.dataset.dt !== 'cursor' ? 'cursor' : b.dataset.dt); return; }
+    if (a === 'magnet') draw.setMagnet(!s.magnet);
+    else if (a === 'hide') draw.setHidden(!s.hidden);
+    else if (a === 'del') draw.deleteSelected();
+    else if (a === 'clear') {
+      var n = draw.clearAll();
+      if (n > 0) undoToast(n === 1 ? '1 dibujo borrado' : n + ' dibujos borrados', function () { draw.undo(); });
+    }
+  }
+  function dbarEdges() {
+    var b = els.mkDbar; if (!b) return;
+    var v = b.getAttribute('aria-orientation') === 'vertical';
+    b.classList.toggle('can-l', !v && b.scrollLeft > 4); b.classList.toggle('can-r', !v && b.scrollLeft + b.clientWidth < b.scrollWidth - 4);
+    b.classList.toggle('can-t', v && b.scrollTop > 4); b.classList.toggle('can-b', v && b.scrollTop + b.clientHeight < b.scrollHeight - 4);
+  }
+  function dbarOrient() {
+    if (!els.mkDbar) return;
+    els.mkDbar.setAttribute('aria-orientation', win.matchMedia && matchMedia('(min-width: 900px)').matches ? 'vertical' : 'horizontal'); dbarEdges();
   }
 
   /* ================= banda de mercados ================= */
@@ -1145,13 +1379,19 @@
     }).then(null, noop).then(function () { rt.polling = null; });
     return rt.polling;
   }
+  /* solo si la última vela de la temporalidad sigue formándose (intradía: siempre; 1D: es de hoy; 1S/1M: el periodo no ha terminado) */
+  function liveOk(d) {
+    var lb = d.bars[d.bars.length - 1]; if (d.intraday) return true;
+    if (d.key === '1D') return dayKey(lb.t, d.tz) === dayKey(Date.now(), d.tz);
+    return Date.now() - lb.t < d.tf.ms * 1.05;
+  }
   function paintLive(changed) {
     var sym = st.sym;
     paintBand(changed); paintWatchLive(changed); paintMovers();
     if (changed[sym] !== undefined) {
       paintQuote(changed[sym]); paintPerf(); paintStats(); announce();
       var lv = rt.live[sym], d = rt.main;
-      if (ch && d && lv && changed[sym] !== 0 && (d.intraday || (!d.intraday && dayKey(d.bars[d.bars.length - 1].t, d.tz) === dayKey(Date.now(), d.tz)))) { try { ch.live(lv.price); } catch (e) { } }
+      if (ch && d && lv && changed[sym] !== 0 && liveOk(d)) { try { ch.live(lv.price); } catch (e) { } }
     } else paintWhen();
   }
   function startPolling() {
@@ -1167,13 +1407,14 @@
     try { doc.dispatchEvent(new CustomEvent('campo:mk-symbol', { detail: { sym: sym } })); } catch (e) { } /* fundamentales y estacionalidad (mercados-fund.js) */
     pushRecent(sym); save();
     st.cmp = st.cmp.filter(function (c) { return c.s !== sym; });
-    rt.main = null; rt.meta = null; rt.info = null; rt.newsSym = ''; rt.announced = ''; rt.cross = null; rt.roKey = '';
+    rt.main = null; rt.meta = null; rt.info = null; rt.newsSym = ''; rt.announced = ''; rt.cross = null; rt.roKey = ''; rt.view = null; rt.cmpData = null; showHist(false);
+    if (draw) { try { draw.setSymbol(sym); } catch (e) { } }
     var cd = cpeek('d:' + sym); rt.daily = cd || null; if (cd) rt.meta = cd.meta;
     swapHead(function () { paintHead(); paintQuote(); });
     paintBand(null); paintWatchSel(); paintPos(); paintPerf(); paintStats(); paintRo(null); paintCmp(); paintInd();
     els.mkNews.hidden = true;
     loadingSoon(!rt.hasChart);
-    loadMain(rt.hasChart ? 'morph' : 'sweep');
+    loadMain({ mode: rt.hasChart ? 'fade' : 'sweep', win: 'period' });
     fetchDaily(sym).then(function (dl) {
       if (tok !== rt.tok) return;
       rt.daily = dl; if (dl) { onMeta(dl.meta); paintWatchSpark(sym); }
@@ -1182,22 +1423,33 @@
     fetchInfo(sym).then(function (info) { if (tok !== rt.tok) return; rt.info = info; paintStats(); paintHead(); }, noop);
     if (!rt.live[sym]) poll();
   }
-  /* periodo y tipo de gráfica viajan en la URL (?r=3M&t=velas) solo cuando no son los de siempre */
+  /* periodo, tipo y temporalidad viajan en la URL (?r=3M&t=velas&iv=15m) solo cuando no son los de siempre (iv solo si no es la del periodo) */
   function syncQuery() {
     /* solo sobre una ruta de Mercados: si el usuario ya se fue (Atrás, navegación rápida), escribir aquí dejaba "#?t=velas" en Inicio */
     var S = win.CampoSections; if (!S || !S.setQuery || !rt.visible || !/^#mercados(?:[/?]|$)/.test(location.hash)) return;
-    S.setQuery({ r: st.period === '1A' ? '' : st.period, t: st.type === 'candles' ? 'velas' : '' });
+    S.setQuery({ r: st.period === '1A' ? '' : st.period, t: st.type === 'candles' ? 'velas' : '', iv: st.tf === PER_TF[st.period] ? '' : st.tf });
   }
   function setType(t) {
     if (t === st.type) return; st.type = t; save();
     $$('button', els.mkType).forEach(function (x, i) { var on = x.dataset.t === t; x.setAttribute('aria-pressed', on ? 'true' : 'false'); if (on) els.mkType.style.setProperty('--i', i); });
-    applyChart('morph');
+    if (ch && rt.hasChart) { try { ch.setType(t); rt.chType = t; } catch (e) { } } /* el motor hace el fundido y conserva la ventana */
   }
+  /* un periodo es un atajo: fija temporalidad y ventana. Si la temporalidad ya está cargada solo se anima la ventana; si no, se carga */
   function changePeriod(p) {
-    if (p === st.period) return;
-    st.period = p; save(); syncQuery(); paintPerf(); placePerInd(false);
-    rt.roKey = ''; loadMain('morph').then(function () { paintPerf(); });
+    if (p === st.period && !st.custom) return;
+    var key = PER_TF[p], d = rt.main;
+    st.period = p; st.custom = false; st.tf = key; save(); syncQuery(); paintPerf(); placePerInd(false); paintTf(); rt.roKey = '';
     paintCmp(); paintInd();
+    if (d && ch && rt.hasChart && d.sym === st.sym && d.key === key) {
+      ++rt.ptok; clearTimeout(rt.stT); setState('none'); /* cancela una carga en vuelo de otra temporalidad */
+      if ((p === '1D' && d.intraday) !== d.prevOn) { /* la línea de cierre anterior vive en los datos: solo el periodo 1D la lleva */
+        decorate(d);
+        try { ch.setData(chartPayload(d), { animate: false, view: { keep: true } }); } catch (e) { }
+      }
+      try { ch.setView(periodView(d), { animate: !reduce() }); } catch (e) { }
+      return;
+    }
+    loadMain({ mode: 'fade', win: 'period' }).then(function () { paintPerf(); });
   }
 
   /* ================= ruteo, visibilidad y eventos ================= */
@@ -1213,9 +1465,14 @@
     importWatch(); build(); paintStatus(); buildIndPop(); paintInd();
     if (win.CampoMktChart && win.CampoMktChart.create) {
       try {
-        ch = win.CampoMktChart.create(els.mkCv, { fmt: function (v) { return fmtNum(v, rt.dec); }, fmtPct: function (v) { return pct(v); }, onCross: onCross, label: 'Gráfica de precios del símbolo seleccionado' });
+        ch = win.CampoMktChart.create(els.mkCv, { fmt: function (v) { return fmtNum(v, rt.dec); }, fmtPct: function (v) { return pct(v); }, onCross: onCross, onView: onView, label: 'Gráfica de precios del símbolo seleccionado' });
       } catch (e) { ch = null; if (win.console) console.error(e); }
     }
+    if (ch && win.CampoMktDraw && win.CampoMktDraw.create && els.mkDbar) {
+      try { draw = win.CampoMktDraw.create(ch, { onState: onDrawState }); draw.setSymbol(st.sym); rt.ds = draw.state(); } catch (e) { draw = null; if (win.console) console.error(e); }
+    }
+    if (!draw && els.mkDbar) { els.mkDbar.remove(); els.mkDbar = null; els.mkPlot.classList.remove('has-db'); } /* sin capa de dibujo no hay barra */
+    paintTf(); paintDrawBar();
     mainCombo = Combo(els.mkSearch, { label: 'Buscar un instrumento', placeholder: 'Busca una acción, ETF, índice, divisa o cripto…', kbd: true, star: true, recents: true, onPick: function (it) { go(it.sym, it.name); } });
     cmpCombo = Combo(els.mkCmpAdd, { label: 'Comparar con otro símbolo', placeholder: 'Agrega un símbolo para comparar…', small: true, onPick: addCompare, onClose: function () { rt.cmpOpen = false; paintCmp(); els.mkCmpB.focus(); } });
     root.addEventListener('click', onClick);
@@ -1224,17 +1481,37 @@
       var j = e.key === 'ArrowRight' ? i + 1 : e.key === 'ArrowLeft' ? i - 1 : e.key === 'Home' ? 0 : e.key === 'End' ? l.length - 1 : -1;
       if (j < 0) return; e.preventDefault(); l[(j + l.length) % l.length].focus();
     });
+    els.mkTfP.addEventListener('keydown', function (e) {
+      var k = e.key;
+      if (k === 'Escape') { e.preventDefault(); e.stopPropagation(); setTfOpen(false, true); return; }
+      if (k === 'Tab') { setTfOpen(false, false); return; }
+      var l = $$('.mk-tfo', els.mkTfP), i = l.indexOf(doc.activeElement); if (i < 0) return;
+      var j = k === 'ArrowRight' || k === 'ArrowDown' ? i + 1 : k === 'ArrowLeft' || k === 'ArrowUp' ? i - 1 : k === 'Home' ? 0 : k === 'End' ? l.length - 1 : -1;
+      if (j < 0) return; e.preventDefault(); l[(j + l.length) % l.length].focus();
+    });
+    if (els.mkDbar) {
+      els.mkDbar.addEventListener('keydown', function (e) {
+        var l = $$('.mk-db', els.mkDbar).filter(function (x) { return !x.disabled; }), i = l.indexOf(doc.activeElement); if (i < 0) return;
+        var j = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? i + 1 : e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? i - 1 : e.key === 'Home' ? 0 : e.key === 'End' ? l.length - 1 : -1;
+        if (j < 0) return; e.preventDefault(); l[(j + l.length) % l.length].focus();
+      });
+      els.mkDbar.addEventListener('scroll', dbarEdges, { passive: true });
+      if (win.matchMedia) { var mq = matchMedia('(min-width: 900px)'); if (mq.addEventListener) mq.addEventListener('change', dbarOrient); else if (mq.addListener) mq.addListener(dbarOrient); }
+      dbarOrient();
+    }
     els.mkIndP.addEventListener('keydown', function (e) {
       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setIndOpen(false, true); }
       else if (e.key === 'Tab') { var l = $$('.mk-sw:not(:disabled)', els.mkIndP); if (!l.length) return; if (e.shiftKey && doc.activeElement === l[0]) { e.preventDefault(); l[l.length - 1].focus(); } else if (!e.shiftKey && doc.activeElement === l[l.length - 1]) { e.preventDefault(); l[0].focus(); } }
     });
     doc.addEventListener('pointerdown', function (e) {
       if (!els.mkIndP.hidden && !els.mkIndW.contains(e.target)) setIndOpen(false, false);
+      if (rt.tfOpen && !els.mkTfW.contains(e.target)) setTfOpen(false, false);
       if (rt.cmpOpen && !els.mkCmp.contains(e.target) && !els.mkCmpB.contains(e.target)) { rt.cmpOpen = false; paintCmp(); }
     });
     doc.addEventListener('keydown', function (e) {
       if (e.key !== 'Escape' || !rt.visible) return;
       if (!els.mkIndP.hidden) { setIndOpen(false, true); return; }
+      if (rt.tfOpen) { setTfOpen(false, true); return; }
       if (rt.cmpOpen) { rt.cmpOpen = false; paintCmp(); els.mkCmpB.focus(); }
     });
     doc.addEventListener('keydown', function (e) {
@@ -1244,7 +1521,7 @@
         e.preventDefault(); mainCombo.focus();
       }
     });
-    if (win.ResizeObserver) new ResizeObserver(function () { placePerInd(true); placeBar(true); }).observe(els.mkSym);
+    if (win.ResizeObserver) new ResizeObserver(function () { placePerInd(true); placeBar(true); dbarEdges(); }).observe(els.mkSym);
     /* la tira de mercados se desplaza dentro de su caja: bordes desvanecidos del lado donde quedan tarjetas fuera de vista */
     var bandEdges = function () { var b = els.mkBand, h = els.mkBandHost; if (!b || !h) return; h.classList.toggle('can-l', b.scrollLeft > 4); h.classList.toggle('can-r', b.scrollLeft + b.clientWidth < b.scrollWidth - 4); };
     els.mkBand.addEventListener('scroll', bandEdges, { passive: true });
@@ -1270,21 +1547,24 @@
       return;
     }
     if (t.closest('#mkCmpB')) { rt.cmpOpen = !rt.cmpOpen; paintCmp(); if (rt.cmpOpen && !els.mkCmpAdd.hidden) cmpCombo.focus(); return; }
-    if (t.closest('#mkIndB')) { setIndOpen(els.mkIndP.hidden, true); return; }
+    if (t.closest('#mkIndB')) { setTfOpen(false, false); setIndOpen(els.mkIndP.hidden, true); return; }
+    if (t.closest('#mkTfB')) { if (!els.mkIndP.hidden) setIndOpen(false, false); setTfOpen(!rt.tfOpen, true); return; }
+    if ((b = t.closest('.mk-tfo'))) { setTfOpen(false, true); setTF(b.dataset.tf); return; }
+    if ((b = t.closest('.mk-db'))) { onDrawClick(b); return; }
     if ((b = t.closest('.mk-sw'))) { if (!b.disabled) toggleInd(b.dataset.k); return; }
     if ((b = t.closest('[data-act]'))) {
       var a = b.dataset.act;
       if (a === 'go') go(b.dataset.s);
       else if (a === 'unfollow') unfollow(b.dataset.s);
       else if (a === 'cmp-x') removeCompare(b.dataset.s);
-      else if (a === 'retry') { cdrop(st.sym); rt.hasChart = rt.hasChart && !!rt.main; loadingSoon(true); loadMain('sweep'); fetchDaily(st.sym).then(function (dl) { rt.daily = dl; paintPerf(); paintStats(); paintQuote(); }, noop); }
+      else if (a === 'retry') { cdrop(st.sym); rt.hasChart = rt.hasChart && !!rt.main; loadingSoon(true); loadMain({ mode: 'sweep', win: 'period' }); fetchDaily(st.sym).then(function (dl) { rt.daily = dl; paintPerf(); paintStats(); paintQuote(); }, noop); }
       else if (a === 'pos') { var p = findPos(st.sym); if (p) doc.dispatchEvent(new CustomEvent('campo:open-position', { detail: { ticker: p.ticker } })); }
     }
   }
   function onRoute(e) {
     var d = e.detail || {}; if (d.sec !== 'mercados') return;
-    var qs = win.CampoSections && win.CampoSections.query ? win.CampoSections.query() : {}, qp = qs.r && PERIODS.indexOf(qs.r) >= 0 ? qs.r : null, qt = qs.t === 'velas' ? 'candles' : qs.t === 'area' ? 'area' : null, wasBuilt = rt.built;
-    if (!wasBuilt) { if (qp) st.period = qp; if (qt) st.type = qt; } /* antes de armar la pantalla, para que nazca con lo del enlace */
+    var qs = win.CampoSections && win.CampoSections.query ? win.CampoSections.query() : {}, qp = qs.r && PERIODS.indexOf(qs.r) >= 0 ? qs.r : null, qt = qs.t === 'velas' ? 'candles' : qs.t === 'area' ? 'area' : null, qi = qs.iv && TF[qs.iv] ? qs.iv : null, wasBuilt = rt.built;
+    if (!wasBuilt) { if (qp) { st.period = qp; st.custom = false; st.tf = PER_TF[qp]; } if (qi) { st.tf = qi; st.custom = true; } if (qt) st.type = qt; } /* antes de armar la pantalla, para que nazca con lo del enlace */
     ensureBuilt();
     var m = /^#mercados\/([^?]+)/.exec(d.hash || ''), sym = m ? up(safeDecode(m[1])) : '';
     if (sym && !SYM_RE.test(sym)) sym = ''; /* basura en la URL: se ignora y no se guarda */
@@ -1297,7 +1577,7 @@
     if (sym && sym !== st.sym) { st.sym = sym; loadSymbol(); }
     else if (!rt.loaded) loadSymbol();
     if (first || !rt.pt) { startPolling(); paintStatus(); }
-    if (wasBuilt) { if (qp && qp !== st.period) changePeriod(qp); if (qt && qt !== st.type) setType(qt); }
+    if (wasBuilt) { if (qp && qp !== st.period) changePeriod(qp); if (qi && qi !== st.tf) setTF(qi); if (qt && qt !== st.type) setType(qt); }
     syncQuery();
     requestAnimationFrame(function () { placePerInd(true); placeBar(true); });
   }
@@ -1309,6 +1589,7 @@
   win.CampoMercados = {
     open: function (sym, name) { go(sym, name); },
     follow: function (sym, name) { importWatch(); follow(sym, name); },
-    isFollowed: function (sym) { return isFollowed(sym); }
+    isFollowed: function (sym) { return isFollowed(sym); },
+    _t: { agg4: agg4, mergeBars: mergeBars, winPct: winPct, periodView: periodView, decorate: decorate, TF: TF, PER_TF: PER_TF, st: st } /* funciones puras, para pruebas */
   };
 })();
