@@ -6,6 +6,9 @@
     "public": ".",
     "cleanUrls": true,
     "trailingSlash": false,
+    "rewrites": [
+      { "source": "/robots.txt", "destination": "/seo-robots.text" }
+    ],
     "ignore": [
       "firebase.json",
       ".firebaserc",
@@ -121,6 +124,24 @@
           {
             "key": "Cache-Control",
             "value": "no-cache"
+          }
+        ]
+      },
+      {
+        "source": "/robots.txt",
+        "headers": [
+          {
+            "key": "Content-Type",
+            "value": "text/plain; charset=utf-8"
+          }
+        ]
+      },
+      {
+        "source": "/@(main|main-clasico|login|registro|success|p|admin|tv-heatmap|landing-v2|landing-v3|landing-v4|login-v4|registro-v4|planes-v4|privacidad-v4|terminos-v4)",
+        "headers": [
+          {
+            "key": "X-Robots-Tag",
+            "value": "noindex, nofollow"
           }
         ]
       }
