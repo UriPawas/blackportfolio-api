@@ -1,0 +1,138 @@
+/* Portify · Campo · planes (planes.html). Se carga DESPUÉS de campo-base.css, campo-landing.css y campo-motion.css:
+   reutiliza barra, escalera de planes, pie y fondos; aquí solo vive lo propio de esta página (cabecera, matriz comparativa,
+   preguntas y cierre). Ningún color crudo: todo sale de los tokens de campo-base.css. */
+
+/* ---------- cabecera ---------- */
+.pl-hero { display: block; min-height: 0; padding-top: var(--s-7); padding-bottom: var(--s-2); }
+.pl-hero .hero-copy { max-width: 780px; }
+.pl-hero h1 { max-width: 15ch; text-wrap: balance; }
+.pl-hero .lede { max-width: 58ch; }
+.pl-facts { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px 24px; font-size: 14.5px; color: var(--text-2); }
+.pl-facts li { display: inline-flex; align-items: center; gap: 8px; min-height: 28px; }
+.pl-facts .ic { width: 17px; height: 17px; color: var(--accent-ink); }
+
+/* ciclo de cobro: la píldora Mensual/Anual y, debajo, lo que cambia */
+.pl-bill { display: grid; justify-items: end; gap: 8px; }
+.pl-bill .seg { min-width: 228px; }
+.pl-save { margin: 0; min-height: 20px; font-size: 13px; color: var(--text-3); text-align: right; }
+
+/* ---------- matriz comparativa ---------- */
+.pl-matrix { margin-top: var(--s-6); padding: 0; scroll-margin-top: calc(var(--nav-h) + 12px); }
+.pl-matrix:focus { outline: none; }
+.pl-matrix .compare-top { padding: var(--s-5) var(--s-5) var(--s-4); margin: 0; }
+.pl-matrix .compare-top h3 { font-size: 18px; }
+/* recorta las esquinas de abajo al radio de la lámina sin crear contenedor de scroll: el encabezado sigue pegándose a la barra */
+.pl-clip { clip-path: inset(0 round 0 0 calc(var(--r-lg) - 1px) calc(var(--r-lg) - 1px)); }
+.pl-pick { display: none; }
+
+.pl-tbl { --feat: color-mix(in srgb, var(--accent) 7%, var(--s1)); width: 100%; border-collapse: separate; border-spacing: 0; table-layout: fixed; }
+.pl-tbl th, .pl-tbl td { padding: 14px 12px; border-top: 1px solid var(--line); background: var(--s1); text-align: center; vertical-align: middle; font-size: 14.5px; line-height: 1.35; }
+.pl-tbl th:first-child, .pl-tbl td:first-child { width: 31%; text-align: left; padding-left: var(--s-5); }
+.pl-tbl tbody th[scope="row"] { font-weight: 500; color: var(--text); text-wrap: pretty; }
+.pl-tbl td { font-weight: 600; color: var(--text); text-wrap: balance; }
+.pl-tbl .pl-feat { background: var(--feat); }
+
+/* encabezado de plan: se queda pegado bajo la barra al recorrer el cuadro */
+.pl-tbl thead th { position: sticky; top: var(--nav-h); z-index: 4; padding-block: 16px; border-top: 1px solid var(--line); box-shadow: 0 1px 0 var(--line); }
+.pl-tbl thead .pl-feat { box-shadow: inset 0 2px 0 var(--accent), 0 1px 0 var(--line); }
+.pl-h-t { font-size: 12.5px; font-weight: 500; color: var(--text-3); }
+.pl-h-n { display: block; font-size: 15px; font-weight: 700; letter-spacing: -0.01em; color: var(--text); }
+.pl-h-p { display: block; margin-top: 2px; font-size: 13px; font-weight: 500; color: var(--text-3); font-variant-numeric: tabular-nums; }
+
+/* grupos */
+.pl-tbl .pl-grp th { padding: 16px var(--s-5) 10px; background: var(--s2); text-align: left; font-size: 13px; font-weight: 600; letter-spacing: 0.01em; color: var(--text-2); }
+
+/* sí / no: marca dibujada en un solo trazo; el "no" casi se retira para que lo incluido destaque */
+.pl-yes, .pl-no { display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; vertical-align: middle; }
+.pl-yes { background: var(--accent-soft); color: var(--accent-ink); }
+.pl-no { color: var(--text-3); opacity: 0.75; }
+.pl-yes svg, .pl-no svg { width: 18px; height: 18px; stroke-dasharray: 1; stroke-dashoffset: 0; }
+
+/* fila bajo el cursor (la columna destacada conserva su tinte) */
+@media (hover: hover) {
+  .pl-tbl tbody tr:not(.pl-grp) > * { transition: background-color 120ms var(--ease-out); }
+  .pl-tbl tbody tr:not(.pl-grp):hover > * { background: var(--s2); }
+  .pl-tbl tbody tr:not(.pl-grp):hover > .pl-feat { background: color-mix(in srgb, var(--accent) 11%, var(--s2)); }
+}
+
+/* pie: una acción por plan; el texto envuelve en vez de cortarse */
+.pl-tbl tfoot td { padding: var(--s-4) 12px var(--s-5); }
+.pl-tbl tfoot td:first-child { padding-left: var(--s-5); }
+.pl-tbl tfoot .btn { padding: 0 10px; font-size: 14px; line-height: 1.2; text-align: center; white-space: normal; }
+
+/* el único gesto propio: al llegar al cuadro, las marcas se dibujan fila por fila. Solo existe el estado oculto si el script corre (.pl-arm) */
+@keyframes pl-draw { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
+html.motion-ok .pl-matrix.pl-arm:not(.in) .pl-yes svg { stroke-dashoffset: 1; }
+html.motion-ok .pl-matrix.pl-arm.in .pl-yes svg { animation: pl-draw 460ms var(--ease-expo) both; animation-delay: calc(var(--r, 0) * 38ms + 140ms); }
+
+/* barra: la página actual */
+.nav-links a[aria-current="page"] { color: var(--text); background: var(--s2); }
+
+/* ---------- preguntas ---------- */
+.pl-faq { padding: 0; overflow: hidden; }
+.pl-faq details { border-top: 1px solid var(--line); }
+.pl-faq details:first-child { border-top: 0; }
+.pl-faq summary { list-style: none; display: flex; align-items: center; justify-content: space-between; gap: var(--s-4); min-height: 64px; padding: 14px var(--s-5); font-size: 16px; font-weight: 600; letter-spacing: -0.01em; cursor: pointer; transition: background-color 140ms var(--ease-out); }
+.pl-faq summary::-webkit-details-marker { display: none; }
+.pl-faq summary:focus-visible { outline-offset: -3px; border-radius: 0; }
+@media (hover: hover) { .pl-faq summary:hover { background: var(--s2); } }
+.pl-chev { width: 18px; height: 18px; flex: none; color: var(--text-3); transition: transform 240ms var(--ease-out), color 140ms var(--ease-out); }
+.pl-faq details[open] .pl-chev { transform: rotate(180deg); color: var(--accent-ink); }
+.pl-faq details p { max-width: 70ch; padding: 0 var(--s-5) var(--s-5); color: var(--text-2); text-wrap: pretty; }
+.pl-faq details[open] p { animation: pl-in 280ms var(--ease-expo); }
+@keyframes pl-in { from { opacity: 0; transform: translateY(-4px); } }
+.pl-faq .lnk { min-height: 0; display: inline; }
+
+/* ---------- cierre ---------- */
+.pl-end { padding-bottom: var(--s-8); }
+.pl-cta { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s-5); padding: var(--s-6); }
+.pl-cta h2 { margin-bottom: 8px; font-family: var(--display); font-weight: 400; font-size: clamp(1.7rem, 1.2rem + 1.6vw, 2.4rem); line-height: 1.1; letter-spacing: -0.015em; }
+.pl-cta p { max-width: 46ch; color: var(--text-2); text-wrap: pretty; }
+
+/* ---------- tableta ---------- */
+@media (max-width: 1100px) {
+  .pl-tbl th, .pl-tbl td { padding: 12px 8px; font-size: 14px; }
+  .pl-tbl th:first-child, .pl-tbl td:first-child { width: 30%; padding-left: var(--s-4); }
+  .pl-tbl .pl-grp th { padding-left: var(--s-4); }
+  .pl-matrix .compare-top { padding-inline: var(--s-4); }
+}
+
+/* ---------- teléfono y tableta vertical: un plan a la vez, junto a la columna de características ---------- */
+@media (max-width: 760px) {
+  .pl-pick { display: grid; }
+  .pl-tbl[data-sel] tr:not(.pl-grp) > :not(:first-child) { display: none; }
+  .pl-tbl[data-sel="1"] tr:not(.pl-grp) > :nth-child(2),
+  .pl-tbl[data-sel="2"] tr:not(.pl-grp) > :nth-child(3),
+  .pl-tbl[data-sel="3"] tr:not(.pl-grp) > :nth-child(4),
+  .pl-tbl[data-sel="4"] tr:not(.pl-grp) > :nth-child(5) { display: table-cell; }
+  .pl-tbl th:first-child, .pl-tbl td:first-child { width: 56%; }
+  .pl-tbl th, .pl-tbl td { padding: 12px 10px; font-size: 14.5px; }
+  .pl-tbl tbody th[scope="row"] { font-size: 14px; }
+  .pl-tbl .pl-grp th { padding-block: 14px 8px; }
+  /* sin JS no hay selector de plan: el cuadro completo se desplaza en horizontal */
+  html:not(.js) .pl-clip { overflow-x: auto; clip-path: none; }
+  html:not(.js) .pl-tbl { min-width: 680px; }
+}
+
+@media (max-width: 640px) {
+  .pl-hero { padding-top: var(--s-5); }
+  .pl-facts { font-size: 14px; gap: 4px 18px; }
+  .pl-bill { width: 100%; justify-items: stretch; }
+  .pl-bill .seg { min-width: 0; width: 100%; }
+  .pl-save { text-align: left; }
+  .pl-matrix { margin-top: var(--s-5); }
+  .pl-matrix .compare-top { padding: var(--s-4) var(--s-3) var(--s-3); }
+  .pl-pick { width: 100%; }
+  .pl-faq summary { padding-inline: var(--s-4); min-height: 60px; font-size: 15.5px; }
+  .pl-faq details p { padding: 0 var(--s-4) var(--s-4); }
+  .pl-cta { padding: var(--s-5) var(--s-4); }
+  .pl-cta .cta-row { width: 100%; }
+  .pl-cta .cta-row .btn { flex: 1 1 100%; }
+  .pl-end { padding-bottom: var(--s-7); }
+}
+
+/* ---------- movimiento reducido ---------- */
+@media (prefers-reduced-motion: reduce) {
+  .pl-chev, .pl-faq summary, .pl-tbl tbody tr > * { transition: none; }
+  .pl-faq details[open] p { animation: none; }
+}
