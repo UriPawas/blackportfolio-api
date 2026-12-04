@@ -4,6 +4,8 @@
   },
   "hosting": {
     "public": ".",
+    "cleanUrls": true,
+    "trailingSlash": false,
     "ignore": [
       "firebase.json",
       ".firebaserc",
@@ -64,7 +66,7 @@
     ],
     "headers": [
       {
-        "source": "/tv-heatmap.html",
+        "source": "/tv-heatmap**",
         "headers": [
           {
             "key": "Cache-Control",

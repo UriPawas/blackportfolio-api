@@ -106,6 +106,11 @@ jobs:
             fi
             echo "  $ruta -> $codigo (correcto)"
           done
-          codigo=$(curl -s -o /dev/null -w '%{http_code}' https://portify-6467f.web.app/index.html)
+          codigo=$(curl -s -o /dev/null -w '%{http_code}' https://portify-6467f.web.app/)
           [ "$codigo" = "200" ] || { echo "FALLO: el sitio no responde ($codigo)"; exit 1; }
+          # URLs limpias: /login responde 200 y /login.html redirige (301) a /login.
+          codigo=$(curl -s -o /dev/null -w '%{http_code}' https://portify-6467f.web.app/login)
+          [ "$codigo" = "200" ] || { echo "FALLO: /login no responde 200 ($codigo)"; exit 1; }
+          codigo=$(curl -s -o /dev/null -w '%{http_code}' https://portify-6467f.web.app/login.html)
+          [ "$codigo" = "301" ] || { echo "FALLO: /login.html no redirige a /login ($codigo)"; exit 1; }
           echo "Sitio publicado y verificado."

@@ -1360,7 +1360,7 @@ def _digest_email_body(display_name: str | None, summary: dict) -> str:
         lines.append(f"  • Peor movimiento del día: {t} {chg:+.1f}%")
     lines += ["",
               "Entra a tu panel para ver el análisis completo (riesgo, atribución y más):",
-              f"{FRONTEND_BASE_URL}/main.html", "",
+              f"{FRONTEND_BASE_URL}/main", "",
               "— BlackPortfolio",
               "Recibes este resumen por tener una cuenta con portafolio activo. "
               "Si no quieres recibirlo, responde a este correo y lo desactivamos."]
@@ -3747,8 +3747,8 @@ async def stripe_create_session(
                 },
                 "quantity": 1,
             }],
-            success_url=f"{FRONTEND_BASE_URL}/success.html?session_id={{CHECKOUT_SESSION_ID}}",
-            cancel_url=f"{FRONTEND_BASE_URL}/index.html#plans",
+            success_url=f"{FRONTEND_BASE_URL}/success?session_id={{CHECKOUT_SESSION_ID}}",
+            cancel_url=f"{FRONTEND_BASE_URL}/#plans",
             client_reference_id=uid,
             metadata={"plan": plan, "billing_cycle": body.billingCycle, "uid": uid},
             subscription_data={"metadata": {"plan": plan, "billing_cycle": body.billingCycle, "uid": uid}},
@@ -3858,7 +3858,7 @@ def stripe_customer_portal(
     try:
         portal = stripe.billing_portal.Session.create(
             customer=customer_id,
-            return_url=f"{FRONTEND_BASE_URL}/main.html#settings",
+            return_url=f"{FRONTEND_BASE_URL}/main#settings",
         )
         return {"url": portal.url}
     except stripe.StripeError as exc:

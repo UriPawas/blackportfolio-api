@@ -53,4 +53,4 @@ def test_digest_email_body_incluye_totales_y_movers():
     assert "Hola Uriel" in body
     assert "USD" in body and "MXN" in body
     assert "AAPL" in body and "MSFT" in body
-    assert "main.html" in body
+    assert "/main" in body and "main.html" not in body

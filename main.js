@@ -11939,7 +11939,7 @@ function closeModal(id) { document.getElementById(id).classList.add("hidden"); }
 
 // ── Compartir portafolio (#12) ─────────────────────────────────────────────
 function _shareUrlForToken(tok) {
-  return `${window.location.origin}/p.html?t=${encodeURIComponent(tok)}`;
+  return `${window.location.origin}/p?t=${encodeURIComponent(tok)}`;
 }
 
 function _wireShareModal() {
