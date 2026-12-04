@@ -480,7 +480,7 @@ def _coingecko_prices_batch(symbols: list) -> dict:
 
 stripe.api_key = os.environ.get("STRIPE_SECRET_KEY", "")
 STRIPE_WEBHOOK_SECRET = os.environ.get("STRIPE_WEBHOOK_SECRET", "")
-FRONTEND_BASE_URL = os.environ.get("FRONTEND_BASE_URL", "https://portify-6467f.web.app").rstrip("/")
+FRONTEND_BASE_URL = os.environ.get("FRONTEND_BASE_URL", "https://portify.lat").rstrip("/")
 
 PLAN_PRICES = {
     "Explorer":    {"monthly": 0,     "yearly": 0},
@@ -572,6 +572,8 @@ async def _limit_body_size(request: Request, call_next):
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
+        "https://portify.lat",
+        "https://www.portify.lat",
         "https://portify-6467f.web.app",
         "https://portify-6467f.firebaseapp.com",
     ],
@@ -1358,7 +1360,7 @@ def _digest_email_body(display_name: str | None, summary: dict) -> str:
         lines.append(f"  • Peor movimiento del día: {t} {chg:+.1f}%")
     lines += ["",
               "Entra a tu panel para ver el análisis completo (riesgo, atribución y más):",
-              "https://portify-6467f.web.app/main.html", "",
+              f"{FRONTEND_BASE_URL}/main.html", "",
               "— BlackPortfolio",
               "Recibes este resumen por tener una cuenta con portafolio activo. "
               "Si no quieres recibirlo, responde a este correo y lo desactivamos."]
@@ -4075,7 +4077,7 @@ def _openrouter_chat(models, messages, temperature=0.4, max_tokens=2200):
                 "https://openrouter.ai/api/v1/chat/completions",
                 headers={
                     "Authorization": f"Bearer {OPENROUTER_API_KEY}",
-                    "HTTP-Referer": "https://portify-6467f.web.app",
+                    "HTTP-Referer": FRONTEND_BASE_URL,
                     "X-Title": "BlackPortfolio",
                 },
                 json={"model": model, "messages": messages,
