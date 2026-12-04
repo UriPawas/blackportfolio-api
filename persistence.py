@@ -37,8 +37,7 @@ FIREBASE_PROJECT_ID = os.environ.get("FIREBASE_PROJECT_ID", "portify-6467f")
 
 # Limiter compartido entre api.py y los routers de este módulo, para que los
 # endpoints sensibles de 2FA cuenten con el mismo control de tasa que el resto.
-_CGNAT = ipaddress.ip_network("100.64.0.0/10")  # red interna de Railway (RFC 6598)
-_XFF_WARNED = False
+_XFF_LOGGED = 0
 
 
 def _parse_forwarded_ip(raw: str):
@@ -54,11 +53,14 @@ def _parse_forwarded_ip(raw: str):
         return None
 
 
-def _is_internal_ip(ip) -> bool:
-    """Saltos de infraestructura (loopback, red privada, enlace local, CGNAT de Railway):
-    nunca son un cliente de internet."""
-    return (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_unspecified
-            or (ip.version == 4 and ip in _CGNAT))
+def _mask_ip(raw: str) -> str:
+    """Para el log de diagnóstico: 1.2.3.4 -> 1.2.3.x ; IPv6 se recorta a 3 grupos."""
+    ip = _parse_forwarded_ip(raw)
+    if ip is None:
+        return "?"
+    if ip.version == 4:
+        return ".".join(str(ip).split(".")[:3]) + ".x"
+    return ":".join(ip.exploded.split(":")[:3]) + "::x"
 
 
 def _is_production() -> bool:
@@ -66,41 +68,47 @@ def _is_production() -> bool:
     return bool(os.environ.get("RAILWAY_ENVIRONMENT") or os.environ.get("RAILWAY_SERVICE_ID"))
 
 
-def _behind_trusted_proxy() -> bool:
-    """X-Forwarded-For solo se lee detrás del edge de Railway (o con TRUST_PROXY_HEADERS=1).
-    Sin proxy el header lo escribe el propio cliente y no vale nada."""
-    flag = os.environ.get("TRUST_PROXY_HEADERS", "").strip().lower()
-    if flag:
-        return flag in ("1", "true", "yes")
-    return _is_production()
+def _trusted_proxy_hops() -> int:
+    """Cuántas entradas del FINAL de X-Forwarded-For agregó la infraestructura de Railway
+    (proxies, balanceadores). 0 = sin configurar."""
+    try:
+        return max(0, int(os.environ.get("TRUSTED_PROXY_HOPS", "0") or 0))
+    except ValueError:
+        return 0
 
 
 def _client_ip(request: Request) -> str:
-    """Clave del rate limit: la IP del cliente que NO se puede falsificar.
+    """Clave del rate limit.
 
-    Cada salto que reenvía una petición AGREGA al final de X-Forwarded-For la IP de
-    quien le habló; lo que el cliente escribió va al principio. Por eso:
-      * la PRIMERA entrada (lo que uvicorn con --forwarded-allow-ips "*" pone en
-        request.client.host) la controla el atacante: con rotarla a mano, cada
-        petición caía en un cubo distinto y el límite nunca se alcanzaba;
-      * la ÚLTIMA entrada es un salto interno de Railway (100.64.x.x) que cambia en
-        cada petición (auditoría 2026-09-03: 45/45 y 70/70 sin un solo 429).
-    La correcta es la más a la derecha que ya NO es infraestructura interna: la IP
-    que el edge de Railway vio de verdad. Se leen los headers crudos, sin pasar por
-    la reescritura de uvicorn."""
-    if _behind_trusted_proxy():
-        header = request.headers.get("x-forwarded-for", "")
-        for part in reversed(header.split(",")):
-            ip = _parse_forwarded_ip(part)
-            if ip is not None and not _is_internal_ip(ip):
-                return str(ip)
-        global _XFF_WARNED
-        if header and not _XFF_WARNED:
-            # Ni una IP pública en la cadena: el edge no la agregó. Se cae al valor
-            # de uvicorn (puede venir de la primera entrada), pero que quede dicho
-            # (una sola vez: si pasa, pasa en cada petición).
-            _XFF_WARNED = True
-            logger.warning("rate limit: X-Forwarded-For sin IP pública; se usa request.client.")
+    Por defecto: la IP que resuelve uvicorn (--proxy-headers --forwarded-allow-ips "*"),
+    o sea la PRIMERA entrada de X-Forwarded-For. Es estable por cliente, pero la
+    escribe el propio cliente: rotarla a mano reinicia su cuota.
+
+    Con TRUSTED_PROXY_HOPS=N (N >= 1) se toma la entrada que está N lugares antes del
+    final: cada salto agrega al final la IP de quien le habló, así que las últimas N las
+    puso Railway y la siguiente hacia la izquierda es la IP que el edge vio de verdad.
+    Lo que el cliente escriba va más a la izquierda y ya no cuenta.
+
+    N no se adivina, se mide: una primera versión tomaba "la entrada más a la derecha que
+    no sea privada" y en producción dio las IPs PÚBLICAS de los proxies de Railway (un
+    puñado, iguales para todos): todos los usuarios compartían unos pocos cubos de
+    límite. Mientras N no esté configurado se registra (enmascarada) la forma de la
+    cadena en las primeras peticiones para poder elegirlo."""
+    hops = _trusted_proxy_hops()
+    header = request.headers.get("x-forwarded-for", "")
+    parts = [p.strip() for p in header.split(",") if p.strip()]
+    if hops and len(parts) > hops:
+        ip = _parse_forwarded_ip(parts[-(hops + 1)])
+        if ip is not None:
+            return str(ip)
+    elif not hops and parts and _is_production():
+        global _XFF_LOGGED
+        if _XFF_LOGGED < 5:
+            _XFF_LOGGED += 1
+            logger.warning(
+                "rate limit: TRUSTED_PROXY_HOPS sin definir; X-Forwarded-For llega con %d entrada(s): %s",
+                len(parts), " | ".join(_mask_ip(p) for p in parts),
+            )
     return get_remote_address(request)
 
 

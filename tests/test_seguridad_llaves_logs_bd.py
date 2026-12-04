@@ -279,37 +279,64 @@ def test_el_servidor_local_responde_404_a_lo_sensible_y_sirve_lo_publico():
 
 
 # ── 3. IP del cliente tras el proxy de Railway ───────────────────────────────
-def _req(xff, peer="100.64.0.9"):
+def _req(xff, peer="203.0.113.9"):
     return SimpleNamespace(client=SimpleNamespace(host=peer), headers={"x-forwarded-for": xff} if xff else {})
 
 
 @pytest.fixture
-def en_railway(monkeypatch):
-    monkeypatch.delenv("TRUST_PROXY_HEADERS", raising=False)
-    monkeypatch.setenv("RAILWAY_ENVIRONMENT", "production")
+def sin_saltos(monkeypatch):
+    monkeypatch.delenv("TRUSTED_PROXY_HOPS", raising=False)
 
 
-def test_ip_toma_la_ultima_entrada_publica_no_la_primera(en_railway):
-    # [lo que escribió el atacante, IP que vio el edge, salto interno de Railway]
-    assert persistence._client_ip(_req("1.2.3.4, 93.184.216.34, 100.64.0.77")) == "93.184.216.34"
-    assert persistence._client_ip(_req("93.184.216.34, 100.64.3.5")) == "93.184.216.34"
-    assert persistence._client_ip(_req("93.184.216.34")) == "93.184.216.34"
-    assert persistence._client_ip(_req("10.9.9.9, 52.1.2.3, 100.127.255.1, 10.0.0.2")) == "52.1.2.3"
-    assert persistence._client_ip(_req("2001:4860:4860::8888, 100.64.0.1")) == "2001:4860:4860::8888"
-    assert persistence._client_ip(_req("52.1.2.3:51234, 100.64.0.1")) == "52.1.2.3"
+def _con_saltos(monkeypatch, n):
+    monkeypatch.setenv("TRUSTED_PROXY_HOPS", str(n))
 
 
-def test_ip_ignora_x_forwarded_for_fuera_de_railway(monkeypatch):
-    monkeypatch.delenv("RAILWAY_ENVIRONMENT", raising=False)
-    monkeypatch.delenv("RAILWAY_SERVICE_ID", raising=False)
-    monkeypatch.delenv("TRUST_PROXY_HEADERS", raising=False)
-    assert persistence._client_ip(_req("8.8.8.8", peer="127.0.0.1")) == "127.0.0.1"
-
-
-def test_ip_sin_ip_publica_en_la_cadena_cae_a_request_client(en_railway):
-    assert persistence._client_ip(_req("10.0.0.1, 100.64.0.2", peer="100.64.0.2")) == "100.64.0.2"
-    assert persistence._client_ip(_req("basura, otra", peer="100.64.0.2")) == "100.64.0.2"
+def test_ip_por_defecto_es_la_que_resuelve_uvicorn(sin_saltos):
+    """Sin TRUSTED_PROXY_HOPS NO se toca la IP: la de uvicorn (primera entrada del header).
+    Una versión anterior tomaba 'la entrada más a la derecha que no sea privada' y en
+    producción eso eran las IPs públicas de los proxies de Railway: un puñado de cubos
+    compartidos por todos los usuarios. Lo que NO puede pasar es que la clave sea un proxy."""
+    assert persistence._client_ip(_req("9.9.9.9, 34.120.1.5, 34.120.9.9", peer="9.9.9.9")) == "9.9.9.9"
     assert persistence._client_ip(_req("", peer="203.0.113.9")) == "203.0.113.9"
+
+
+def test_ip_con_saltos_configurados_toma_la_entrada_antes_de_los_proxies(monkeypatch):
+    # [lo que escribió el atacante, IP que vio el edge, proxies de Railway…]
+    _con_saltos(monkeypatch, 1)
+    assert persistence._client_ip(_req("1.2.3.4, 93.184.216.34, 34.120.1.5")) == "93.184.216.34"
+    assert persistence._client_ip(_req("93.184.216.34, 34.120.1.5")) == "93.184.216.34"
+    assert persistence._client_ip(_req("2001:4860:4860::8888, 34.120.1.5")) == "2001:4860:4860::8888"
+    assert persistence._client_ip(_req("52.1.2.3:51234, 34.120.1.5")) == "52.1.2.3"
+    _con_saltos(monkeypatch, 2)
+    assert persistence._client_ip(_req("1.2.3.4, 93.184.216.34, 34.120.1.5, 34.120.9.9")) == "93.184.216.34"
+
+
+def test_ip_con_cadena_mas_corta_que_los_saltos_cae_a_uvicorn(monkeypatch):
+    _con_saltos(monkeypatch, 2)
+    assert persistence._client_ip(_req("34.120.1.5", peer="7.7.7.7")) == "7.7.7.7"
+    assert persistence._client_ip(_req("", peer="7.7.7.7")) == "7.7.7.7"
+    _con_saltos(monkeypatch, 1)
+    assert persistence._client_ip(_req("basura, otra", peer="7.7.7.7")) == "7.7.7.7"    # entrada que no es una IP
+
+
+@pytest.mark.parametrize("valor", ["", "0", "-3", "dos", " "])
+def test_saltos_invalidos_equivalen_a_sin_configurar(monkeypatch, valor):
+    monkeypatch.setenv("TRUSTED_PROXY_HOPS", valor)
+    assert persistence._trusted_proxy_hops() == 0
+
+
+def test_sin_configurar_en_produccion_deja_en_el_log_la_forma_de_la_cadena(monkeypatch, caplog, sin_saltos):
+    """Para elegir N hace falta ver la cadena real; se registra enmascarada y solo 5 veces."""
+    monkeypatch.setenv("RAILWAY_ENVIRONMENT", "production")
+    monkeypatch.setattr(persistence, "_XFF_LOGGED", 0)
+    with caplog.at_level(logging.WARNING, logger="blackportfolio.persistence"):
+        for _ in range(8):
+            persistence._client_ip(_req("93.184.216.34, 34.120.1.5, 2001:4860:4860::8888"))
+    lineas = [r.getMessage() for r in caplog.records if "TRUSTED_PROXY_HOPS" in r.getMessage()]
+    assert len(lineas) == 5
+    assert "3 entrada(s)" in lineas[0] and "93.184.216.x | 34.120.1.x | 2001:4860:4860::x" in lineas[0]
+    assert "93.184.216.34" not in lineas[0] and "34.120.1.5" not in lineas[0]
 
 
 def _app_con_limite():
@@ -328,24 +355,35 @@ def _app_con_limite():
     return app_
 
 
-def test_rotar_x_forwarded_for_no_reinicia_la_cuota(en_railway):
-    """El ataque: el cliente inventa la PRIMERA entrada en cada petición. El edge de
-    Railway le agrega después su IP real y un salto interno que también cambia."""
+def test_rotar_x_forwarded_for_no_reinicia_la_cuota_con_los_saltos_configurados(monkeypatch):
+    """El ataque: el cliente inventa la PRIMERA entrada en cada petición. Railway agrega después la
+    IP real y su(s) proxy(s), que además cambian entre peticiones."""
+    _con_saltos(monkeypatch, 1)
     with TestClient(_app_con_limite()) as c:
         codigos = []
         for i in range(8):
-            xff = f"{11 + i}.{22 + i}.{33 + i}.{44 + i}, 93.184.216.34, 100.64.{i}.{i + 1}"
+            xff = f"{11 + i}.{22 + i}.{33 + i}.{44 + i}, 93.184.216.34, 34.120.{i}.{i + 1}"
             codigos.append(c.get("/x", headers={"X-Forwarded-For": xff}).status_code)
     assert codigos[:3] == [200, 200, 200]
     assert codigos[3:] == [429] * 5
 
 
-def test_clientes_distintos_siguen_teniendo_cuotas_distintas(en_railway):
+def test_clientes_distintos_tienen_cuotas_distintas_aunque_compartan_proxy(monkeypatch):
+    """La regresión real: dos clientes detrás del MISMO proxy no pueden compartir cubo."""
+    _con_saltos(monkeypatch, 1)
     with TestClient(_app_con_limite()) as c:
         for _ in range(3):
-            assert c.get("/x", headers={"X-Forwarded-For": "93.184.216.34, 100.64.0.1"}).status_code == 200
-        assert c.get("/x", headers={"X-Forwarded-For": "93.184.216.34, 100.64.0.1"}).status_code == 429
-        assert c.get("/x", headers={"X-Forwarded-For": "52.9.9.9, 100.64.0.1"}).status_code == 200
+            assert c.get("/x", headers={"X-Forwarded-For": "93.184.216.34, 34.120.0.1"}).status_code == 200
+        assert c.get("/x", headers={"X-Forwarded-For": "93.184.216.34, 34.120.0.1"}).status_code == 429
+        assert c.get("/x", headers={"X-Forwarded-For": "52.9.9.9, 34.120.0.1"}).status_code == 200
+
+
+def test_por_defecto_la_clave_nunca_es_el_proxy(sin_saltos):
+    """Con el proxy 'rotando' entre dos IPs y el cliente fijo (lo que vimos en producción), la clave
+    por defecto sigue siendo la del cliente: uvicorn la resolvió a request.client.host."""
+    claves = {persistence._client_ip(_req(f"93.184.216.34, 34.120.{i % 2}.1", peer="93.184.216.34"))
+              for i in range(20)}
+    assert claves == {"93.184.216.34"}
 
 
 # ── 3b. Quién necesita sesión ────────────────────────────────────────────────
