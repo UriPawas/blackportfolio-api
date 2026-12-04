@@ -12,6 +12,7 @@ on:
     paths:
       - 'api.py'
       - 'persistence.py'
+      - 'secret_redaction.py'
       - 'backup_service.py'
       - 'restore_service.py'
       - 'requirements*.txt'
@@ -22,6 +23,7 @@ on:
     paths:
       - 'api.py'
       - 'persistence.py'
+      - 'secret_redaction.py'
       - 'backup_service.py'
       - 'restore_service.py'
       - 'requirements*.txt'

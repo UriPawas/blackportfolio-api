@@ -108,12 +108,22 @@
     return j;
   }
   function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+  /* El API exige sesión en todo menos esto (lo usan la landing y p.html, que no tienen). Lo que no esté en la lista va
+     CON token: ante la duda, protegido. El token solo viaja a nuestro propio API, nunca a un tercero. */
+  var PUBLIC_API = /^\/(chart|prices|logo|health|public)(\/|\?|$)/;
+  async function bearer(url) {
+    if (url.indexOf(API + '/') !== 0 || PUBLIC_API.test(url.slice(API.length))) return null;
+    try { var u = A().firebaseAuth.currentUser; return u ? 'Bearer ' + await u.getIdToken() : null; } catch (e) { return null; }
+  }
   async function getJSON(url, tries) {
     tries = tries || 2;
     for (var k = 0; k < tries; k++) {
       try {
+        var tok = await bearer(url), init = {};
         var ctl = W.AbortController ? new AbortController() : null, to = ctl ? setTimeout(function () { ctl.abort(); }, 15000) : 0;
-        var r = await fetch(url, ctl ? { signal: ctl.signal } : undefined); clearTimeout(to);
+        if (ctl) init.signal = ctl.signal;
+        if (tok) init.headers = { Authorization: tok };
+        var r = await fetch(url, init); clearTimeout(to);
         if (r.status === 404) return null;
         if (r.ok) return await r.json();
         if (r.status === 429) await sleep(3000 * (k + 1));

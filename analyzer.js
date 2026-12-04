@@ -44,7 +44,7 @@ const AnalyzerModule = (() => {
 
   // ── API ─────────────────────────────────────────────────────
   async function apiFetch(path) {
-    const r = await fetch(`${API}${path}`);
+    const r = await bpAuthFetch(`${API}${path}`);
     if (!r.ok) throw new Error(`HTTP ${r.status} — ${path}`);
     return r.json();
   }
@@ -1721,7 +1721,7 @@ const AnalyzerModule = (() => {
     const allArticles = [];
     await Promise.all(assets.slice(0, 3).map(async (a, i) => {
       try {
-        const res = await fetch(`${API}/news/${encodeURIComponent(a.symbol)}`);
+        const res = await bpAuthFetch(`${API}/news/${encodeURIComponent(a.symbol)}`);
         if (!res.ok) return;
         const data = await res.json();
         const items = Array.isArray(data) ? data : (data.articles || data.news || []);

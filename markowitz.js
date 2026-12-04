@@ -327,7 +327,7 @@
 
   async function fetchSuggestions(q) {
     try {
-      const res = await fetch(`${API_BASE_URL}/search?q=${encodeURIComponent(q)}`);
+      const res = await bpAuthFetch(`${API_BASE_URL}/search?q=${encodeURIComponent(q)}`);
       if (!res.ok) return;
       const payload = await res.json();
       const items = (payload.quotes ?? [])
@@ -345,7 +345,7 @@
   // ── Banxico risk-free rate ─────────────────────────────────────────────────
   async function fetchMkwRfr() {
     try {
-      const res = await fetch(`${API_BASE_URL}/risk-free-rate`);
+      const res = await bpAuthFetch(`${API_BASE_URL}/risk-free-rate`);
       if (!res.ok) return;
       const data = await res.json();
       if (data && typeof data.rate === "number" && isFinite(data.rate)) {
@@ -443,7 +443,7 @@
   // Fetch Yahoo Finance metadata for a manually-typed ticker and update isFi
   async function enrichAssetMeta(ticker) {
     try {
-      const res = await fetch(`${API_BASE_URL}/search?q=${encodeURIComponent(ticker)}`);
+      const res = await bpAuthFetch(`${API_BASE_URL}/search?q=${encodeURIComponent(ticker)}`);
       if (!res.ok) return;
       const payload = await res.json();
       const match = (payload.quotes ?? []).find(q => q.symbol?.toUpperCase() === ticker);

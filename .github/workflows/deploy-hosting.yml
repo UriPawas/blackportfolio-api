@@ -14,6 +14,7 @@ on:
     paths-ignore:
       - 'api.py'
       - 'persistence.py'
+      - 'secret_redaction.py'
       - 'backup_service.py'
       - 'restore_service.py'
       - 'tests/**'
@@ -21,6 +22,12 @@ on:
       - 'mobile/**'
       - '**/*.md'
   workflow_dispatch:        # permite relanzar a mano desde la pestana Actions
+
+# El GITHUB_TOKEN del workflow solo necesita leer el repositorio (checkout). Sin
+# este bloque hereda los permisos por defecto de la organizacion, que pueden ser
+# de escritura. La publicacion a Firebase usa su propia cuenta de servicio.
+permissions:
+  contents: read
 
 concurrency:
   group: hosting-produccion
@@ -51,7 +58,10 @@ jobs:
             const exigidos = [
               ".git/**", "**/.git/**", "**/.*/**",
               "graphify-out/**", ".pytest_cache/**",
-              "**/*firebase-adminsdk*.json", "**/serviceAccount*.json", "**/*.txt"
+              "**/*firebase-adminsdk*.json", "**/serviceAccount*.json", "**/*.txt",
+              "**/*.bpbackup", "**/*.db", "**/*.sqlite*", "**/*.sql", "**/*.pem",
+              "**/*.key", "**/*.env*", "**/portfolio-previo-*.json",
+              "deployment_monitor/**", "docs/**"
             ];
             const faltan = exigidos.filter(p => !ig.includes(p));
             if (faltan.length) {
@@ -66,13 +76,20 @@ jobs:
       - name: Publicar en produccion
         env:
           GOOGLE_APPLICATION_CREDENTIALS: ${{ runner.temp }}/firebase-sa.json
+          # El secreto entra por el entorno y NO interpolado en el script: una
+          # comilla en su valor romperia el `run` (o inyectaria comandos), y el
+          # texto del script quedaria expuesto en el log de depuracion.
+          FIREBASE_SA_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
         run: |
           set -euo pipefail
-          printf '%s' '${{ secrets.FIREBASE_SERVICE_ACCOUNT }}' > "$GOOGLE_APPLICATION_CREDENTIALS"
+          # Archivo solo legible por este usuario, y borrado pase lo que pase
+          # (error, cancelacion) al salir del script.
+          umask 077
+          trap 'rm -f "$GOOGLE_APPLICATION_CREDENTIALS"' EXIT
+          printf '%s' "$FIREBASE_SA_JSON" > "$GOOGLE_APPLICATION_CREDENTIALS"
           npx firebase-tools deploy --only hosting --project portify-6467f \
             --non-interactive \
             --message "${GITHUB_SHA::7} — ${GITHUB_REF_NAME} (GitHub Actions)"
-          rm -f "$GOOGLE_APPLICATION_CREDENTIALS"
 
       # Comprueba contra el sitio real que lo publicado es lo de este commit y
       # que .git no quedo expuesto. Si algo falla, se ve aqui y no en un audit

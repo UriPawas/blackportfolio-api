@@ -31,6 +31,30 @@ from urllib.parse import quote
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from backup_service import start_backup_scheduler
+from secret_redaction import (
+    redact_secrets, install_log_redaction, sentry_before_send, exc_label, mask_email,
+)
+import logging
+
+# Antes que cualquier otro log: toda salida (stdout, Sentry, uvicorn) pasa por el
+# redactor de secretos. Ver secret_redaction.py.
+install_log_redaction()
+logger = logging.getLogger("blackportfolio.api")
+# Las líneas de estado de los schedulers eran `print` (siempre visibles); con
+# logging heredarían el nivel WARNING de la raíz y desaparecerían de Railway.
+_bp_logger = logging.getLogger("blackportfolio")
+if not _bp_logger.handlers:
+    _bp_handler = logging.StreamHandler()
+    _bp_handler.setFormatter(logging.Formatter("%(levelname)s %(name)s: %(message)s"))
+    _bp_logger.addHandler(_bp_handler)
+    _bp_logger.setLevel(logging.INFO)
+
+# Endpoints que gastan una clave de pago (RapidAPI, Pexels, Banxico) o que solo usa el
+# dashboard: exigen un ID token de Firebase válido (401 sin él). Los ÚNICOS públicos son
+# /health, /api/prices, /api/chart/{symbol}, /api/logo/{symbol} (va en un <img>, sin
+# cabeceras) y /api/public/portfolio/{token}. Va en `dependencies=` del decorador: no
+# toca la firma de la función, que slowapi necesita con `request: Request`.
+_REQUIRE_LOGIN = [Depends(verify_firebase_user)]
 
 # ── Import perezoso de librerías pesadas (pandas/numpy/yfinance ≈250 MB) ───────
 # Sólo se usan en endpoints de mercado. Cargarlas al primer acceso (no al boot)
@@ -478,16 +502,17 @@ if _SENTRY_DSN:
             environment=os.environ.get("RAILWAY_ENVIRONMENT", "production"),
             traces_sample_rate=float(os.environ.get("SENTRY_TRACES_SAMPLE_RATE", "0.1")),
             send_default_pii=False,
+            # Sin Authorization / X-2FA-Token / Cookie / Bmx-Token / x-rapidapi-key,
+            # sin cuerpo de la petición y con todo texto pasado por redact_secrets.
+            before_send=sentry_before_send,
+            before_send_transaction=sentry_before_send,
         )
     except Exception as _e:
-        print(f"Sentry no se inicializó: {_e}")
+        logger.warning("Sentry no se inicializó (%s).", exc_label(_e))
 
 # ── Errores: loguear el detalle técnico, devolver mensaje genérico ────────────
 # Evita filtrar internals (rutas, SQL, nombres de tablas) al cliente. El detalle
 # queda en los logs y en Sentry para diagnóstico; el usuario ve algo genérico.
-import logging
-logger = logging.getLogger("blackportfolio.api")
-
 def _safe_error(exc: Exception, status_code: int = 500,
                 public_detail: str = "Error interno del servidor. Intenta de nuevo.") -> HTTPException:
     logger.exception("Error en endpoint: %s", exc)
@@ -498,6 +523,26 @@ def _safe_error(exc: Exception, status_code: int = 500,
         except Exception:
             pass
     return HTTPException(status_code=status_code, detail=public_detail)
+
+
+# ── Stripe: nunca devolver al cliente el texto crudo del proveedor ────────────
+# `str(e)` y a veces `e.user_message` traen "Invalid API Key provided: sk_live_****abcd":
+# los últimos 4 de la clave del servidor no deben viajar al navegador. El detalle
+# queda en el log (solo tipo, código y HTTP status).
+_STRIPE_PUBLIC_FALLBACK = "No se pudo completar la operación con el proveedor de pagos."
+_STRIPE_CONFIG_ERRORS = tuple(
+    c for c in (getattr(stripe, "AuthenticationError", None), getattr(stripe, "PermissionError", None)) if c
+)
+
+def _stripe_public_error(exc: Exception, status_code: int = 400) -> HTTPException:
+    logger.warning("Stripe: %s (http=%s, code=%s)", type(exc).__name__,
+                   getattr(exc, "http_status", None), getattr(exc, "code", None))
+    message = redact_secrets(getattr(exc, "user_message", None) or "").strip()
+    lowered = message.lower()
+    if (not message or isinstance(exc, _STRIPE_CONFIG_ERRORS)
+            or "api key" in lowered or "sk_" in lowered or "rk_" in lowered):
+        message = _STRIPE_PUBLIC_FALLBACK
+    return HTTPException(status_code=status_code, detail=message)
 
 # Sin documentación pública: /docs, /redoc y /openapi.json expondrían el mapa
 # completo del API en la URL de Railway.
@@ -567,7 +612,7 @@ def initialize_digest_scheduler():
 def health():
     return {"status": "ok"}
 
-@app.get("/api/search")
+@app.get("/api/search", dependencies=_REQUIRE_LOGIN)
 @limiter.limit("60/minute")
 def search(request: Request, q: str):
     cached = _SEARCH_CACHE.get(q)
@@ -604,7 +649,7 @@ def search(request: Request, q: str):
     _SEARCH_CACHE.set(q, data)
     return data
 
-@app.get("/api/info/{symbol}")
+@app.get("/api/info/{symbol}", dependencies=_REQUIRE_LOGIN)
 @limiter.limit("30/minute")
 def info(request: Request, symbol: str):
     cached = _INFO_CACHE.get(symbol)
@@ -663,7 +708,7 @@ def _analyst_ratings(t) -> list:
     return out
 
 
-@app.get("/api/analysts/{symbol}")
+@app.get("/api/analysts/{symbol}", dependencies=_REQUIRE_LOGIN)
 @limiter.limit("30/minute")
 def analysts(request: Request, symbol: str):
     """{available, currency, price, target: {mean, median, high, low, n}, ratings: {strongBuy, buy, hold, sell,
@@ -737,7 +782,7 @@ def _fund_symbol(sym: str) -> dict:
     return out
 
 
-@app.get("/api/fundamentals")
+@app.get("/api/fundamentals", dependencies=_REQUIRE_LOGIN)
 @limiter.limit("6/minute")
 def fundamentals(request: Request, symbols: str = ""):
     """{symbols: {SYM: {pe, fpe, pb, roe, de, dy, beta, sector, industry, type, ccy, name, country}}} (lo que Yahoo tenga)."""
@@ -751,7 +796,7 @@ def fundamentals(request: Request, symbols: str = ""):
     return {"symbols": res}
 
 
-@app.get("/api/financials/{symbol}")
+@app.get("/api/financials/{symbol}", dependencies=_REQUIRE_LOGIN)
 @limiter.limit("20/minute")
 def financials(request: Request, symbol: str):
     cached = _FINANCIALS_CACHE.get(symbol)
@@ -898,7 +943,7 @@ def financials(request: Request, symbol: str):
     except Exception as e:
         raise _safe_error(e)
 
-@app.get("/api/holdings/{symbol}")
+@app.get("/api/holdings/{symbol}", dependencies=_REQUIRE_LOGIN)
 @limiter.limit("20/minute")
 def holdings(request: Request, symbol: str):
     cached = _HOLDINGS_CACHE.get(symbol)
@@ -1052,7 +1097,7 @@ def _price_and_prev_for_ticker(symbol: str):
         pass
     return None, None
 
-@app.get("/api/price/{symbol}")
+@app.get("/api/price/{symbol}", dependencies=_REQUIRE_LOGIN)
 @limiter.limit("60/minute")
 def price(request: Request, symbol: str):
     p, prev = _price_and_prev_for_ticker(symbol)
@@ -1155,7 +1200,9 @@ def _send_email(to_addr: str, subject: str, body_text: str) -> bool:
             server.send_message(msg)
         return True
     except Exception as exc:  # noqa: BLE001
-        print(f"[alerts] email a {to_addr} falló: {exc}", flush=True)
+        # Ni el correo del destinatario ni el texto de la excepción (smtplib puede
+        # incluir usuario/host del SMTP): tipo de error y correo enmascarado.
+        logger.warning("[alerts] email a %s falló (%s).", mask_email(to_addr), exc_label(exc))
         return False
 
 
@@ -1203,7 +1250,7 @@ def _evaluate_alerts_once() -> int:
         session.commit()
         return triggered
     except Exception as exc:  # noqa: BLE001
-        print(f"[alerts] evaluación falló: {exc}", flush=True)
+        logger.error("[alerts] evaluación falló (%s).", exc_label(exc, with_message=True))
         try:
             session.rollback()
         except Exception:
@@ -1232,13 +1279,13 @@ def start_alerts_scheduler() -> bool:
             try:
                 n = _evaluate_alerts_once()
                 if n:
-                    print(f"[alerts] {n} alerta(s) disparada(s)", flush=True)
+                    logger.info("[alerts] %s alerta(s) disparada(s)", n)
             except Exception as exc:  # noqa: BLE001
-                print(f"[alerts] ciclo falló: {exc}", flush=True)
+                logger.error("[alerts] ciclo falló (%s).", exc_label(exc, with_message=True))
             threading.Event().wait(interval_min * 60)
 
     threading.Thread(target=worker, name="price-alerts", daemon=True).start()
-    print(f"[alerts] scheduler iniciado (cada {interval_min} min)", flush=True)
+    logger.info("[alerts] scheduler iniciado (cada %s min)", interval_min)
     return True
 
 
@@ -1382,7 +1429,7 @@ def _send_digests_once() -> int:
         session.commit()
         return sent
     except Exception as exc:  # noqa: BLE001
-        print(f"[digest] envío falló: {exc}", flush=True)
+        logger.error("[digest] envío falló (%s).", exc_label(exc, with_message=True))
         try:
             session.rollback()
         except Exception:
@@ -1399,7 +1446,7 @@ def start_digest_scheduler() -> bool:
     if os.environ.get("DIGEST_ENABLED", "1") not in ("1", "true", "True"):
         return False
     if not os.environ.get("DATABASE_URL") or not os.environ.get("SMTP_HOST"):
-        print("[digest] desactivado: falta DATABASE_URL o SMTP_HOST", flush=True)
+        logger.info("[digest] desactivado: falta configuración de base de datos o de correo.")
         return False
     import threading
     from datetime import datetime as _dt, timezone as _tz
@@ -1417,13 +1464,13 @@ def start_digest_scheduler() -> bool:
                 if now.weekday() == weekday and now.hour == hour_utc:
                     n = _send_digests_once()
                     if n:
-                        print(f"[digest] {n} resumen(es) semanal(es) enviados", flush=True)
+                        logger.info("[digest] %s resumen(es) semanal(es) enviados", n)
             except Exception as exc:  # noqa: BLE001
-                print(f"[digest] ciclo falló: {exc}", flush=True)
+                logger.error("[digest] ciclo falló (%s).", exc_label(exc, with_message=True))
             threading.Event().wait(1800)  # cada 30 min
 
     threading.Thread(target=worker, name="weekly-digest", daemon=True).start()
-    print(f"[digest] scheduler iniciado (weekday={weekday}, {hour_utc}:00 UTC)", flush=True)
+    logger.info("[digest] scheduler iniciado (weekday=%s, %s:00 UTC)", weekday, hour_utc)
     return True
 
 
@@ -1763,7 +1810,7 @@ def admin_create_promo_code(body: PromoCodeBody, token: dict = Depends(require_a
         )
     except stripe.StripeError as e:
         # Stripe rechaza códigos duplicados (uniqueness) → 400 con mensaje claro.
-        raise HTTPException(status_code=400, detail=str(e.user_message or e))
+        raise _stripe_public_error(e)
     return _promo_to_dict(promo)
 
 @app.get("/api/admin/promo-codes")
@@ -1778,7 +1825,7 @@ def admin_list_promo_codes(token: dict = Depends(require_admin)):
             if str(_promo_coupon(pc).get("id") or "").startswith("bp_"):
                 out.append(_promo_to_dict(pc))
     except stripe.StripeError as e:
-        raise HTTPException(status_code=400, detail=str(e.user_message or e))
+        raise _stripe_public_error(e)
     return {"codes": out}
 
 @app.post("/api/admin/promo-codes/{promo_id}/deactivate")
@@ -1788,7 +1835,7 @@ def admin_deactivate_promo_code(promo_id: str, token: dict = Depends(require_adm
     try:
         promo = stripe.PromotionCode.modify(promo_id, active=False, expand=["promotion.coupon"])
     except stripe.StripeError as e:
-        raise HTTPException(status_code=400, detail=str(e.user_message or e))
+        raise _stripe_public_error(e)
     return _promo_to_dict(promo)
 
 # ── Feedback in-app (beta) ────────────────────────────────────────────────────
@@ -1840,7 +1887,9 @@ class AnalyticsEventBody(BaseModel):
     path: Optional[str] = None
 
 @app.post("/api/analytics/event")
+@limiter.limit("120/minute")
 def track_event(
+    request: Request,
     body: AnalyticsEventBody,
     token: dict = Depends(verify_firebase_user),
     session=Depends(get_session),
@@ -2082,7 +2131,7 @@ def _classify_mx_isin(isin: str):
             return bond_type, desc
     return "MX_GOV", "Valor gubernamental mexicano"
 
-@app.get("/api/banxico/bond/{isin}")
+@app.get("/api/banxico/bond/{isin}", dependencies=_REQUIRE_LOGIN)
 @limiter.limit("20/minute")
 def banxico_bond(request: Request, isin: str):
     isin = isin.upper()
@@ -2117,7 +2166,7 @@ def banxico_bond(request: Request, isin: str):
 
     return {"isin": isin, "type": bond_type, "description": description, "rates": rates}
 
-@app.get("/api/bond/{isin}")
+@app.get("/api/bond/{isin}", dependencies=_REQUIRE_LOGIN)
 @limiter.limit("20/minute")
 def bond_info(request: Request, isin: str):
     url = f"https://{RAPIDAPI_BOND_HOST}/Detailed_Bond"
@@ -2135,7 +2184,7 @@ def bond_info(request: Request, isin: str):
 RAPIDAPI_TWELVE_HOST = "twelve-data1.p.rapidapi.com"
 
 
-@app.get("/api/ticker-logo/{symbol}")
+@app.get("/api/ticker-logo/{symbol}", dependencies=_REQUIRE_LOGIN)
 @limiter.limit("120/minute")
 def ticker_logo(request: Request, symbol: str):
     """URL del logo de un ticker.
@@ -2192,9 +2241,15 @@ def _logo_404(headers):
 
 
 @app.get("/api/logo/{symbol}")
-@limiter.limit("240/minute")
+@limiter.limit("120/minute;600/hour")
 def ticker_logo_image(request: Request, symbol: str):
     """Bytes del logo de un ticker, servidos desde aquí.
+
+    PÚBLICO a propósito: se pide desde un <img src>, que no puede llevar el
+    Authorization. Es seguro así porque NO usa ninguna clave (Elbstream no la pide),
+    cachea en servidor y navegador, el prefijo del origen es fijo, no sigue
+    redirecciones y el límite de tasa es estricto (los logos se cachean 7 días en el
+    navegador, así que un uso legítimo casi nunca roza el límite).
 
     Antes cada fila del Tracker pedía el PNG directamente al CDN del
     proveedor, así que un tercero veía la cartera completa de quien abriera
@@ -2228,6 +2283,7 @@ def ticker_logo_image(request: Request, symbol: str):
                 _LOGO_UPSTREAM + cand,
                 params={"format": "png", "size": 64},
                 timeout=8,
+                allow_redirects=False,  # el proveedor responde 200 directo; un 3xx no se sigue (SSRF)
             )
         except Exception:
             definitive = False
@@ -2263,7 +2319,7 @@ YAHOO_EXCHANGE_MAP = {
 }
 
 
-@app.get("/api/intraday/{symbol}")
+@app.get("/api/intraday/{symbol}", dependencies=_REQUIRE_LOGIN)
 @limiter.limit("20/minute")
 def intraday_chart(request: Request, symbol: str, period: str = "1D"):
     from datetime import datetime
@@ -2297,14 +2353,16 @@ def intraday_chart(request: Request, symbol: str, period: str = "1D"):
         raise _safe_error(e, 503, "Servicio de datos no disponible temporalmente. Intenta más tarde.")
 
     if res.status_code != 200:
-        raise HTTPException(status_code=res.status_code, detail=f"RapidAPI error {res.status_code}")
+        # El proveedor y su código no se nombran al cliente; queda en el log del servidor.
+        logger.warning("intraday: proveedor respondió HTTP %s", res.status_code)
+        raise HTTPException(status_code=res.status_code, detail="Servicio de datos intradía no disponible temporalmente.")
 
     raw = res.json()
     data = raw.get("data", {})
     ts_list = data.get("time_series", [])
 
     if not ts_list:
-        raise HTTPException(status_code=404, detail="Sin datos intraday para este ticker en RapidAPI")
+        raise HTTPException(status_code=404, detail="Sin datos intradía para este ticker.")
 
     # time_series is a dict {datetime_str: {price, change, volume, ...}}
     if isinstance(ts_list, dict):
@@ -2345,7 +2403,7 @@ def intraday_chart(request: Request, symbol: str, period: str = "1D"):
         "volumes": volumes,
     }
 
-@app.get("/api/splits/{symbol}")
+@app.get("/api/splits/{symbol}", dependencies=_REQUIRE_LOGIN)
 @limiter.limit("30/minute")
 def splits(request: Request, symbol: str):
     """Eventos de split de un ticker, del mas antiguo al mas reciente.
@@ -2400,7 +2458,7 @@ def splits(request: Request, symbol: str):
     return out
 
 
-@app.get("/api/dividends/{symbol}")
+@app.get("/api/dividends/{symbol}", dependencies=_REQUIRE_LOGIN)
 @limiter.limit("30/minute")
 def dividends(request: Request, symbol: str):
     cached = _DIVIDENDS_CACHE.get(symbol)
@@ -2579,8 +2637,13 @@ def _rfr_env(currency: str, default: float) -> float:
         return default
 
 
-@app.get("/api/risk-free-rate")
-def risk_free_rate(currency: Optional[str] = None, history: int = 0):
+@app.get("/api/risk-free-rate", dependencies=_REQUIRE_LOGIN)
+@limiter.limit("30/minute")
+def risk_free_rate(request: Request, currency: Optional[str] = None, history: int = 0):
+    return _risk_free_rate_core(currency, history)
+
+
+def _risk_free_rate_core(currency: Optional[str], history: int):
     """
     Tasa libre de riesgo anual, en porcentaje, para la divisa pedida.
 
@@ -2598,7 +2661,7 @@ def risk_free_rate(currency: Optional[str] = None, history: int = 0):
     if cached is not None:
         return cached
     if history:
-        out = dict(risk_free_rate(cur, 0))
+        out = dict(_risk_free_rate_core(cur, 0))
         out["history"] = _rfr_history(cur) if out.get("source") != "fallback" else []
         (_RFR_CACHE if out.get("source") != "fallback" else _RFR_FAIL_CACHE).set(key, out)
         return out
@@ -2721,8 +2784,9 @@ def _infl_usd():
     return {"rate": 2.0, "label": "Meta de la Fed (referencia)", "date": None, "source": "fallback", "currency": "USD"}
 
 
-@app.get("/api/inflation")
-def inflation(currency: str = "MXN"):
+@app.get("/api/inflation", dependencies=_REQUIRE_LOGIN)
+@limiter.limit("30/minute")
+def inflation(request: Request, currency: str = "MXN"):
     """Inflación anual esperada, en porcentaje, para la divisa pedida."""
     cur = (currency or "MXN").strip().upper()[:3]
     cached = _INFL_CACHE.get(cur) or _INFL_FAIL_CACHE.get(cur)
@@ -2789,8 +2853,9 @@ def _pi_usd():
     return None
 
 
-@app.get("/api/price-index")
-def price_index(currency: str = "MXN", kind: str = ""):
+@app.get("/api/price-index", dependencies=_REQUIRE_LOGIN)
+@limiter.limit("30/minute")
+def price_index(request: Request, currency: str = "MXN", kind: str = ""):
     """{currency, label, freq ('D' o 'M'), source, points: [[fecha ISO, valor]]} de unos dos años, o points vacío.
     kind=inpc (solo MXN): el INPC mensual oficial de 12 años (SP1, fechado al día 1 de cada mes) para actualizar costos
     fiscales; si la serie no responde o no es la esperada, las UDIS."""
@@ -2933,7 +2998,7 @@ def _monthly_symbol(sym: str) -> dict:
     return out
 
 
-@app.get("/api/history-monthly")
+@app.get("/api/history-monthly", dependencies=_REQUIRE_LOGIN)
 @limiter.limit("10/minute")
 def history_monthly(request: Request, symbols: str = ""):
     """{symbols: {SYM: {ccy, points: [["AAAA-MM", cierre ajustado]]}}}, hasta 10 años."""
@@ -2947,7 +3012,7 @@ def history_monthly(request: Request, symbols: str = ""):
     return {"symbols": res}
 
 
-@app.get("/api/stress-replay")
+@app.get("/api/stress-replay", dependencies=_REQUIRE_LOGIN)
 @limiter.limit("10/minute")
 def stress_replay(request: Request, symbols: str = ""):
     """{windows: {id: {start, end}}, symbols: {SYM: {first, r: {id: rendimiento | null}}}}."""
@@ -2961,7 +3026,7 @@ def stress_replay(request: Request, symbols: str = ""):
     return {"windows": {k: {"start": a, "end": b} for k, (a, b) in _REPLAY_WINDOWS.items()}, "symbols": res}
 
 
-@app.get("/api/news/{symbol}")
+@app.get("/api/news/{symbol}", dependencies=_REQUIRE_LOGIN)
 @limiter.limit("20/minute")
 def stock_news(request: Request, symbol: str, language: str = "es"):
     """Titulares del activo. Son contenido accesorio: si el proveedor falla (timeout, 429, 5xx) se
@@ -3045,7 +3110,7 @@ def _build_economic_events():
     out.sort(key=lambda e: e["date"])
     return out
 
-@app.get("/api/calendar")
+@app.get("/api/calendar", dependencies=_REQUIRE_LOGIN)
 @limiter.limit("20/minute")
 def calendar(request: Request, symbols: str = ""):
     """Returns upcoming earnings + economic events. `symbols` is a comma-separated ticker list."""
@@ -3091,7 +3156,7 @@ def calendar(request: Request, symbols: str = ""):
     _CALENDAR_CACHE_V2.set(cache_key, data)
     return data
 
-@app.get("/api/seasonality/{symbol}")
+@app.get("/api/seasonality/{symbol}", dependencies=_REQUIRE_LOGIN)
 @limiter.limit("10/minute")
 def seasonality(request: Request, symbol: str):
     cached = _SEASONALITY_CACHE_V2.get(symbol)
@@ -3278,31 +3343,8 @@ def chart(request: Request, symbol: str, range: str = "1d", interval: str = "5m"
         cache.set(cache_key, data)
     return data
 
-# ── Pexels gallery proxy (la clave nunca sale al frontend) ────────────────────
-@app.get("/api/gallery")
-def gallery():
-    if not PEXELS_KEY:
-        return {"photos": [], "videos": []}
-    headers = {"Authorization": PEXELS_KEY}
-    try:
-        photos_res = _HTTP_SESSION.get(
-            "https://api.pexels.com/v1/search",
-            params={"query": "stock market trading finance charts",
-                    "per_page": 4, "orientation": "landscape"},
-            headers=headers, timeout=10,
-        )
-        videos_res = _HTTP_SESSION.get(
-            "https://api.pexels.com/videos/search",
-            params={"query": "stock market trading finance",
-                    "per_page": 2, "size": "medium"},
-            headers=headers, timeout=10,
-        )
-        photos = photos_res.json() if photos_res.status_code == 200 else {}
-        videos = videos_res.json() if videos_res.status_code == 200 else {}
-        return {"photos": photos.get("photos", []), "videos": videos.get("videos", [])}
-    except Exception:
-        return {"photos": [], "videos": []}
-
+# (/api/gallery se eliminó: era un proxy público a Pexels, sin límite de tasa ni
+# autenticación, y ningún archivo activo lo llamaba — la landing usa assets/gallery/*.)
 
 # ── Imágenes del reporte PDF (Pexels) ────────────────────────────────────────
 # El navegador no puede convertir una foto de Pexels a data URI por su cuenta:
@@ -3385,7 +3427,7 @@ def _pexels_search(query: str, per_page: int = 6):
     return photos
 
 
-@app.get("/api/report/imagery")
+@app.get("/api/report/imagery", dependencies=_REQUIRE_LOGIN)
 @limiter.limit("30/minute")
 def report_imagery(request: Request, sectors: str = ""):
     """Metadatos de las fotos del reporte, por hueco de la maqueta.
@@ -3425,7 +3467,7 @@ def report_imagery(request: Request, sectors: str = ""):
     return {"slots": slots}
 
 
-@app.get("/api/report/photo/{photo_id}")
+@app.get("/api/report/photo/{photo_id}", dependencies=_REQUIRE_LOGIN)
 @limiter.limit("60/minute")
 def report_photo(request: Request, photo_id: int, size: str = "large"):
     """Bytes de una foto de Pexels por id.
@@ -3720,7 +3762,7 @@ async def stripe_create_session(
     except HTTPException:
         raise  # el 409 de suscripción duplicada no es un fallo interno
     except stripe.StripeError as e:
-        raise HTTPException(status_code=400, detail=str(e.user_message or e))
+        raise _stripe_public_error(e)
     except Exception as e:
         raise _safe_error(e)
 
@@ -3743,7 +3785,7 @@ def stripe_confirm(
     try:
         checkout = _to_plain(stripe.checkout.Session.retrieve(body.sessionId))
     except stripe.StripeError as e:
-        raise HTTPException(status_code=400, detail=str(e.user_message or e))
+        raise _stripe_public_error(e)
 
     # "no_payment_required" = cupón 100% off (beta); el checkout sí se completó.
     if checkout.get("payment_status") not in ("paid", "no_payment_required"):
@@ -3768,7 +3810,7 @@ def stripe_confirm(
         try:
             sub = _to_plain(stripe.Subscription.retrieve(subscription_id))
         except stripe.StripeError as e:
-            raise HTTPException(status_code=400, detail=str(e.user_message or e))
+            raise _stripe_public_error(e)
         if sub.get("status") not in _LIVE_SUBSCRIPTION_STATES:
             raise HTTPException(
                 status_code=409,
@@ -3818,7 +3860,7 @@ def stripe_customer_portal(
         )
         return {"url": portal.url}
     except stripe.StripeError as exc:
-        raise HTTPException(status_code=400, detail=str(exc.user_message or exc))
+        raise _stripe_public_error(exc)
 
 # ── Motor cuantitativo (Capa 2): calibración del régimen y entradas por emisora ──
 # El Monte Carlo corre en el navegador (campo/quant-core.js en un Worker); aquí solo se calibra lo que pide historia
@@ -3855,7 +3897,9 @@ def _quant_refresh():
         else:
             _QUANT_STATE["err"] = "sin datos suficientes"
     except Exception as exc:  # una fuente caída no debe tumbar el proceso
-        _QUANT_STATE["err"] = str(exc)[:200]
+        # El detalle (URL de la fuente, a veces con token) se queda en el log, ya redactado.
+        _QUANT_STATE["err"] = exc_label(exc, with_message=True, limit=200)
+        logger.warning("quant: la calibración del régimen falló (%s).", _QUANT_STATE["err"])
     finally:
         _QUANT_STATE["busy"] = False
         _quant_trim()
@@ -3887,7 +3931,8 @@ def quant_regime(request: Request, token: dict = Depends(verify_firebase_user)):
     if (reg is None or _time_module.time() - _QUANT_STATE["at"] > 8 * 3600) and not _QUANT_STATE["busy"]:
         __import__("threading").Thread(target=_quant_refresh, daemon=True).start()
     if reg is None:
-        return {"ready": False, "error": _QUANT_STATE["err"]}
+        # `_QUANT_STATE["err"]` es para el log del servidor: al cliente nunca se le devuelve.
+        return {"ready": False, "error": "Datos de régimen en preparación."}
     return dict(reg, ready=True)
 
 
@@ -4038,7 +4083,7 @@ def _openrouter_chat(models, messages, temperature=0.4, max_tokens=2200):
                 timeout=45,
             )
         except requests.RequestException as e:
-            last_detail = f"{model}: red ({e})"
+            last_detail = f"{model}: red ({exc_label(e)})"
             continue
         if r.status_code == 200:
             text = (r.json().get("choices") or [{}])[0].get("message", {}).get("content", "").strip()
@@ -4047,8 +4092,17 @@ def _openrouter_chat(models, messages, temperature=0.4, max_tokens=2200):
             last_detail = f"{model}: respuesta vacía"
             continue
         # 429 (saturado), 404 (no disponible), 5xx… → probar el siguiente modelo de la cadena
-        last_detail = f"{model}: HTTP {r.status_code} {r.text[:160]}"
+        last_detail = f"{model}: HTTP {r.status_code} {redact_secrets(r.text[:160])}"
     return None, last_detail
+
+
+# `info` de _openrouter_chat cuando falla (modelo + HTTP + cuerpo del proveedor) es
+# solo para el log del servidor: jamás viaja al navegador.
+_AI_UNAVAILABLE = "Servicio de IA no disponible temporalmente."
+
+def _ai_no_response(info) -> HTTPException:
+    logger.warning("IA sin respuesta: %s", redact_secrets(info))
+    return HTTPException(status_code=502, detail="La IA no respondió; inténtalo de nuevo en un momento.")
 
 class QuantViewsBody(BaseModel):
     prompt: str
@@ -4066,7 +4120,7 @@ def quant_bl_views(request: Request, body: QuantViewsBody, ai_user: dict = Depen
     if ai_user["plan"] not in ("Advisor Pro", "Wealth Desk"):
         raise HTTPException(status_code=403, detail="Las hipótesis con IA son de los planes Advisor Pro y Wealth Desk.")
     if not OPENROUTER_API_KEY:
-        raise HTTPException(status_code=503, detail="AI no configurada (falta OPENROUTER_API_KEY)")
+        raise HTTPException(status_code=503, detail=_AI_UNAVAILABLE)
     text = " ".join(str(body.prompt or "").split())[:600]
     if len(text) < 8:
         raise HTTPException(status_code=400, detail="Escribe una hipótesis un poco más completa.")
@@ -4108,7 +4162,7 @@ def ai_insights(
     session=Depends(get_session),
 ):
     if not OPENROUTER_API_KEY:
-        raise HTTPException(status_code=503, detail="AI no configurada (falta OPENROUTER_API_KEY)")
+        raise HTTPException(status_code=503, detail=_AI_UNAVAILABLE)
 
     models = models_for_plan(ai_user["plan"])
     payload_text = _ai_serialize_payload(body.metrics)
@@ -4187,7 +4241,7 @@ def ai_insights(
         {"role": "user", "content": user_msg},
     ])
     if not text:
-        raise HTTPException(status_code=502, detail=f"OpenRouter sin respuesta. {info}")
+        raise _ai_no_response(info)
     ai_cache_put(session, cache_key, info, text)
     return {"insights": text, "model": info}
 
@@ -4206,7 +4260,7 @@ def ai_analyzer(
     session=Depends(get_session),
 ):
     if not OPENROUTER_API_KEY:
-        raise HTTPException(status_code=503, detail="AI no configurada (falta OPENROUTER_API_KEY)")
+        raise HTTPException(status_code=503, detail=_AI_UNAVAILABLE)
     if not body.assets:
         raise HTTPException(status_code=400, detail="Sin activos para analizar")
 
@@ -4269,7 +4323,7 @@ def ai_analyzer(
         {"role": "user", "content": user_msg},
     ])
     if not text:
-        raise HTTPException(status_code=502, detail=f"OpenRouter sin respuesta. {info}")
+        raise _ai_no_response(info)
     ai_cache_put(session, cache_key, info, text)
     return {"verdict": text, "model": info}
 
@@ -4287,7 +4341,7 @@ def ai_rebalance(
     session=Depends(get_session),
 ):
     if not OPENROUTER_API_KEY:
-        raise HTTPException(status_code=503, detail="AI no configurada (falta OPENROUTER_API_KEY)")
+        raise HTTPException(status_code=503, detail=_AI_UNAVAILABLE)
 
     models = models_for_plan(ai_user["plan"])
     payload_text = _ai_serialize_payload(body.metrics)
@@ -4324,7 +4378,7 @@ def ai_rebalance(
         {"role": "user", "content": user_msg},
     ])
     if not text:
-        raise HTTPException(status_code=502, detail=f"OpenRouter sin respuesta. {info}")
+        raise _ai_no_response(info)
     ai_cache_put(session, cache_key, info, text)
     return {"explanation": text, "model": info}
 
@@ -4346,7 +4400,7 @@ def ai_chat(
     session=Depends(get_session),
 ):
     if not OPENROUTER_API_KEY:
-        raise HTTPException(status_code=503, detail="AI no configurada (falta OPENROUTER_API_KEY)")
+        raise HTTPException(status_code=503, detail=_AI_UNAVAILABLE)
     _ai_serialize_payload(body.context)  # solo valida tamaño; el chat no se cachea
 
     # Sanear el historial: solo roles válidos, recortar longitud y conservar los últimos turnos
@@ -4385,15 +4439,63 @@ def ai_chat(
 
     text, info = _openrouter_chat(models, [{"role": "system", "content": system_msg}] + history)
     if not text:
-        raise HTTPException(status_code=502, detail=f"OpenRouter sin respuesta. {info}")
+        raise _ai_no_response(info)
     return {"reply": text, "model": info}
+
+
+# ── Estáticos locales: la raíz del repo NO es una carpeta pública ────────────
+# `StaticFiles(directory=<raíz>)` sirve todo lo que hay ahí: código del servidor,
+# .git, llaves de cuenta de servicio, respaldos, scripts. Firebase Hosting lo
+# excluye con `hosting.ignore` (firebase.json); el servidor local debe aplicar la
+# MISMA regla, o `python api.py` publica en 127.0.0.1 lo que Hosting protege.
+_STATIC_BLOCKED_EXT = frozenset({
+    ".py", ".pyc", ".pyo", ".txt", ".md", ".toml", ".bpbackup", ".pem", ".key", ".p12", ".pfx",
+    ".db", ".sqlite", ".sqlite3", ".sql", ".zip", ".log", ".env", ".rules", ".yml", ".yaml",
+})
+_STATIC_BLOCKED_TOP_DIRS = frozenset({
+    "scripts", "tests", "backups", "tmp", "mobile", "deployment_monitor", "docs",
+    "functions", "node_modules", "graphify-out", "__pycache__",
+})
+_STATIC_BLOCKED_NAMES = frozenset({
+    "procfile", "firebase.json", "skills-lock.json", "package.json", "package-lock.json",
+})
+_STATIC_BLOCKED_FRAGMENTS = ("firebase-adminsdk", "serviceaccount", "portfolio-previo-")
+
+
+def _static_path_blocked(path: str) -> bool:
+    """True si `path` (relativo, ya decodificado) no debe servirse nunca."""
+    segments = [s for s in str(path or "").replace("\\", "/").split("/") if s not in ("", ".")]
+    if not segments:
+        return False
+    for seg in segments:
+        low = seg.lower()
+        if low.startswith(".") or low == "..":           # .git, .env, .claude, .firebase
+            return True
+        # Windows: `api.py::$DATA`, `api.py.`, `api.py ` y nombres cortos 8.3 (API~1.PY)
+        if ":" in low or low.endswith((".", " ")) or "~" in low:
+            return True
+    if segments[0].lower() in _STATIC_BLOCKED_TOP_DIRS or any(s.lower() == "__pycache__" for s in segments):
+        return True
+    name = segments[-1].lower()
+    if name in _STATIC_BLOCKED_NAMES or name.startswith("requirements"):
+        return True
+    if any(frag in name for frag in _STATIC_BLOCKED_FRAGMENTS):
+        return True
+    return os.path.splitext(name)[1] in _STATIC_BLOCKED_EXT
+
+
+class _GuardedStaticFiles(StaticFiles):
+    async def get_response(self, path, scope):
+        if _static_path_blocked(path):
+            raise HTTPException(status_code=404)
+        return await super().get_response(path, scope)
 
 
 # Servir estáticos solo en local — en Railway lo hace Firebase Hosting
 static_dir = os.path.dirname(os.path.abspath(__file__))
 _on_railway = bool(os.environ.get("RAILWAY_ENVIRONMENT") or os.environ.get("RAILWAY_SERVICE_ID"))
 if not _on_railway and os.path.exists(os.path.join(static_dir, "index.html")):
-    app.mount("/", StaticFiles(directory=static_dir, html=True), name="static")
+    app.mount("/", _GuardedStaticFiles(directory=static_dir, html=True), name="static")
 
 if __name__ == "__main__":
     import uvicorn

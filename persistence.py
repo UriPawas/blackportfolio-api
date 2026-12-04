@@ -1,7 +1,9 @@
 import base64
 import hashlib
 import hmac
+import ipaddress
 import json
+import logging
 import os
 import secrets
 import struct
@@ -17,23 +19,88 @@ from firebase_admin import credentials
 from pydantic import BaseModel
 from slowapi import Limiter
 from slowapi.util import get_remote_address
-from sqlalchemy import JSON, DateTime, Float, ForeignKey, Integer, String, Text, create_engine, delete, select
+from sqlalchemy import JSON, DateTime, Float, ForeignKey, Integer, String, Text, create_engine, delete, select, update
+from sqlalchemy.dialects.postgresql import insert as _pg_insert
+from sqlalchemy.dialects.sqlite import insert as _sqlite_insert
+from sqlalchemy.engine import make_url
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
+from secret_redaction import exc_label, install_log_redaction
+
+# Idempotente: api.py también lo llama, pero este módulo se importa solo en
+# pruebas y scripts, y sus logs (2FA, cifrado TOTP) no deben salir sin redactar.
+install_log_redaction()
+logger = logging.getLogger("blackportfolio.persistence")
 
 DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
 FIREBASE_PROJECT_ID = os.environ.get("FIREBASE_PROJECT_ID", "portify-6467f")
 
 # Limiter compartido entre api.py y los routers de este módulo, para que los
 # endpoints sensibles de 2FA cuenten con el mismo control de tasa que el resto.
+_CGNAT = ipaddress.ip_network("100.64.0.0/10")  # red interna de Railway (RFC 6598)
+_XFF_WARNED = False
+
+
+def _parse_forwarded_ip(raw: str):
+    """IP de una entrada de X-Forwarded-For ("1.2.3.4", "1.2.3.4:5678", "[::1]:80"), o None."""
+    value = (raw or "").strip().strip('"')
+    if value.startswith("[") and "]" in value:
+        value = value[1:value.index("]")]
+    elif value.count(":") == 1:                      # IPv4 con puerto
+        value = value.split(":", 1)[0]
+    try:
+        return ipaddress.ip_address(value)
+    except ValueError:
+        return None
+
+
+def _is_internal_ip(ip) -> bool:
+    """Saltos de infraestructura (loopback, red privada, enlace local, CGNAT de Railway):
+    nunca son un cliente de internet."""
+    return (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_unspecified
+            or (ip.version == 4 and ip in _CGNAT))
+
+
+def _is_production() -> bool:
+    """True cuando corre en Railway. Es lo que decide los controles que fallan cerrado."""
+    return bool(os.environ.get("RAILWAY_ENVIRONMENT") or os.environ.get("RAILWAY_SERVICE_ID"))
+
+
+def _behind_trusted_proxy() -> bool:
+    """X-Forwarded-For solo se lee detrás del edge de Railway (o con TRUST_PROXY_HEADERS=1).
+    Sin proxy el header lo escribe el propio cliente y no vale nada."""
+    flag = os.environ.get("TRUST_PROXY_HEADERS", "").strip().lower()
+    if flag:
+        return flag in ("1", "true", "yes")
+    return _is_production()
+
+
 def _client_ip(request: Request) -> str:
-    """IP real del cliente. uvicorn corre con --proxy-headers --forwarded-allow-ips "*",
-    así que ya resuelve request.client.host tomando la PRIMERA entrada de
-    X-Forwarded-For, que en el edge de Railway es la IP real del cliente. La versión
-    anterior de esta función reparseaba el header a mano y tomaba la ÚLTIMA entrada
-    -un salto interno de Railway que cambia en cada petición-, lo que apagaba el
-    rate limit por completo (auditoría 2026-09-03: 45/45 y 70/70 peticiones sin un
-    solo 429). No hace falta tocar el header: dejar que uvicorn lo resuelva."""
+    """Clave del rate limit: la IP del cliente que NO se puede falsificar.
+
+    Cada salto que reenvía una petición AGREGA al final de X-Forwarded-For la IP de
+    quien le habló; lo que el cliente escribió va al principio. Por eso:
+      * la PRIMERA entrada (lo que uvicorn con --forwarded-allow-ips "*" pone en
+        request.client.host) la controla el atacante: con rotarla a mano, cada
+        petición caía en un cubo distinto y el límite nunca se alcanzaba;
+      * la ÚLTIMA entrada es un salto interno de Railway (100.64.x.x) que cambia en
+        cada petición (auditoría 2026-09-03: 45/45 y 70/70 sin un solo 429).
+    La correcta es la más a la derecha que ya NO es infraestructura interna: la IP
+    que el edge de Railway vio de verdad. Se leen los headers crudos, sin pasar por
+    la reescritura de uvicorn."""
+    if _behind_trusted_proxy():
+        header = request.headers.get("x-forwarded-for", "")
+        for part in reversed(header.split(",")):
+            ip = _parse_forwarded_ip(part)
+            if ip is not None and not _is_internal_ip(ip):
+                return str(ip)
+        global _XFF_WARNED
+        if header and not _XFF_WARNED:
+            # Ni una IP pública en la cadena: el edge no la agregó. Se cae al valor
+            # de uvicorn (puede venir de la primera entrada), pero que quede dicho
+            # (una sola vez: si pasa, pasa en cada petición).
+            _XFF_WARNED = True
+            logger.warning("rate limit: X-Forwarded-For sin IP pública; se usa request.client.")
     return get_remote_address(request)
 
 
@@ -433,14 +500,45 @@ class AiCache(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
 
 
+# Hosts a los que NO se exige TLS: la propia máquina y la red privada de Railway
+# (túnel cifrado entre servicios). Todo lo demás cruza internet.
+_TLS_EXEMPT_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+
+
+def with_postgres_tls(url: str) -> str:
+    """Agrega `sslmode=require` a una URL de PostgreSQL que cruza una red pública.
+
+    Sin sslmode, libpq prueba TLS y SI FALLA vuelve a texto plano: quien esté en medio
+    puede forzar esa degradación y leer la contraseña y cada consulta. `require` no
+    admite el regreso a texto plano. No toca SQLite, hosts locales ni *.railway.internal,
+    y respeta un `sslmode=` explícito (así se opta por salir: `?sslmode=disable`)."""
+    try:
+        parsed = make_url(url)
+    except Exception:
+        return url
+    if parsed.get_backend_name() not in ("postgresql", "postgres"):
+        return url
+    if "sslmode" in parsed.query:
+        return url
+    host = (parsed.host or "").strip().lower()
+    if not host or host in _TLS_EXEMPT_HOSTS or host.endswith(".railway.internal"):
+        return url  # sin host = socket Unix
+    return parsed.update_query_dict({"sslmode": "require"}).render_as_string(hide_password=False)
+
+
+def normalize_database_url(raw: str) -> str:
+    """URL lista para SQLAlchemy: driver psycopg v3 y TLS donde corresponde."""
+    if raw.startswith("postgres://"):
+        raw = "postgresql+psycopg://" + raw[len("postgres://"):]
+    elif raw.startswith("postgresql://"):
+        raw = "postgresql+psycopg://" + raw[len("postgresql://"):]
+    return with_postgres_tls(raw)
+
+
 def _database_url() -> str:
     if not DATABASE_URL:
         raise HTTPException(status_code=503, detail="PostgreSQL no esta configurado.")
-    if DATABASE_URL.startswith("postgres://"):
-        return "postgresql+psycopg://" + DATABASE_URL[len("postgres://"):]
-    if DATABASE_URL.startswith("postgresql://"):
-        return "postgresql+psycopg://" + DATABASE_URL[len("postgresql://"):]
-    return DATABASE_URL
+    return normalize_database_url(DATABASE_URL)
 
 
 _engine = None
@@ -480,7 +578,7 @@ def _widen_totp_secret_columns(engine) -> None:
                     f"ALTER TABLE totp_credentials ALTER COLUMN {column} TYPE VARCHAR(255)"
                 ))
     except Exception as exc:
-        print(f"[2fa] no se pudo ampliar totp_credentials: {exc}", flush=True)
+        logger.warning("[2fa] no se pudo ampliar totp_credentials (%s).", exc_label(exc, with_message=True))
 
 
 def get_session():
@@ -649,7 +747,14 @@ def _maybe_expire_beta_grant(user: "AppUser") -> None:
 def redeem_beta_code(session: Session, token: dict[str, Any], raw_code: str) -> dict[str, Any]:
     """Canjea un código de beta: eleva el plan del usuario por `duration_days`,
     lo añade a la allowlist (para pasar el gate de beta cerrada) y consume un uso
-    del código. Idempotente frente a doble-canje: rechaza si ya hay beta activa."""
+    del código. Idempotente frente a doble-canje: rechaza si ya hay beta activa.
+
+    Sin carreras: leer "¿quedan usos?" y sumar uno en dos pasos dejaba que dos canjes
+    simultáneos del último uso pasaran ambos. El uso se reclama con UN UPDATE
+    condicional (la base serializa y reevalúa la condición), y quien canjea dos veces
+    a la vez espera en el bloqueo de su fila y ve la beta que dejó el primero."""
+    # La contraseña del demo es pública: no puede ganar plan ni entrar a la allowlist.
+    ensure_writable_account(token)
     code = (raw_code or "").strip().upper()
     if not code:
         raise HTTPException(status_code=400, detail="Código requerido.")
@@ -657,13 +762,35 @@ def redeem_beta_code(session: Session, token: dict[str, Any], raw_code: str) -> 
     if bc is None or not bc.active:
         raise HTTPException(status_code=404, detail="Código inválido o inactivo.")
     if bc.redemptions >= bc.max_redemptions:
+        # Respuesta rápida; quien decide de verdad es el UPDATE atómico de más abajo.
         raise HTTPException(status_code=409, detail="Este código ya alcanzó su límite de usos.")
 
     user = upsert_user(session, token)
+    # FOR UPDATE sobre el usuario (SQLite lo ignora) y relectura del perfil: dos canjes
+    # simultáneos de la misma cuenta se ponen en fila en vez de pisarse el betaGrant.
+    user = session.execute(
+        select(AppUser).where(AppUser.firebase_uid == user.firebase_uid)
+        .with_for_update().execution_options(populate_existing=True)
+    ).scalar_one()
     profile = dict(user.profile_data or {})
     grant = profile.get("betaGrant")
     if grant and not grant.get("expired") and profile.get("billingStatus") == "beta":
+        session.rollback()
         raise HTTPException(status_code=409, detail="Ya tienes un acceso de beta activo.")
+
+    claimed = session.execute(
+        update(BetaCode)
+        .where(BetaCode.code == code, BetaCode.active.is_(True),
+               BetaCode.redemptions < BetaCode.max_redemptions)
+        .values(redemptions=BetaCode.redemptions + 1)
+        .execution_options(synchronize_session=False)
+    ).rowcount
+    if claimed != 1:
+        session.rollback()          # suelta el bloqueo del usuario
+        fresh = session.get(BetaCode, code)
+        if fresh is None or not fresh.active:
+            raise HTTPException(status_code=404, detail="Código inválido o inactivo.")
+        raise HTTPException(status_code=409, detail="Este código ya alcanzó su límite de usos.")
 
     plan = normalize_plan(bc.plan)
     granted_at = utc_now()
@@ -688,7 +815,6 @@ def redeem_beta_code(session: Session, token: dict[str, Any], raw_code: str) -> 
             created_at=granted_at,
         ))
 
-    bc.redemptions += 1
     session.add(SecurityActivity(
         firebase_uid=user.firebase_uid,
         event="beta_code_redeemed",
@@ -720,38 +846,79 @@ def _generate_totp_secret() -> str:
 # base (o de un respaldo, que incluye esta tabla) clona el 2FA de todos.
 #
 # Clave DEDICADA, distinta de BACKUP_ENCRYPTION_KEY y de TWOFA_SECRET: filtrar
-# una no debe entregar las otras. Sin ella el servicio arranca igual y las filas
-# heredadas en claro siguen funcionando, pero no se cifra nada nuevo: se avisa
-# fuerte en el log en vez de romper el 2FA de quien ya lo tiene activo.
+# una no debe entregar las otras.
+#
+# FALLA CERRADO. Antes, sin la clave el servicio arrancaba igual y guardaba los
+# secretos en claro "para no romper el 2FA": un despliegue con la variable mal
+# puesta degradaba la seguridad de TODOS los usuarios sin que nadie lo notara. Ahora:
+#   * en producción (Railway) sin clave válida el proceso NO arranca (RuntimeError);
+#   * fuera de producción tampoco, salvo TOTP_ALLOW_PLAINTEXT=1, una bandera explícita
+#     de desarrollo/pruebas que en producción se ignora;
+#   * leer filas heredadas en claro sigue funcionando (nadie con 2FA queda fuera) y
+#     _encrypt_legacy_totp_secrets las cifra al arrancar.
 _TOTP_FERNET: Any = None
 _TOTP_FERNET_READY = False
+_TOTP_PROBLEM: str | None = None
+
+_TOTP_KEY_HOWTO = (
+    "Genera una con: python -c \"from cryptography.fernet import Fernet; "
+    "print(Fernet.generate_key().decode())\" y guárdala solo en la variable "
+    "TOTP_ENCRYPTION_KEY del servicio (distinta de TWOFA_SECRET y de BACKUP_ENCRYPTION_KEY)."
+)
 
 
 def _totp_cipher():
-    global _TOTP_FERNET, _TOTP_FERNET_READY
+    global _TOTP_FERNET, _TOTP_FERNET_READY, _TOTP_PROBLEM
     if not _TOTP_FERNET_READY:
         _TOTP_FERNET_READY = True
+        _TOTP_FERNET, _TOTP_PROBLEM = None, None
         raw = os.environ.get("TOTP_ENCRYPTION_KEY", "").strip()
-        if raw:
+        if not raw:
+            _TOTP_PROBLEM = "TOTP_ENCRYPTION_KEY no está configurada"
+        else:
             try:
                 from cryptography.fernet import Fernet
                 _TOTP_FERNET = Fernet(raw.encode("ascii"))
             except Exception as exc:
-                print(f"[2fa] TOTP_ENCRYPTION_KEY inválida ({exc}): los secretos "
-                      "NO se cifrarán en reposo.", flush=True)
-        else:
-            print("[2fa] TOTP_ENCRYPTION_KEY no configurada: los secretos TOTP "
-                  "NO se cifrarán en reposo.", flush=True)
+                # Solo el tipo: el mensaje de Fernet/base64 puede citar la clave mal formada.
+                _TOTP_PROBLEM = f"TOTP_ENCRYPTION_KEY es inválida ({exc_label(exc)})"
     return _TOTP_FERNET
 
 
+def _totp_plaintext_allowed() -> bool:
+    """Solo desarrollo/pruebas y solo con la bandera explícita; nunca en producción."""
+    return (not _is_production()
+            and os.environ.get("TOTP_ALLOW_PLAINTEXT", "").strip().lower() in ("1", "true", "yes"))
+
+
+def _totp_key_error() -> RuntimeError:
+    return RuntimeError(
+        f"{_TOTP_PROBLEM}. Sin cifrado en reposo no se guardan secretos TOTP: quien leyera "
+        f"la base o un respaldo clonaría el 2FA de todos. {_TOTP_KEY_HOWTO}"
+    )
+
+
+def require_totp_encryption() -> None:
+    """Se llama al arrancar: sin llave válida el servicio no sube (ver arriba)."""
+    if _totp_cipher() is not None:
+        return
+    if _totp_plaintext_allowed():
+        logger.warning("[2fa] TOTP_ALLOW_PLAINTEXT activo: los secretos TOTP se guardan SIN "
+                       "cifrar (solo desarrollo/pruebas; en producción se ignora).")
+        return
+    raise _totp_key_error()
+
+
 def _totp_encrypt(secret: str | None) -> str | None:
-    """Texto cifrado listo para guardar. Sin clave devuelve el valor tal cual."""
+    """Texto cifrado listo para guardar. Sin llave NUNCA devuelve el secreto en claro
+    (salvo la bandera de desarrollo): lanza en vez de degradar en silencio."""
     if not secret:
         return None
     cipher = _totp_cipher()
     if cipher is None:
-        return secret
+        if _totp_plaintext_allowed():
+            return secret
+        raise _totp_key_error()
     return cipher.encrypt(secret.encode("ascii")).decode("ascii")
 
 
@@ -800,10 +967,10 @@ def _encrypt_legacy_totp_secrets() -> None:
                 migrated += 1
         if migrated:
             session.commit()
-            print(f"[2fa] {migrated} credencial(es) TOTP cifradas en reposo.", flush=True)
+            logger.warning("[2fa] %s credencial(es) TOTP cifradas en reposo.", migrated)
     except Exception as exc:
         session.rollback()
-        print(f"[2fa] no se pudieron cifrar los secretos heredados: {exc}", flush=True)
+        logger.error("[2fa] no se pudieron cifrar los secretos heredados (%s).", exc_label(exc))
     finally:
         session.close()
 
@@ -901,15 +1068,24 @@ _TWOFA_TTL_SECONDS = 7 * 24 * 3600
 
 
 def _twofa_signing_key() -> bytes:
-    # Falla cerrado: sin una clave real configurada, los tokens de sesión 2FA
-    # serían falsificables. No usamos un fallback hardcodeado.
-    raw = os.environ.get("TWOFA_SECRET") or os.environ.get("FIREBASE_SERVICE_ACCOUNT_JSON")
+    # Falla cerrado y SIN fallback: los tokens de sesión 2FA se firman SOLO con
+    # TWOFA_SECRET. Antes caía a FIREBASE_SERVICE_ACCOUNT_JSON, y entonces filtrar la
+    # llave de la cuenta de servicio (que ya da control total de Firebase) además
+    # permitía falsificar tokens 2FA de cualquier usuario. Una llave, un propósito.
+    raw = os.environ.get("TWOFA_SECRET", "").strip()
     if not raw:
         raise RuntimeError(
-            "2FA signing key no configurada: define TWOFA_SECRET "
-            "(o FIREBASE_SERVICE_ACCOUNT_JSON) en el entorno."
+            "TWOFA_SECRET no está configurada: es la clave que firma los tokens de sesión 2FA "
+            "y debe ser un valor propio (por ejemplo: python -c \"import secrets; "
+            "print(secrets.token_urlsafe(48))\"), distinto de cualquier otra credencial."
         )
     return hashlib.sha256(raw.encode("utf-8")).digest()
+
+
+def require_twofa_secret() -> None:
+    """Se llama al arrancar: sin TWOFA_SECRET fallaría cada verificación 2FA en tiempo
+    de ejecución (usuarios fuera en pleno login); mejor que el despliegue no suba."""
+    _twofa_signing_key()
 
 
 def issue_2fa_token(uid: str) -> str:
@@ -1057,17 +1233,47 @@ def current_ai_user(
     return {"uid": token["uid"], "plan": normalize_plan(user.plan)}
 
 
+def _claim_ai_usage(session: Session, uid: str, day: str, now: datetime, limit: int) -> bool:
+    """Suma 1 al contador del día SOLO si aún está por debajo del tope, en una sola
+    sentencia. Leer el contador, compararlo y escribirlo en pasos separados dejaba que
+    N peticiones simultáneas vieran todas "quedan usos" y pasaran todas: el límite
+    diario (que existe para acotar el gasto en OpenRouter) se excedía a voluntad.
+
+    PostgreSQL y SQLite: INSERT … ON CONFLICT DO UPDATE … WHERE count < tope. La base
+    serializa los conflictos sobre la fila y reevalúa el WHERE tras el bloqueo; si no
+    se cumple no toca nada (rowcount 0). Otros motores: SELECT … FOR UPDATE."""
+    dialect = session.get_bind().dialect.name
+    if dialect in ("postgresql", "sqlite"):
+        insert = _pg_insert if dialect == "postgresql" else _sqlite_insert
+        stmt = insert(AiUsage).values(firebase_uid=uid, day=day, count=1, updated_at=now)
+        stmt = stmt.on_conflict_do_update(
+            index_elements=["firebase_uid", "day"],
+            set_={"count": AiUsage.count + 1, "updated_at": now},
+            where=AiUsage.count < limit,
+        )
+        return session.execute(stmt).rowcount == 1
+    row = session.execute(
+        select(AiUsage).where(AiUsage.firebase_uid == uid, AiUsage.day == day).with_for_update()
+    ).scalar_one_or_none()
+    if row is None:
+        session.add(AiUsage(firebase_uid=uid, day=day, count=1, updated_at=now))
+        session.flush()
+        return True
+    if row.count >= limit:
+        return False
+    row.count += 1
+    row.updated_at = now
+    return True
+
+
 def consume_ai_quota(session: Session, uid: str, plan: str) -> int:
     """Consume 1 llamada de la cuota diaria de IA del usuario. Devuelve cuántas
-    le quedan; lanza 429 si la cuota del día está agotada."""
+    le quedan; lanza 429 si la cuota del día está agotada. Atómica: ver _claim_ai_usage."""
     limit = ai_daily_limit(plan)
     now = utc_now()
     day = now.strftime("%Y-%m-%d")
-    row = session.get(AiUsage, (uid, day))
-    if row is None:
-        row = AiUsage(firebase_uid=uid, day=day, count=0, updated_at=now)
-        session.add(row)
-    if row.count >= limit:
+    if limit <= 0 or not _claim_ai_usage(session, uid, day, now, limit):
+        session.rollback()  # suelta el bloqueo de la fila
         raise HTTPException(
             status_code=429,
             detail=(
@@ -1075,10 +1281,11 @@ def consume_ai_quota(session: Session, uid: str, plan: str) -> int:
                 "Vuelve mañana o mejora tu plan para ampliar la cuota."
             ),
         )
-    row.count += 1
-    row.updated_at = now
+    used = session.execute(
+        select(AiUsage.count).where(AiUsage.firebase_uid == uid, AiUsage.day == day)
+    ).scalar_one()
     session.commit()
-    return limit - row.count
+    return limit - used
 
 
 AI_CACHE_TTL_SECONDS = int(os.environ.get("AI_CACHE_TTL_SECONDS", str(24 * 3600)))
@@ -1974,6 +2181,12 @@ def install_persistence(app) -> None:
 
     @app.on_event("startup")
     def initialize_persistence_tables():
+        # Configuración de seguridad obligatoria: si falta, el proceso muere AQUÍ (el
+        # healthcheck de Railway deja viva la versión anterior) en vez de servir tráfico
+        # con 2FA en claro o sin poder firmar sus tokens.
+        if DATABASE_URL or _is_production():
+            require_totp_encryption()
+            require_twofa_secret()
         if DATABASE_URL:
             create_tables()
             _encrypt_legacy_totp_secrets()

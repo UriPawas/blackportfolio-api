@@ -36,7 +36,7 @@ class _FakeSession:
 
 
 @pytest.fixture
-def client():
+def client(logged_in):
     return TestClient(api.app)
 
 

@@ -393,6 +393,26 @@ const _API_HOST = _IS_LOCAL
   ? "http://127.0.0.1:8000"
   : "https://blackportfolio-api-production.up.railway.app";
 const API_BASE_URL = `${_API_HOST}/api`;
+
+// El API exige sesión en todo menos /health, /prices, /chart, /logo y /public/*
+// (esos los usan la landing y la página pública p.html, que no tienen sesión).
+// bpAuthFetch agrega el ID token de Firebase a lo que lo pide y deja pasar igual
+// lo público. Es global a propósito: markowitz.js, analyzer.js y topdown.js se
+// cargan después y la usan. Sin sesión no inventa nada: la petición sale sin
+// token, el API responde 401 y el llamador lo trata como cualquier otro fallo.
+const _BP_PUBLIC_API = /^\/(chart|prices|logo|health|public)(\/|\?|$)/;
+async function bpAuthFetch(url, init = {}) {
+  const target = String(url);
+  if (!target.startsWith(`${API_BASE_URL}/`) || _BP_PUBLIC_API.test(target.slice(API_BASE_URL.length))) {
+    return fetch(url, init);
+  }
+  let headers = init.headers || {};
+  try {
+    const user = window.BlackPortfolioAuth?.firebaseAuth?.currentUser;
+    if (user) headers = { ...headers, Authorization: `Bearer ${await user.getIdToken()}` };
+  } catch { /* sin token válido: sigue sin Authorization */ }
+  return fetch(url, { ...init, headers });
+}
 // Warm-up ping en producción para evitar cold-start delays en Railway
 if (!_IS_LOCAL) fetch(`${_API_HOST}/health`).catch(() => {});
 
@@ -957,7 +977,7 @@ async function fetchSuggestions(query) {
   }
 
   suggestionAbortController = new AbortController();
-  const response = await fetch(getYahooSearchUrl(query), {
+  const response = await bpAuthFetch(getYahooSearchUrl(query), {
     signal: suggestionAbortController.signal
   });
 
@@ -981,7 +1001,7 @@ async function fetchSuggestions(query) {
 // servidor. Antes iba incrustada en este bundle y era extraíble por cualquiera.
 async function fetchTickerLogo(symbol) {
   try {
-    const res = await fetch(`${API_BASE_URL}/ticker-logo/${encodeURIComponent(symbol)}`);
+    const res = await bpAuthFetch(`${API_BASE_URL}/ticker-logo/${encodeURIComponent(symbol)}`);
     if (!res.ok) return null;
     const data = await res.json();
     return data?.url || null;
@@ -1123,7 +1143,7 @@ async function loadTickerNews(symbol) {
   };
 
   try {
-    const res = await fetch(`${API_BASE_URL}/news/${encodeURIComponent(symbol)}`);
+    const res = await bpAuthFetch(`${API_BASE_URL}/news/${encodeURIComponent(symbol)}`);
     if (!res.ok) { showEmpty(`No se pudieron cargar noticias para ${symbol}.`); return; }
     const { news } = await res.json();
     if (!news || news.length === 0) { showEmpty(`Sin noticias recientes para ${symbol}.`); return; }
@@ -2813,7 +2833,7 @@ async function loadMarketChart() {
     let meta, candles, closes, volumes;
 
     if (isIntraday) {
-      const response = await fetch(
+      const response = await bpAuthFetch(
         `${API_BASE_URL}/intraday/${encodeURIComponent(symbol)}?period=${rangeConfig.rapidPeriod}`,
         { signal: chartAbortController.signal }
       );
@@ -2928,7 +2948,7 @@ async function refreshLivePrice() {
   const sym = marketState.symbol;
   if (!sym || !chartPriceLabel) return;
   try {
-    const res = await fetch(`${API_BASE_URL}/price/${encodeURIComponent(sym)}`);
+    const res = await bpAuthFetch(`${API_BASE_URL}/price/${encodeURIComponent(sym)}`);
     if (!res.ok) return;
     const data = await res.json();
     const price = data?.price;
@@ -3159,7 +3179,7 @@ async function renderStatsRail(symbol) {
   if (!body) return;
   body.innerHTML = '<p class="stats-rail-empty">Cargando…</p>';
   try {
-    const res = await fetch(`${API_BASE_URL}/info/${encodeURIComponent(symbol)}`);
+    const res = await bpAuthFetch(`${API_BASE_URL}/info/${encodeURIComponent(symbol)}`);
     if (!res.ok) throw new Error("no data");
     const data = await res.json();
     const yieldRaw = data.dividendYield;
@@ -3245,7 +3265,7 @@ async function loadChartEvents(symbol) {
   if (!tvChart || !mainSeries || !lastCandles.length) return;
   _markerSources.dividends = [];
   try {
-    const res = await fetch(`${API_BASE_URL}/dividends/${encodeURIComponent(symbol)}`);
+    const res = await bpAuthFetch(`${API_BASE_URL}/dividends/${encodeURIComponent(symbol)}`);
     if (!res.ok) return;
     const data = await res.json();
     const divs = data?.dividends || [];
@@ -4581,7 +4601,7 @@ async function loadCompanyInfo(symbol) {
   content.innerHTML = '<div class="company-info-animation"><iframe src="Resourses/Finance Loader.html" frameborder="0" scrolling="no" title="Cargando información financiera"></iframe></div>';
 
   try {
-    const res = await fetch(`${API_BASE_URL}/info/${encodeURIComponent(symbol)}`);
+    const res = await bpAuthFetch(`${API_BASE_URL}/info/${encodeURIComponent(symbol)}`);
     if (!res.ok) throw new Error("Error al obtener datos");
     const data = await res.json();
 
@@ -4817,7 +4837,7 @@ async function loadFinancials(symbol) {
   }
 
   try {
-    const res = await fetch(`${API_BASE_URL}/financials/${encodeURIComponent(symbol)}`);
+    const res = await bpAuthFetch(`${API_BASE_URL}/financials/${encodeURIComponent(symbol)}`);
     if (!res.ok) throw new Error("Sin datos financieros");
     const data = await res.json();
     if (!data?.income) throw new Error("Sin datos financieros");
@@ -4845,7 +4865,7 @@ async function loadDividends(symbol) {
   }
 
   try {
-    const res = await fetch(`${API_BASE_URL}/dividends/${encodeURIComponent(symbol)}`);
+    const res = await bpAuthFetch(`${API_BASE_URL}/dividends/${encodeURIComponent(symbol)}`);
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
       throw new Error(err.detail || "Sin datos de dividendos");
@@ -4919,7 +4939,7 @@ async function loadSeasonality(symbol) {
     return;
   }
   try {
-    const res = await fetch(`${API_BASE_URL}/seasonality/${encodeURIComponent(symbol)}`);
+    const res = await bpAuthFetch(`${API_BASE_URL}/seasonality/${encodeURIComponent(symbol)}`);
     if (!res.ok) throw new Error("Sin datos de estacionalidad");
     const data = await res.json();
     seasonalityCache = data;
@@ -5296,7 +5316,7 @@ async function loadEtfHoldings(symbol) {
   const container = document.getElementById("etfHoldingsContent");
   if (!container) return;
   try {
-    const res = await fetch(`${API_BASE_URL}/holdings/${encodeURIComponent(symbol)}`);
+    const res = await bpAuthFetch(`${API_BASE_URL}/holdings/${encodeURIComponent(symbol)}`);
     if (!res.ok) throw new Error("Sin datos de holdings");
     const data = await res.json();
     if (!data?.holdings?.length) throw new Error("Sin holdings disponibles");
@@ -5497,7 +5517,7 @@ async function loadBondInfo(isin) {
     : `${API_BASE_URL}/bond/${encodeURIComponent(isin)}`;
 
   try {
-    const res = await fetch(endpoint);
+    const res = await bpAuthFetch(endpoint);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
     content.innerHTML = isMexican ? renderBanxicoBondInfo(data) : renderBondInfo(data, isin);
@@ -5734,7 +5754,7 @@ async function fetchRiskFreeRate(currency) {
   const known = _rfrByCurrency[cur];
   if (known) { perfRfr = known; return; }
   try {
-    const res = await fetch(`${API_BASE_URL}/risk-free-rate?currency=${encodeURIComponent(cur)}`);
+    const res = await bpAuthFetch(`${API_BASE_URL}/risk-free-rate?currency=${encodeURIComponent(cur)}`);
     if (!res.ok) return;
     const data = await res.json();
     if (data && typeof data.rate === "number" && isFinite(data.rate)) {
@@ -6821,7 +6841,7 @@ async function computeHistoricalReport(portfolio, startStr, endStr) {
   const betaInfo = {};
   await Promise.all(Object.values(byTicker).map(async (b) => {
     try {
-      const r = await fetch(`${API_BASE_URL}/info/${encodeURIComponent(b.ticker)}`);
+      const r = await bpAuthFetch(`${API_BASE_URL}/info/${encodeURIComponent(b.ticker)}`);
       const j = r.ok ? await r.json() : null;
       if (j && j.beta != null && isFinite(j.beta)) betaInfo[b.ticker] = Number(j.beta);
     } catch (_) {}
@@ -7075,13 +7095,13 @@ function _loadLocalScript(src, globalName) {
 async function _fetchReportImagery(sectors) {
   const out = {};
   try {
-    const res = await fetch(`${API_BASE_URL}/report/imagery?sectors=${encodeURIComponent(sectors.join(","))}`);
+    const res = await bpAuthFetch(`${API_BASE_URL}/report/imagery?sectors=${encodeURIComponent(sectors.join(","))}`);
     if (!res.ok) return out;
     const slots = (await res.json()).slots || {};
     const sizeFor = { cover: "large2x", opener: "large", closing: "large", band: "large", rail: "medium", inset: "medium" };
     await Promise.all(Object.entries(slots).map(async ([slot, meta]) => {
       try {
-        const r = await fetch(`${API_BASE_URL}/report/photo/${meta.id}?size=${sizeFor[slot] || "large"}`);
+        const r = await bpAuthFetch(`${API_BASE_URL}/report/photo/${meta.id}?size=${sizeFor[slot] || "large"}`);
         if (!r.ok) return;
         const blob = await r.blob();
         out[slot] = {
@@ -7102,7 +7122,7 @@ async function _fetchMoverNews(tickers, startStr, endStr) {
   const out = {};
   await Promise.all(tickers.slice(0, 6).map(async ticker => {
     try {
-      const res = await fetch(`${API_BASE_URL}/news/${encodeURIComponent(ticker)}?language=${currentLang || "es"}`);
+      const res = await bpAuthFetch(`${API_BASE_URL}/news/${encodeURIComponent(ticker)}?language=${currentLang || "es"}`);
       if (!res.ok) return;
       const items = ((await res.json()).news || [])
         .map(n => ({
@@ -8014,7 +8034,7 @@ async function fetchLatestPrice(ticker) {
   const entry = getPriceCache()[ticker];
   if (entry && Date.now() - entry.ts < PRICE_CACHE_TTL && "prev" in entry) return entry.price;
   try {
-    const res = await fetch(`${API_BASE_URL}/price/${encodeURIComponent(ticker)}`);
+    const res = await bpAuthFetch(`${API_BASE_URL}/price/${encodeURIComponent(ticker)}`);
     if (!res.ok) return null;
     const data = await res.json();
     const price = data?.price;
@@ -9740,7 +9760,7 @@ const _splitCache = {};   // ticker -> [{date, ratio, label}]
 async function _fetchSplits(ticker) {
   if (_splitCache[ticker]) return _splitCache[ticker];
   try {
-    const res = await fetch(`${API_BASE_URL}/splits/${encodeURIComponent(ticker)}`);
+    const res = await bpAuthFetch(`${API_BASE_URL}/splits/${encodeURIComponent(ticker)}`);
     if (!res.ok) { _splitCache[ticker] = []; return []; }
     const data = await res.json();
     _splitCache[ticker] = Array.isArray(data?.splits) ? data.splits : [];
@@ -9896,7 +9916,7 @@ async function syncDividends(portfolio) {
   for (const ticker of tickers) {
     let history;
     try {
-      const res = await fetch(`${API_BASE_URL}/dividends/${encodeURIComponent(ticker)}`);
+      const res = await bpAuthFetch(`${API_BASE_URL}/dividends/${encodeURIComponent(ticker)}`);
       if (!res.ok) continue;
       const data = await res.json();
       history = data?.history || [];
@@ -10537,7 +10557,7 @@ async function renderDividendForecast(portfolio, cur) {
   for (const ticker of tickers) {
     let history = [];
     try {
-      const res = await fetch(`${API_BASE_URL}/dividends/${encodeURIComponent(ticker)}`);
+      const res = await bpAuthFetch(`${API_BASE_URL}/dividends/${encodeURIComponent(ticker)}`);
       if (res.ok) history = (await res.json())?.history || [];
     } catch { /* ignore */ }
     if (token !== _divForecastToken) return;
@@ -12599,7 +12619,7 @@ function initializeTrackerModule() {
       try {
         if (posTickerAbortCtrl) posTickerAbortCtrl.abort();
         posTickerAbortCtrl = new AbortController();
-        const res = await fetch(getYahooSearchUrl(query), { signal: posTickerAbortCtrl.signal });
+        const res = await bpAuthFetch(getYahooSearchUrl(query), { signal: posTickerAbortCtrl.signal });
         if (!res.ok) throw new Error();
         const payload = await res.json();
         const items = (payload.quotes ?? []).filter((q) => q.symbol && q.isYahooFinance).slice(0, 8);
@@ -14355,7 +14375,7 @@ async function loadPerformanceTab(portfolio) {
       ? fetchHistoricalCloses(portfolio.benchmark, range, interval, ADJ)
       : Promise.resolve([]),
     Promise.all(activeTickersForBeta.map((t) =>
-      fetch(`${API_BASE_URL}/info/${encodeURIComponent(t)}`)
+      bpAuthFetch(`${API_BASE_URL}/info/${encodeURIComponent(t)}`)
         .then((r) => r.ok ? r.json() : null)
         .then((d) => ({ t, beta: d?.beta ?? null }))
         .catch(() => ({ t, beta: null }))
@@ -18181,7 +18201,7 @@ function mkBtn(html, title, danger) {
         try {
           if (hwSuggestAbort) hwSuggestAbort.abort();
           hwSuggestAbort = new AbortController();
-          const res = await fetch(getYahooSearchUrl(q), { signal: hwSuggestAbort.signal });
+          const res = await bpAuthFetch(getYahooSearchUrl(q), { signal: hwSuggestAbort.signal });
           if (!res.ok) return;
           const payload = await res.json();
           const items = (payload.quotes || [])
@@ -18496,7 +18516,7 @@ function mkBtn(html, title, danger) {
         try {
           if (hwSuggestAbort) hwSuggestAbort.abort();
           hwSuggestAbort = new AbortController();
-          const res = await fetch(getYahooSearchUrl(q), { signal: hwSuggestAbort.signal });
+          const res = await bpAuthFetch(getYahooSearchUrl(q), { signal: hwSuggestAbort.signal });
           if (!res.ok) return;
           const payload = await res.json();
           const items = (payload.quotes || [])
@@ -18568,7 +18588,7 @@ function mkBtn(html, title, danger) {
         tasks.push(...syms.map(async sym => {
           if (cache[sym]?.mktcapFetched) return;
           try {
-            const r = await fetch(`${API_BASE_URL}/info/${encodeURIComponent(sym)}`);
+            const r = await bpAuthFetch(`${API_BASE_URL}/info/${encodeURIComponent(sym)}`);
             const j = await r.json();
             if (!cache[sym]) cache[sym] = {};
             cache[sym].mktcap = j.marketCap || null;
@@ -18692,7 +18712,7 @@ function mkBtn(html, title, danger) {
           if (w.type === "chart" && w.config.symbol) syms.add(w.config.symbol);
         });
         const q = syms.size ? `?symbols=${[...syms].join(",")}` : "";
-        const r = await fetch(`${API_BASE_URL}/calendar${q}`);
+        const r = await bpAuthFetch(`${API_BASE_URL}/calendar${q}`);
         data = await r.json();
         render();
       } catch (err) {

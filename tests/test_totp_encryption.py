@@ -63,9 +63,12 @@ def test_fila_heredada_en_claro_sigue_validando(cipher_on):
     assert persistence._verify_totp(persistence._totp_decrypt(legacy), _code_for(legacy))
 
 
-def test_sin_clave_no_rompe_el_2fa(monkeypatch):
-    """Sin TOTP_ENCRYPTION_KEY se guarda como antes en vez de tirar el servicio."""
+def test_sin_clave_solo_guarda_en_claro_con_la_bandera_explicita(monkeypatch):
+    """Sin TOTP_ENCRYPTION_KEY el servicio ya NO degrada en silencio: solo con
+    TOTP_ALLOW_PLAINTEXT=1 (desarrollo/pruebas) se guarda como antes. El camino
+    cerrado (sin bandera, o en producción) se prueba en test_bd_cifrado_atomicidad.py."""
     monkeypatch.delenv("TOTP_ENCRYPTION_KEY", raising=False)
+    monkeypatch.setenv("TOTP_ALLOW_PLAINTEXT", "1")
     monkeypatch.setattr(persistence, "_TOTP_FERNET", None, raising=False)
     monkeypatch.setattr(persistence, "_TOTP_FERNET_READY", False, raising=False)
     try:

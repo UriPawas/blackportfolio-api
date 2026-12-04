@@ -142,7 +142,7 @@
     // TIIE 28d desde Banxico (endpoint ya desplegado)
     let tiie = null;
     try {
-      const r = await fetch(`${API}/risk-free-rate`);
+      const r = await bpAuthFetch(`${API}/risk-free-rate`);
       if (r.ok) { const j = await r.json(); tiie = { rate: j.rate, date: j.date }; }
     } catch { /* opcional */ }
 

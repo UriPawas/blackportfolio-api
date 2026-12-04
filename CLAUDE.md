@@ -46,7 +46,7 @@ A partir del push, GitHub se encarga:
 | Qué | Cómo se publica | Se dispara con |
 |---|---|---|
 | Frontend (Firebase Hosting) | `.github/workflows/deploy-hosting.yml` | push a `master` que toque archivos del sitio |
-| Backend (Railway) | Integración nativa de Railway con GitHub | push a `master` que toque `api.py`, `persistence.py`, `requirements.txt`, `Procfile`, `tests/**`… (ver `watchPatterns` del servicio) |
+| Backend (Railway) | Integración nativa de Railway con GitHub | push a `master` que toque `api.py`, `persistence.py`, `secret_redaction.py`, `requirements.txt`, `Procfile`, `tests/**`… (ver `watchPatterns` del servicio; `secret_redaction.py` hay que agregarlo ahí a mano) |
 | Pruebas del backend | `.github/workflows/pruebas-backend.yml` | igual que el backend |
 
 **Por qué esta regla existe.** Durante meses se desplegó con `firebase deploy` y `railway up` desde el disco local. El resultado: el frontend en producción no correspondía a ningún commit (existía solo dentro de Hosting), `master` se quedó 25 commits atrás mientras Railway seguía apuntándole, y el sitio publicó 2 180 objetos del repositorio git al internet público. Nada de eso es visible desde la máquina que despliega; todo es obvio cuando el despliegue sale de un checkout limpio.
@@ -54,6 +54,7 @@ A partir del push, GitHub se encarga:
 **Corolarios que no se negocian:**
 
 - No aflojes el `ignore` de `firebase.json`. `"**/.*"` **no** excluye el contenido de un directorio oculto: en `.git/HEAD` el basename es `HEAD`. Por eso hacen falta `.git/**` y `**/.*/**`. El workflow aborta si faltan.
+- La API **no arranca** en Railway sin `TOTP_ENCRYPTION_KEY` (Fernet válida) ni `TWOFA_SECRET` (propia, sin fallback a la cuenta de servicio). Ponlas en las variables del servicio ANTES de fusionar a `master`; si faltan, el healthcheck falla y Railway deja viva la versión anterior. En local, con `DATABASE_URL` definida, hace falta la llave o `TOTP_ALLOW_PLAINTEXT=1` (la bandera se ignora en producción).
 - Si algo se despliega, tiene que estar commiteado antes. Un árbol de trabajo sucio no se publica.
 - La etiqueta `produccion/frontend-2026-09-01` marca el estado verificado byte a byte que servía Hosting el 2026-09-01. Es el punto de retorno si un despliegue sale mal.
 

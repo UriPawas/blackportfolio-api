@@ -10,8 +10,9 @@ sobre un solo renglón de portfolio_snapshots y por defecto no escribe nada.
     # 2) Ver el detalle de un respaldo concreto
     railway run python scripts/recover_portfolio.py tu@correo.com --file <ruta.bpbackup>
 
-    # 3) Guardar ese estado en un JSON local (sin tocar la base)
-    railway run python scripts/recover_portfolio.py tu@correo.com --file <ruta> --dump rescate.json
+    # 3) Guardar ese estado en un JSON local (sin tocar la base). SIEMPRE dentro de
+    #    tmp/: es un portafolio real, y tmp/ es lo único que git, Railway y Hosting ignoran.
+    railway run python scripts/recover_portfolio.py tu@correo.com --file <ruta> --dump tmp/rescate.json
 
     # 4) Escribirlo de vuelta en PostgreSQL (sólo ese usuario)
     railway run python scripts/recover_portfolio.py tu@correo.com --file <ruta> --apply --yes
@@ -142,7 +143,13 @@ def cmd_inspect(email, file, dump, apply_it, yes):
             print("Ese usuario no tiene renglón en portfolio_snapshots; no lo creo desde aquí.")
             return 1
         # Se deja rastro del estado que se reemplaza, por si hay que volver atrás.
-        previo = Path(f"portfolio-previo-{uid}.json")
+        # En tmp/ (ignorado por git, Railway y Hosting), nunca en la raíz del repo:
+        # ahí un `git add .` o un `firebase deploy` lo publicaría. uid es de Firebase,
+        # pero se sanea igual: este nombre de archivo no debe poder salir de tmp/.
+        tmp_dir = Path(__file__).resolve().parent.parent / "tmp"
+        tmp_dir.mkdir(exist_ok=True)
+        safe_uid = "".join(c for c in str(uid) if c.isalnum() or c in "-_")[:128] or "usuario"
+        previo = tmp_dir / f"portfolio-previo-{safe_uid}.json"
         previo.write_text(json.dumps(current.data, indent=2, ensure_ascii=False), encoding="utf-8")
         print(f"\nEstado ANTERIOR respaldado en {previo}")
         current.data = data

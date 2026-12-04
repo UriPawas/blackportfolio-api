@@ -16,8 +16,9 @@ def upstream(monkeypatch):
     """Registra las URLs pedidas; responde PNG solo para los símbolos de `tiene`."""
     estado = SimpleNamespace(llamadas=[], tiene=set())
 
-    def get(url, params=None, timeout=None):
+    def get(url, params=None, timeout=None, **kw):
         estado.llamadas.append(url.rsplit("/", 1)[1])
+        estado.kw = kw
         ok = estado.llamadas[-1] in estado.tiene
         return SimpleNamespace(
             status_code=200 if ok else 404,
@@ -83,7 +84,7 @@ def test_fallo_pasajero_del_proveedor_no_se_cachea(client, monkeypatch, fallo):
     sym = "TPASAJ" + fallo[:3].upper()
     llamadas = []
 
-    def get(url, params=None, timeout=None):
+    def get(url, params=None, timeout=None, **kw):
         llamadas.append(url)
         if len(llamadas) == 1:
             if fallo == "excepcion":
@@ -96,3 +97,23 @@ def test_fallo_pasajero_del_proveedor_no_se_cachea(client, monkeypatch, fallo):
     assert primero.status_code == 404 and primero.headers["cache-control"] == "no-store"
     assert client.get(f"/api/logo/{sym}").status_code == 200  # reintentó al proveedor en vez de servir el vacío
     assert len(llamadas) == 2
+
+
+def test_no_sigue_redirecciones_del_proveedor(client, upstream):
+    """SSRF: el origen es un prefijo fijo, pero un 302 del proveedor podría apuntar a la red interna."""
+    upstream.tiene = {"TREDIR1"}
+    assert client.get("/api/logo/tredir1").status_code == 200
+    assert upstream.kw.get("allow_redirects") is False
+
+
+def test_un_302_del_proveedor_no_es_logo_ni_se_cachea(client, monkeypatch):
+    llamadas = []
+
+    def get(url, params=None, timeout=None, **kw):
+        llamadas.append(kw.get("allow_redirects"))
+        return SimpleNamespace(status_code=302, content=b"", headers={"location": "http://169.254.169.254/"})
+
+    monkeypatch.setattr(api._HTTP_SESSION, "get", get)
+    r = client.get("/api/logo/TREDIR2")
+    assert r.status_code == 404 and r.headers["cache-control"] == "no-store"
+    assert llamadas == [False]

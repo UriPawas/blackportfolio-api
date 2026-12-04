@@ -16,6 +16,14 @@ import tempfile
 _TEST_DB = pathlib.Path(tempfile.gettempdir()) / "blackportfolio_test.db"
 os.environ["DATABASE_URL"] = f"sqlite:///{_TEST_DB.as_posix()}"
 os.environ["TWOFA_SECRET"] = "test-2fa-signing-key-not-for-prod"
+# Llave EFÍMERA (distinta en cada corrida) para el cifrado de los secretos TOTP: las
+# pruebas ejercitan el mismo camino cifrado que producción. Producción falla cerrado
+# sin ella; las pruebas que quieran probar "sin llave" la quitan con monkeypatch.
+from cryptography.fernet import Fernet  # noqa: E402
+os.environ["TOTP_ENCRYPTION_KEY"] = Fernet.generate_key().decode()
+# Las pruebas nunca corren "en producción", aunque se lancen con `railway run`.
+for _var in ("RAILWAY_ENVIRONMENT", "RAILWAY_SERVICE_ID", "TOTP_ALLOW_PLAINTEXT"):
+    os.environ.pop(_var, None)
 os.environ.setdefault("STRIPE_WEBHOOK_SECRET", "whsec_test_dummy_secret")
 # Por defecto la beta corre ABIERTA en las pruebas; el test del gate la cierra
 # explícitamente vía monkeypatch (persistence.BETA_CLOSED).
@@ -60,6 +68,17 @@ class FakeAuth:
 
     def __call__(self):
         return dict(self.token)
+
+
+@pytest.fixture
+def logged_in():
+    """Sesión de Firebase simulada para los endpoints que exigen login (los del
+    dashboard y los que gastan una clave de pago). Sin esta fixture devuelven 401:
+    eso lo comprueba tests/test_endpoints_con_sesion.py."""
+    import api
+    api.app.dependency_overrides[persistence.verify_firebase_user] = FakeAuth()
+    yield
+    api.app.dependency_overrides.pop(persistence.verify_firebase_user, None)
 
 
 def totp_now(secret: str) -> str:

@@ -5,6 +5,15 @@
 serviceAccount*.json
 stripe_backup_code.txt
 .env
+.env.*
+*.pem
+*.key
+*.db
+*.sqlite
+*.sqlite3
+*.log
+api_log.txt
+portfolio-previo-*.json
 tmp/
 backups/
 *.bpbackup

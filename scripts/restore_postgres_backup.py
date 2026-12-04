@@ -12,15 +12,13 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from backup_service import MODEL_TABLES, decrypt_backup
-from persistence import Base
+from persistence import Base, normalize_database_url
 
 
 def database_url(raw: str) -> str:
-    if raw.startswith("postgres://"):
-        return "postgresql+psycopg://" + raw[len("postgres://"):]
-    if raw.startswith("postgresql://"):
-        return "postgresql+psycopg://" + raw[len("postgresql://"):]
-    return raw
+    # La misma normalización que usa el servicio: driver psycopg v3 y, si la base está
+    # al otro lado de internet, sslmode=require (la restauración mueve TODOS los datos).
+    return normalize_database_url(raw)
 
 
 def decode_value(value):

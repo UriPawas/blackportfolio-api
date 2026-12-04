@@ -30,7 +30,12 @@ from persistence import (
     get_session,
     initialize_firebase_admin,
 )
+from secret_redaction import exc_label, install_log_redaction
 
+# Ya lo instala persistence al importarse; explícito aquí porque este módulo
+# también corre como CLI (`python backup_service.py`) y maneja la clave de
+# cifrado y el DSN de la base.
+install_log_redaction()
 
 LOGGER = logging.getLogger("blackportfolio.backups")
 BACKUP_PREFIX = "postgres-backups/"
@@ -215,7 +220,7 @@ def start_backup_scheduler() -> bool:
             except Exception as exc:
                 # No dejar que el respaldo falle en silencio: además del log,
                 # reportar a Sentry si está configurado (p. ej. bucket inexistente).
-                LOGGER.exception("No se pudo crear el respaldo cifrado.")
+                LOGGER.exception("No se pudo crear el respaldo cifrado (%s).", exc_label(exc))
                 if os.environ.get("SENTRY_DSN"):
                     try:
                         import sentry_sdk

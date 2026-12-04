@@ -15,8 +15,10 @@ from conftest import FakeAuth
 def test_client_ip_ya_no_reparsea_x_forwarded_for():
     """La versión rota tomaba la ÚLTIMA entrada de X-Forwarded-For a mano -un salto
     interno de Railway que cambia en cada petición- y eso apagaba el rate limit
-    (45/45 y 70/70 peticiones sin un solo 429, auditoría 2026-09-03). Ahora debe
-    delegar por completo en get_remote_address / request.client.host."""
+    (45/45 y 70/70 peticiones sin un solo 429, auditoría 2026-09-03). Fuera de
+    Railway X-Forwarded-For lo escribe el propio cliente y no se lee: se delega en
+    request.client.host. Detrás del edge de Railway se toma la última entrada
+    pública (ver test_seguridad_llaves_logs_bd.py)."""
     fake_request = SimpleNamespace(
         client=SimpleNamespace(host="203.0.113.9"),
         headers={"x-forwarded-for": "9.9.9.9, 8.8.8.8, 7.7.7.7"},

@@ -8,6 +8,21 @@ __pycache__/
 *firebase-adminsdk*.json
 serviceAccount*.json
 .env
+.env.*
+!.env.example
+
+# Llaves, certificados, bases locales y logs (api_log.txt estuvo versionado)
+*.pem
+*.key
+*.db
+*.sqlite
+*.sqlite3
+*.log
+api_log.txt
+
+# Estado ANTERIOR de un portafolio real que deja scripts/recover_portfolio.py:
+# datos de usuario, nunca al repositorio
+portfolio-previo-*.json
 
 # Stripe recovery / backup codes (NUNCA commitear)
 stripe_backup_code.txt

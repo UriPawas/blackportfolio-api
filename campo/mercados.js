@@ -285,9 +285,22 @@
   function pushRecent(sym) { st.recent = [sym].concat(st.recent.filter(function (s) { return s !== sym; })).slice(0, 5); }
 
   /* ================= capa de datos ================= */
+  /* El API exige sesión en todo menos esto (lo usa también la landing, sin sesión). Lo que no esté en la lista va CON
+     token: ante la duda, protegido. El token solo viaja a nuestro propio API. */
+  var PUBLIC_API = /^\/(chart|prices|logo|health|public)(\/|\?|$)/;
+  function bearer(url) {
+    if (url.indexOf(API + '/') !== 0 || PUBLIC_API.test(url.slice(API.length))) return Promise.resolve(null);
+    try {
+      var u = win.BlackPortfolioAuth && win.BlackPortfolioAuth.firebaseAuth.currentUser;
+      return u ? u.getIdToken().then(function (t) { return 'Bearer ' + t; }, function () { return null; }) : Promise.resolve(null);
+    } catch (e) { return Promise.resolve(null); }
+  }
   function attempt(url, n) {
     var ctl = win.AbortController ? new AbortController() : null, to = ctl ? setTimeout(function () { ctl.abort(); }, 12000) : 0;
-    return fetch(url, ctl ? { signal: ctl.signal } : undefined).then(function (r) {
+    return bearer(url).then(function (tok) {
+      var init = {}; if (ctl) init.signal = ctl.signal; if (tok) init.headers = { Authorization: tok };
+      return fetch(url, init);
+    }).then(function (r) {
       clearTimeout(to);
       if (r.status === 429) return { retry: 3000 };
       if (r.status >= 400 && r.status < 500) return { ok: 1, v: null };

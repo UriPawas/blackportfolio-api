@@ -56,7 +56,7 @@ def yahoo(monkeypatch):
 
 
 @pytest.fixture
-def client():
+def client(logged_in):
     return TestClient(api.app)
 
 
