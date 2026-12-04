@@ -326,19 +326,6 @@ def test_saltos_invalidos_equivalen_a_sin_configurar(monkeypatch, valor):
     assert persistence._trusted_proxy_hops() == 0
 
 
-def test_sin_configurar_en_produccion_deja_en_el_log_la_forma_de_la_cadena(monkeypatch, caplog, sin_saltos):
-    """Para elegir N hace falta ver la cadena real; se registra enmascarada y solo 5 veces."""
-    monkeypatch.setenv("RAILWAY_ENVIRONMENT", "production")
-    monkeypatch.setattr(persistence, "_XFF_LOGGED", 0)
-    with caplog.at_level(logging.WARNING, logger="blackportfolio.persistence"):
-        for _ in range(8):
-            persistence._client_ip(_req("93.184.216.34, 34.120.1.5, 2001:4860:4860::8888"))
-    lineas = [r.getMessage() for r in caplog.records if "TRUSTED_PROXY_HOPS" in r.getMessage()]
-    assert len(lineas) == 5
-    assert "3 entrada(s)" in lineas[0] and "93.184.216.x | 34.120.1.x | 2001:4860:4860::x" in lineas[0]
-    assert "93.184.216.34" not in lineas[0] and "34.120.1.5" not in lineas[0]
-
-
 def _app_con_limite():
     """App mínima con un limitador NUEVO (conftest apaga el global) y la misma clave de producción."""
     lim = Limiter(key_func=persistence._client_ip)

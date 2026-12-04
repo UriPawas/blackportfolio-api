@@ -37,9 +37,6 @@ FIREBASE_PROJECT_ID = os.environ.get("FIREBASE_PROJECT_ID", "portify-6467f")
 
 # Limiter compartido entre api.py y los routers de este módulo, para que los
 # endpoints sensibles de 2FA cuenten con el mismo control de tasa que el resto.
-_XFF_LOGGED = 0
-
-
 def _parse_forwarded_ip(raw: str):
     """IP de una entrada de X-Forwarded-For ("1.2.3.4", "1.2.3.4:5678", "[::1]:80"), o None."""
     value = (raw or "").strip().strip('"')
@@ -51,16 +48,6 @@ def _parse_forwarded_ip(raw: str):
         return ipaddress.ip_address(value)
     except ValueError:
         return None
-
-
-def _mask_ip(raw: str) -> str:
-    """Para el log de diagnóstico: 1.2.3.4 -> 1.2.3.x ; IPv6 se recorta a 3 grupos."""
-    ip = _parse_forwarded_ip(raw)
-    if ip is None:
-        return "?"
-    if ip.version == 4:
-        return ".".join(str(ip).split(".")[:3]) + ".x"
-    return ":".join(ip.exploded.split(":")[:3]) + "::x"
 
 
 def _is_production() -> bool:
@@ -81,34 +68,28 @@ def _client_ip(request: Request) -> str:
     """Clave del rate limit.
 
     Por defecto: la IP que resuelve uvicorn (--proxy-headers --forwarded-allow-ips "*"),
-    o sea la PRIMERA entrada de X-Forwarded-For. Es estable por cliente, pero la
-    escribe el propio cliente: rotarla a mano reinicia su cuota.
+    o sea la PRIMERA entrada de X-Forwarded-For. MEDIDO en producción (dic-2026): detrás
+    del edge de Railway esa entrada es la IP real del cliente y NO se puede falsificar —
+    60 peticiones en paralelo con un X-Forwarded-For distinto en cada una dieron 30×200 y
+    30×429, igual que sin el header (el edge reescribe o antepone la cadena)—. Por eso el
+    valor por defecto es el correcto.
 
-    Con TRUSTED_PROXY_HOPS=N (N >= 1) se toma la entrada que está N lugares antes del
-    final: cada salto agrega al final la IP de quien le habló, así que las últimas N las
-    puso Railway y la siguiente hacia la izquierda es la IP que el edge vio de verdad.
-    Lo que el cliente escriba va más a la izquierda y ya no cuenta.
+    Lo que NO hay que hacer: tomar "la entrada más a la derecha que no sea privada". En
+    Railway eso son las IPs PÚBLICAS de sus proxies (un puñado, iguales para todos los
+    usuarios): todos compartían unos pocos cubos y el tráfico legítimo recibía 429
+    (60 peticiones de un solo cliente dieron 58×200 y 2×429, no 30 y 30). Y la última
+    entrada tampoco: es un salto de Railway que cambia por petición (auditoría sep-2026).
 
-    N no se adivina, se mide: una primera versión tomaba "la entrada más a la derecha que
-    no sea privada" y en producción dio las IPs PÚBLICAS de los proxies de Railway (un
-    puñado, iguales para todos): todos los usuarios compartían unos pocos cubos de
-    límite. Mientras N no esté configurado se registra (enmascarada) la forma de la
-    cadena en las primeras peticiones para poder elegirlo."""
+    TRUSTED_PROXY_HOPS=N (opt-in, N >= 1) por si el edge algún día deja pasar la cabecera
+    del cliente: toma la entrada N lugares antes del final (las últimas N las puso
+    Railway). Si se usa, N se mide con la prueba paralela de arriba; no se adivina."""
     hops = _trusted_proxy_hops()
-    header = request.headers.get("x-forwarded-for", "")
-    parts = [p.strip() for p in header.split(",") if p.strip()]
-    if hops and len(parts) > hops:
-        ip = _parse_forwarded_ip(parts[-(hops + 1)])
-        if ip is not None:
-            return str(ip)
-    elif not hops and parts and _is_production():
-        global _XFF_LOGGED
-        if _XFF_LOGGED < 5:
-            _XFF_LOGGED += 1
-            logger.warning(
-                "rate limit: TRUSTED_PROXY_HOPS sin definir; X-Forwarded-For llega con %d entrada(s): %s",
-                len(parts), " | ".join(_mask_ip(p) for p in parts),
-            )
+    if hops:
+        parts = [p.strip() for p in request.headers.get("x-forwarded-for", "").split(",") if p.strip()]
+        if len(parts) > hops:
+            ip = _parse_forwarded_ip(parts[-(hops + 1)])
+            if ip is not None:
+                return str(ip)
     return get_remote_address(request)
 
 
