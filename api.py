@@ -16,7 +16,7 @@ from persistence import (
     require_2fa_billing,
     UserAlert, UserNotification, AnalyticsEvent,
     current_ai_user, consume_ai_quota, ai_cache_get, ai_cache_put, ensure_writable_account,
-    is_demo_account,
+    is_demo_account, ADMIN_EMAILS, PROFILE_SECRET_KEYS, require_verified_email,
 )
 import hashlib
 import math
@@ -1183,7 +1183,7 @@ def _send_email(to_addr: str, subject: str, body_text: str) -> bool:
     port = int(os.environ.get("SMTP_PORT", "587"))
     user = os.environ.get("SMTP_USER", "").strip()
     password = os.environ.get("SMTP_PASS", "").strip()
-    sender = os.environ.get("SMTP_FROM", user or "no-reply@blackportfolio.ai").strip()
+    sender = os.environ.get("SMTP_FROM", user or "no-reply@portify.lat").strip()
     try:
         msg = EmailMessage()
         msg["Subject"] = subject
@@ -1342,7 +1342,7 @@ def _digest_summary_for_snapshot(portfolios: list, prices: dict) -> dict | None:
 
 def _digest_email_body(display_name: str | None, summary: dict) -> str:
     lines = [f"Hola {display_name or 'inversor'},", "",
-             "Este es el resumen semanal de tu portafolio en BlackPortfolio:", ""]
+             "Este es el resumen semanal de tu portafolio en Portify:", ""]
     for currency, t in summary["totals"].items():
         pnl = t["value"] - t["cost"]
         pct = (pnl / t["cost"] * 100.0) if t["cost"] else 0.0
@@ -1361,7 +1361,7 @@ def _digest_email_body(display_name: str | None, summary: dict) -> str:
     lines += ["",
               "Entra a tu panel para ver el análisis completo (riesgo, atribución y más):",
               f"{FRONTEND_BASE_URL}/main", "",
-              "— BlackPortfolio",
+              "— Portify",
               "Recibes este resumen por tener una cuenta con portafolio activo. "
               "Si no quieres recibirlo, responde a este correo y lo desactivamos."]
     return "\n".join(lines)
@@ -1419,7 +1419,7 @@ def _send_digests_once() -> int:
             if not summary:
                 continue
             body = _digest_email_body(user.display_name, summary)
-            if not _send_email(user.email, "📊 Tu portafolio esta semana — BlackPortfolio", body):
+            if not _send_email(user.email, "📊 Tu portafolio esta semana — Portify", body):
                 continue
             session.add(UserNotification(
                 firebase_uid=user.firebase_uid,
@@ -1478,13 +1478,8 @@ def start_digest_scheduler() -> bool:
 
 # ── Panel de administración ───────────────────────────────────────────────────
 # Solo el/los correos en ADMIN_EMAILS pueden consultar el resumen de portafolios.
-# Por defecto el admin del proyecto (mismo correo que en firestore.rules).
-ADMIN_EMAILS = {
-    e.strip().lower()
-    for e in os.environ.get("ADMIN_EMAILS", "furielpacheco@gmail.com").split(",")
-    if e.strip()
-}
-
+# La lista vive en persistence.py (también deriva de ella app_users.role: una sola
+# fuente de verdad para el panel y para la exención de topes de cartera).
 def require_admin(token: dict = Depends(require_2fa)) -> dict:
     # email_verified: el admin se decide por correo, así que además exigimos que
     # Firebase haya verificado ese correo (Google sign-in ya llega verificado).
@@ -1581,10 +1576,7 @@ def admin_portfolio_overview(token: dict = Depends(require_admin), session=Depen
 
 # Claves que NUNCA deben vivir en profile_data ni llegar al cliente: el secreto
 # TOTP es server-only (tabla totp_credentials). Son restos de la migración Firestore.
-_PROFILE_SECRET_KEYS = (
-    "totpSecret", "totpPendingSecret", "totpEnabled",
-    "stripeCustomerId", "stripeSubscriptionId",
-)
+_PROFILE_SECRET_KEYS = PROFILE_SECRET_KEYS  # definida en persistence.py (la exportación de datos usa la misma)
 # LISTA BLANCA de lo que el cliente puede escribir en su perfil (clave -> tipo). Todo lo demás que vive en
 # profile_data lo escribe el servidor (Stripe, betas, el reloj de eventos de Stripe) y se IGNORA si llega
 # en el PATCH. Antes era una lista negra y el cliente podía fijar billingEventAt (congelaba los webhooks:
@@ -1729,10 +1721,10 @@ def _get_or_create_coupon(discount_type: str, value: int, duration_months: int) 
     except stripe.StripeError:
         if discount_type == "amount":
             params = dict(id=coupon_id, amount_off=value, currency="usd",
-                          name=f"BlackPortfolio -${value/100:.2f} USD")
+                          name=f"Portify -${value/100:.2f} USD")
         else:
             params = dict(id=coupon_id, percent_off=value,
-                          name=f"BlackPortfolio -{value}%")
+                          name=f"Portify -{value}%")
         if duration_months > 0:
             params.update(duration="repeating", duration_in_months=duration_months)
         else:
@@ -3523,20 +3515,94 @@ def _has_live_subscription(user) -> bool:
     """¿La cuenta ya tiene una suscripción de Stripe vigente?
 
     Se consulta a Stripe, no al perfil: el perfil puede ir por detrás si un
-    webhook se perdió, y de eso depende que no cobremos dos veces.
+    webhook se perdió, y de eso depende que no cobremos dos veces. Se mira la
+    suscripción guardada Y todas las del customer: un perfil sin el id (webhook
+    perdido, cuenta reconstruida) dejaba abrir un segundo checkout.
     """
     profile = user.profile_data or {}
     sub_id = profile.get("stripeSubscriptionId")
-    if not sub_id or not stripe.api_key:
+    customer_id = profile.get("stripeCustomerId")
+    if not (sub_id or customer_id) or not stripe.api_key:
         return False
-    try:
-        sub = _to_plain(stripe.Subscription.retrieve(sub_id))
-    except Exception:  # noqa: BLE001
-        # Esto es una protección contra el doble cobro, no un control de acceso:
-        # si Stripe no contesta, dejar comprar es mejor que dejar a un cliente
-        # sin poder pagar. El duplicado, si lo hubiera, se resuelve reembolsando.
+    # Esto es una protección contra el doble cobro, no un control de acceso:
+    # si Stripe no contesta, dejar comprar es mejor que dejar a un cliente
+    # sin poder pagar. El duplicado, si lo hubiera, se resuelve reembolsando.
+    if sub_id:
+        try:
+            if _to_plain(stripe.Subscription.retrieve(sub_id)).get("status") in _LIVE_SUBSCRIPTION_STATES:
+                return True
+        except Exception:  # noqa: BLE001
+            pass
+    if customer_id:
+        try:
+            listing = _to_plain(stripe.Subscription.list(customer=customer_id, status="all", limit=20))
+            return any(s.get("status") in _LIVE_SUBSCRIPTION_STATES for s in (listing.get("data") or []))
+        except Exception:  # noqa: BLE001
+            pass
+    return False
+
+
+# ── Plan ↔ precio de Stripe ───────────────────────────────────────────────────
+# El plan de una suscripción se deduce del PRECIO que está cobrando, nunca de
+# `subscription.metadata.plan`: esa etiqueta la escribe nuestro checkout al crear la
+# suscripción y el portal de Stripe NO la actualiza cuando el cliente sube o baja de plan.
+# Fiarse de ella dejaba a quien subía pagando el plan alto con el plan viejo, y a quien
+# bajaba pagando el plan bajo con el alto para siempre.
+_PAID_PLANS = [p for p in PLAN_PRICES if p != "Explorer"]
+_CYCLE_OF_INTERVAL = {"month": "monthly", "year": "yearly"}
+
+
+def _stripe_price_id(plan: str, cycle: str) -> str:
+    """Price ID fijo del catálogo de Stripe (STRIPE_PRICE_INVESTOR_MONTHLY, …) o "".
+
+    Con IDs fijos el portal de Stripe puede ofrecer cambio de plan con prorrateo;
+    con `price_data` en línea (el respaldo) cada checkout inventa un producto nuevo y el
+    portal no tiene entre qué cambiar."""
+    return os.environ.get(f"STRIPE_PRICE_{plan.upper().replace(' ', '_')}_{cycle.upper()}", "").strip()
+
+
+def _plan_from_price(price: dict | None) -> tuple[str, str] | None:
+    """(plan, ciclo) que cobra un Price de Stripe, o None si no es uno de los nuestros.
+
+    1.º por ID del catálogo (variables de entorno); 2.º por importe + intervalo + USD
+    contra PLAN_PRICES, que cubre las suscripciones creadas con `price_data` en línea."""
+    if not isinstance(price, dict):
+        return None
+    pid = price.get("id")
+    if pid:
+        for plan in _PAID_PLANS:
+            for cycle in ("monthly", "yearly"):
+                if pid == _stripe_price_id(plan, cycle):
+                    return plan, cycle
+    cycle = _CYCLE_OF_INTERVAL.get((price.get("recurring") or {}).get("interval"))
+    amount = price.get("unit_amount")
+    if cycle and amount is not None and str(price.get("currency") or "usd").lower() == "usd":
+        for plan in _PAID_PLANS:
+            if PLAN_PRICES[plan][cycle] == amount:
+                return plan, cycle
+    return None
+
+
+def _subscription_prices(sub: dict) -> list[dict] | None:
+    """Precios que cobra una suscripción (items.data[*].price). None si el objeto no
+    trae `items` (un evento recortado), para distinguirlo de "trae items, pero ninguno es nuestro"."""
+    items = (sub.get("items") or {}).get("data") if isinstance(sub.get("items"), dict) else None
+    if not isinstance(items, list):
+        return None
+    return [it.get("price") for it in items if isinstance(it, dict) and isinstance(it.get("price"), dict)]
+
+
+def _plan_from_subscription(sub: dict) -> tuple[str, str] | None | bool:
+    """Plan vigente de una suscripción: (plan, ciclo) | None (no es de ninguno de nuestros
+    precios) | False (el objeto no trae items: no se puede decidir por precio)."""
+    prices = _subscription_prices(sub)
+    if prices is None:
         return False
-    return sub.get("status") in _LIVE_SUBSCRIPTION_STATES
+    for price in prices:
+        resolved = _plan_from_price(price)
+        if resolved:
+            return resolved
+    return None
 
 
 # Eventos que mueven dinero o entitlement: si llegan sin una cuenta a la que
@@ -3632,6 +3698,7 @@ async def stripe_webhook(request: Request, session=Depends(get_session)):
                         "billingStatus": "active",
                         "billingCycle": metadata.get("billing_cycle", "monthly"),
                     })
+                    profile.pop("pendingCheckout", None)  # el candado de checkout abierto ya cumplió
             elif event_type == "customer.subscription.updated":
                 status = obj.get("status") or "unknown"
                 profile.update({
@@ -3644,12 +3711,22 @@ async def stripe_webhook(request: Request, session=Depends(get_session)):
                     "cancelAtPeriodEnd": bool(obj.get("cancel_at_period_end")),
                 })
                 if status in {"active", "trialing"}:
-                    # El plan sale del metadata de la suscripción. Si el evento
-                    # llega sin él (suscripción tocada desde el panel de Stripe,
-                    # creada fuera del flujo normal), normalize_plan devolvería
-                    # "Explorer" y DEGRADARÍA a un cliente que está pagando. Sin
-                    # plan en el evento no se toca el que ya tiene.
-                    if metadata.get("plan"):
+                    # El plan sale del PRECIO que cobra la suscripción, no de su
+                    # metadata: el portal de Stripe cambia el precio al subir o bajar
+                    # de plan pero NO toca subscription.metadata, que se queda con el
+                    # plan del primer checkout (ver _plan_from_price).
+                    resolved = _plan_from_subscription(obj)
+                    if resolved:
+                        user.plan, profile["billingCycle"] = resolved
+                    elif resolved is None:
+                        # Trae precios y ninguno es nuestro: no se adivina un plan (ni
+                        # se degrada a quien paga). Se avisa para revisarlo a mano.
+                        logger.error("Webhook %s: la suscripción %s cobra un precio desconocido; "
+                                     "el plan no se modificó.", event_id, obj.get("id"))
+                    elif metadata.get("plan"):
+                        # Evento sin `items` (recortado): último recurso, el metadata. Si
+                        # tampoco viene, normalize_plan(None) daría "Explorer" y DEGRADARÍA
+                        # a un cliente que está pagando: sin plan en el evento no se toca.
                         user.plan = normalize_plan(metadata["plan"])
                 elif status in {"canceled", "unpaid", "incomplete_expired"}:
                     user.plan = "Explorer"
@@ -3734,21 +3811,51 @@ async def stripe_create_session(
         amount = prices["yearly"] if body.billingCycle == "yearly" else prices["monthly"]
         interval = "year" if body.billingCycle == "yearly" else "month"
         uid = token["uid"]
-        profile = user.profile_data or {}
+        profile = dict(user.profile_data or {})
 
-        params = dict(
-            mode="subscription",
-            line_items=[{
+        # Candado anti doble cobro. Dos clics (o dos pestañas) en "Contratar" abrían dos
+        # checkouts y, pagados los dos, dos suscripciones. Por eso: (1) la fila del usuario
+        # se bloquea mientras se decide, de modo que las peticiones simultáneas pasan en fila;
+        # (2) si ya hay un checkout ABIERTO del mismo plan y ciclo se devuelve ese mismo
+        # enlace; (3) si es de otro plan o ciclo, se expira antes de abrir el nuevo.
+        user = db_session.get(AppUser, uid, with_for_update=True) or user
+        profile = dict(user.profile_data or {})
+        pending = profile.get("pendingCheckout") or {}
+        if pending.get("id"):
+            try:
+                open_session = _to_plain(stripe.checkout.Session.retrieve(pending["id"]))
+            except Exception:  # noqa: BLE001 — sin poder consultarlo se sigue con uno nuevo
+                open_session = {}
+            if open_session.get("status") == "open":
+                if (pending.get("plan") == plan and pending.get("cycle") == body.billingCycle
+                        and open_session.get("url")):
+                    return {"url": open_session["url"]}
+                try:
+                    stripe.checkout.Session.expire(pending["id"])
+                except Exception:  # noqa: BLE001
+                    pass
+
+        price_id = _stripe_price_id(plan, body.billingCycle)
+        if price_id:
+            line_item = {"price": price_id, "quantity": 1}
+        else:
+            # Respaldo sin catálogo configurado: precio en línea (funciona, pero el portal
+            # de Stripe no podrá ofrecer cambio de plan; ver _stripe_price_id).
+            line_item = {
                 "price_data": {
                     "currency": "usd",
                     "unit_amount": amount,
                     "recurring": {"interval": interval},
-                    "product_data": {"name": f"BlackPortfolio {plan}"},
+                    "product_data": {"name": f"Portify {plan}"},
                 },
                 "quantity": 1,
-            }],
+            }
+
+        params = dict(
+            mode="subscription",
+            line_items=[line_item],
             success_url=f"{FRONTEND_BASE_URL}/success?session_id={{CHECKOUT_SESSION_ID}}",
-            cancel_url=f"{FRONTEND_BASE_URL}/#plans",
+            cancel_url=f"{FRONTEND_BASE_URL}/planes",
             client_reference_id=uid,
             metadata={"plan": plan, "billing_cycle": body.billingCycle, "uid": uid},
             subscription_data={"metadata": {"plan": plan, "billing_cycle": body.billingCycle, "uid": uid}},
@@ -3760,6 +3867,13 @@ async def stripe_create_session(
             params["customer_email"] = token["email"]
 
         checkout_session = stripe.checkout.Session.create(**params)
+        new_id = getattr(checkout_session, "id", None)
+        if new_id:
+            profile["pendingCheckout"] = {
+                "id": new_id, "plan": plan, "cycle": body.billingCycle, "at": int(_time_module.time()),
+            }
+            user.profile_data = profile
+            db_session.commit()
         return {"url": checkout_session.url}
     except HTTPException:
         raise  # el 409 de suscripción duplicada no es un fallo interno
@@ -3795,8 +3909,8 @@ def stripe_confirm(
     ref = checkout.get("client_reference_id")
     if ref != uid:
         raise HTTPException(status_code=403, detail="Esta sesión no corresponde al usuario actual.")
-    plan = normalize_plan((checkout.get("metadata") or {}).get("plan"))
-    if plan not in PLAN_PRICES or plan == "Explorer":
+    checkout_plan = normalize_plan((checkout.get("metadata") or {}).get("plan"))
+    if checkout_plan not in PLAN_PRICES or checkout_plan == "Explorer":
         raise HTTPException(status_code=400, detail="Plan no válido en la sesión de pago.")
 
     # Una sesión de checkout conserva payment_status="paid" PARA SIEMPRE. Sin
@@ -3804,23 +3918,37 @@ def stripe_confirm(
     # pago gratis con solo volver a abrir success.html?session_id=… (la URL
     # sigue en su historial). El entitlement lo manda la suscripción viva, no
     # el recibo de un cobro que ya pasó.
+    #
+    # Una sesión de pago de una suscripción SIEMPRE crea una suscripción: sin ella no
+    # hay nada vivo que verificar, y antes esa rama se saltaba la comprobación entera
+    # y el plan se aplicaba igual.
     subscription_id = checkout.get("subscription")
-    period_end = None
-    cancel_at_period_end = False
-    verificada = False
-    if subscription_id:
-        try:
-            sub = _to_plain(stripe.Subscription.retrieve(subscription_id))
-        except stripe.StripeError as e:
-            raise _stripe_public_error(e)
-        if sub.get("status") not in _LIVE_SUBSCRIPTION_STATES:
-            raise HTTPException(
-                status_code=409,
-                detail="Esta suscripción ya no está vigente. Reactívala desde Ajustes.",
-            )
-        period_end = sub.get("current_period_end")
-        cancel_at_period_end = bool(sub.get("cancel_at_period_end"))
-        verificada = True
+    if not subscription_id:
+        raise HTTPException(status_code=409, detail="Esta sesión de pago no creó ninguna suscripción.")
+    try:
+        sub = _to_plain(stripe.Subscription.retrieve(subscription_id))
+    except stripe.StripeError as e:
+        raise _stripe_public_error(e)
+    if sub.get("status") not in _LIVE_SUBSCRIPTION_STATES:
+        raise HTTPException(
+            status_code=409,
+            detail="Esta suscripción ya no está vigente. Reactívala desde Ajustes.",
+        )
+    period_end = sub.get("current_period_end")
+    cancel_at_period_end = bool(sub.get("cancel_at_period_end"))
+
+    # El plan es el que la suscripción cobra AHORA, no el del recibo del checkout original:
+    # quien contrató Wealth Desk, bajó a Investor desde el portal (la suscripción sigue
+    # "active") y reenvía su session_id viejo recuperaba Wealth Desk pagando Investor.
+    resolved = _plan_from_subscription(sub)
+    if resolved:
+        plan, cycle = resolved
+    elif resolved is None:
+        logger.error("confirm: la suscripción %s de %s cobra un precio desconocido.", subscription_id, uid)
+        raise HTTPException(status_code=409, detail="No pudimos identificar tu plan. Escríbenos a soporte.")
+    else:
+        # El objeto no trae `items` (Stripe siempre los trae; esto solo cubre dobles de prueba).
+        plan, cycle = checkout_plan, (checkout.get("metadata") or {}).get("billing_cycle", "monthly")
 
     user = upsert_user(session, token)
     user.plan = plan
@@ -3828,15 +3956,15 @@ def stripe_confirm(
     profile.update({
         "stripeCustomerId": checkout.get("customer"),
         "stripeSubscriptionId": subscription_id,
-        "billingStatus": "active",
-        "billingCycle": (checkout.get("metadata") or {}).get("billing_cycle", "monthly"),
+        "billingStatus": sub.get("status") or "active",
+        "billingCycle": cycle,
     })
+    profile.pop("pendingCheckout", None)
     # Sin esto, la fecha de renovación quedaba en "—" hasta que Stripe mandara
     # el primer subscription.updated, que puede tardar un mes.
-    if verificada:
-        profile["cancelAtPeriodEnd"] = cancel_at_period_end
-        if period_end is not None:
-            profile["billingCurrentPeriodEnd"] = period_end
+    profile["cancelAtPeriodEnd"] = cancel_at_period_end
+    if period_end is not None:
+        profile["billingCurrentPeriodEnd"] = period_end
     user.profile_data = profile
     session.add(SecurityActivity(
         firebase_uid=uid, event="plan_activated",
@@ -3856,9 +3984,16 @@ def stripe_customer_portal(
     if not customer_id:
         raise HTTPException(status_code=404, detail="No hay una suscripcion de Stripe asociada.")
     try:
+        # STRIPE_PORTAL_CONFIGURATION (bpc_…) fija la configuración del portal con cambio de
+        # plan y cancelación; sin ella Stripe usa la predeterminada del Dashboard.
+        extra = {}
+        if os.environ.get("STRIPE_PORTAL_CONFIGURATION", "").strip():
+            extra["configuration"] = os.environ["STRIPE_PORTAL_CONFIGURATION"].strip()
         portal = stripe.billing_portal.Session.create(
+            **extra,
             customer=customer_id,
-            return_url=f"{FRONTEND_BASE_URL}/main#settings",
+            # El router de main.html entiende #ajustes/<categoría>; "#settings" no existía.
+            return_url=f"{FRONTEND_BASE_URL}/main#ajustes/plan",
         )
         return {"url": portal.url}
     except stripe.StripeError as exc:
@@ -3926,9 +4061,32 @@ def initialize_quant_scheduler():
     start_quant_scheduler()
 
 
+_QUANT_PLANS = ("Investor", "Advisor Pro", "Wealth Desk")
+
+
+def require_quant_access(
+    token: dict = Depends(require_verified_email),
+    session=Depends(get_session),
+) -> dict:
+    """Motor de regímenes, riesgo táctico y entradas por emisora: de Investor hacia arriba.
+
+    La interfaz ya los apaga en Explorer (CampoModel.tier), pero eso vive en el navegador:
+    cambiar `window.CAMPO_REAL.plan` desde la consola los encendía y el servidor respondía
+    igual. Aquí el plan sale de PostgreSQL. Además exige 2FA, correo verificado y beta
+    abierta (como el resto de las funciones de pago), que estos endpoints no pedían. El
+    administrador y la cuenta demo ven todo, igual que en la interfaz."""
+    user = upsert_user(session, token)
+    session.commit()
+    if user.role == "admin" or is_demo_account(token):
+        return token
+    if normalize_plan(user.plan) not in _QUANT_PLANS:
+        raise HTTPException(status_code=403, detail="Tu plan no incluye esta funcion.")
+    return token
+
+
 @app.get("/api/quant/regime")
 @limiter.limit("60/minute")
-def quant_regime(request: Request, token: dict = Depends(verify_firebase_user)):
+def quant_regime(request: Request, token: dict = Depends(require_quant_access)):
     reg = _QUANT_STATE["regime"]
     if (reg is None or _time_module.time() - _QUANT_STATE["at"] > 8 * 3600) and not _QUANT_STATE["busy"]:
         __import__("threading").Thread(target=_quant_refresh, daemon=True).start()
@@ -3944,7 +4102,7 @@ class QuantInputsBody(BaseModel):
 
 @app.post("/api/quant/portfolio-inputs")
 @limiter.limit("20/minute")
-def quant_portfolio_inputs(request: Request, body: QuantInputsBody, token: dict = Depends(verify_firebase_user)):
+def quant_portfolio_inputs(request: Request, body: QuantInputsBody, token: dict = Depends(require_quant_access)):
     tks = []
     for t in body.tickers[:60]:
         t = str(t or "").strip().upper()
@@ -3975,7 +4133,7 @@ _ALL_CACHES.append(_QUANT_VOL_CACHE)
 
 @app.post("/api/quant/vol-forecast")
 @limiter.limit("15/minute")
-def quant_vol_forecast(request: Request, body: QuantVolBody, token: dict = Depends(verify_firebase_user)):
+def quant_vol_forecast(request: Request, body: QuantVolBody, token: dict = Depends(require_quant_access)):
     """Riesgo táctico a 90 días del portafolio con los pesos de hoy: volatilidad (HAR-RV), cuantiles de la caída próxima
     (regresión cuantílica) y probabilidad de caer más de 5/10/15/20 %, cada una con su validación fuera de muestra."""
     tks, ws, cs = [], [], []
@@ -4064,9 +4222,9 @@ def _ai_serialize_payload(obj) -> str:
         )
     return text
 
-def _ai_cache_key(kind: str, lang: str, models: list, payload_text: str) -> str:
+def _ai_cache_key(uid: str, kind: str, lang: str, models: list, payload_text: str) -> str:
     top_model = models[0] if models else ""
-    return hashlib.sha256(f"{kind}|{lang}|{top_model}|{payload_text}".encode("utf-8")).hexdigest()
+    return hashlib.sha256(f"{uid}|{kind}|{lang}|{top_model}|{payload_text}".encode("utf-8")).hexdigest()
 
 def _openrouter_chat(models, messages, temperature=0.4, max_tokens=2200):
     """Intenta cada modelo en orden; devuelve (texto, modelo_usado) o (None, detalle_error)."""
@@ -4078,7 +4236,7 @@ def _openrouter_chat(models, messages, temperature=0.4, max_tokens=2200):
                 headers={
                     "Authorization": f"Bearer {OPENROUTER_API_KEY}",
                     "HTTP-Referer": FRONTEND_BASE_URL,
-                    "X-Title": "BlackPortfolio",
+                    "X-Title": "Portify",
                 },
                 json={"model": model, "messages": messages,
                       "temperature": temperature, "max_tokens": max_tokens},
@@ -4138,7 +4296,7 @@ def quant_bl_views(request: Request, body: QuantViewsBody, ai_user: dict = Depen
     qe = _quant_engine()
     models = models_for_plan(ai_user["plan"])
     payload_text = _ai_serialize_payload({"p": text, "u": uni, "b": base})
-    cache_key = _ai_cache_key("bl-views", "es", models, payload_text)
+    cache_key = _ai_cache_key(ai_user["uid"], "bl-views", "es", models, payload_text)
     cached = ai_cache_get(session, cache_key)
     if cached:
         parsed = qe.parse_views(cached["text"], ids)
@@ -4168,7 +4326,7 @@ def ai_insights(
 
     models = models_for_plan(ai_user["plan"])
     payload_text = _ai_serialize_payload(body.metrics)
-    cache_key = _ai_cache_key("insights", body.lang, models, payload_text)
+    cache_key = _ai_cache_key(ai_user["uid"], "insights", body.lang, models, payload_text)
     cached = ai_cache_get(session, cache_key)
     if cached:
         return {"insights": cached["text"], "model": cached["model"], "cached": True}
@@ -4269,7 +4427,7 @@ def ai_analyzer(
     models = models_for_plan(ai_user["plan"])
     _cache_payload = {"activos": body.assets, "portafolio": body.portfolio}
     payload_text = _ai_serialize_payload(_cache_payload)
-    cache_key = _ai_cache_key("analyzer", body.lang, models, payload_text)
+    cache_key = _ai_cache_key(ai_user["uid"], "analyzer", body.lang, models, payload_text)
     cached = ai_cache_get(session, cache_key)
     if cached:
         return {"verdict": cached["text"], "model": cached["model"], "cached": True}
@@ -4347,7 +4505,7 @@ def ai_rebalance(
 
     models = models_for_plan(ai_user["plan"])
     payload_text = _ai_serialize_payload(body.metrics)
-    cache_key = _ai_cache_key("rebalance", body.lang, models, payload_text)
+    cache_key = _ai_cache_key(ai_user["uid"], "rebalance", body.lang, models, payload_text)
     cached = ai_cache_get(session, cache_key)
     if cached:
         return {"explanation": cached["text"], "model": cached["model"], "cached": True}
@@ -4424,7 +4582,7 @@ def ai_chat(
     _lang = str(body.lang or "es")
     lang_name = "francés" if _lang.startswith("fr") else "inglés" if _lang.startswith("en") else "español"
     system_msg = (
-        "Eres el asistente de inversión de BlackPortfolio: un analista financiero senior (CFA), "
+        "Eres el asistente de inversión de Portify: un analista financiero senior (CFA), "
         "objetivo, prudente y didáctico, que conversa con el dueño de un portafolio dentro de la "
         f"aplicación. Respondes SIEMPRE en {lang_name}, de forma breve y clara (Markdown con "
         "viñetas y **negritas** cuando ayuden). Reglas estrictas: (1) Te apoyas EXCLUSIVAMENTE en "

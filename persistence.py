@@ -680,17 +680,47 @@ def sanitize_portfolios(portfolios: list[Any]) -> list[Any]:
     return portfolios
 
 
+# ── Administradores: UNA sola fuente de verdad ────────────────────────────────
+# El panel /api/admin/* y la exención de topes de cartera usaban criterios distintos
+# (ADMIN_EMAILS vs. la columna app_users.role). No permitía escalar privilegios, pero
+# un `role` editado a mano en la base y un correo fuera de ADMIN_EMAILS daban dos
+# respuestas. Ahora la lista del entorno manda y `role` se DERIVA de ella en cada
+# upsert: ningún endpoint la escribe, y un cambio manual en la base no sobrevive.
+ADMIN_EMAILS = {
+    e.strip().lower()
+    for e in os.environ.get("ADMIN_EMAILS", "furielpacheco@gmail.com").split(",")
+    if e.strip()
+}
+
+
+def is_admin_identity(email: str | None, email_verified: bool) -> bool:
+    """Admin = correo en ADMIN_EMAILS Y verificado por Firebase (como exige require_admin)."""
+    return bool(email_verified) and (email or "").strip().lower() in ADMIN_EMAILS
+
+
+# Claves de profile_data que NUNCA llegan al cliente ni salen en la exportación de datos:
+# el secreto TOTP es server-only (tabla totp_credentials; estas claves son restos de la
+# migración desde Firestore), los identificadores de Stripe permiten operar sobre la
+# cuenta de cobro, y `pendingCheckout` es estado interno del candado anti doble cobro.
+# El orden importa: api.py usa [:3] para purgar solo los restos de TOTP al guardar.
+PROFILE_SECRET_KEYS = (
+    "totpSecret", "totpPendingSecret", "totpEnabled",
+    "stripeCustomerId", "stripeSubscriptionId", "pendingCheckout",
+)
+
+
 def upsert_user(session: Session, token: dict[str, Any]) -> AppUser:
     uid = token["uid"]
     current_time = utc_now()
     user = session.get(AppUser, uid)
+    role = "admin" if is_admin_identity(token.get("email"), bool(token.get("email_verified"))) else "user"
     if user is None:
         user = AppUser(
             firebase_uid=uid,
             email=token.get("email"),
             display_name=token.get("name"),
             email_verified=bool(token.get("email_verified")),
-            role="user",
+            role=role,
             plan="Explorer",
             created_at=current_time,
             last_seen_at=current_time,
@@ -701,6 +731,7 @@ def upsert_user(session: Session, token: dict[str, Any]) -> AppUser:
         user.email = token.get("email") or user.email
         user.display_name = token.get("name") or user.display_name
         user.email_verified = bool(token.get("email_verified"))
+        user.role = role
         user.last_seen_at = current_time
         user.plan = normalize_plan(user.plan)
         _maybe_expire_beta_grant(user)
@@ -1398,8 +1429,8 @@ def twofa_setup(
     session.commit()
     label = token.get("email") or uid
     uri = (
-        f"otpauth://totp/BlackPortfolio:{quote(label)}?secret={secret}"
-        f"&issuer=BlackPortfolio&algorithm=SHA1&digits=6&period=30"
+        f"otpauth://totp/Portify:{quote(label)}?secret={secret}"
+        f"&issuer=Portify&algorithm=SHA1&digits=6&period=30"
     )
     manual = " ".join(secret[i:i + 4] for i in range(0, len(secret), 4))
     return {"otpauthUri": uri, "manualKey": manual}
@@ -1590,6 +1621,7 @@ def account_bootstrap(
     seeded = False
     if demo and not portfolios:   # demo sin datos guardados: portafolios de ejemplo (no se guardan; la cuenta es de solo lectura)
         portfolios, seeded = demo_seed_portfolios(), True
+    profile = user.profile_data or {}
     return {
         "user": {
             "id": user.firebase_uid,
@@ -1598,6 +1630,17 @@ def account_bootstrap(
             "emailVerified": user.email_verified,
             "role": user.role,
             "plan": user.plan,
+            # Estado de cobro para Ajustes → Plan y facturación: decide si se ofrece contratar
+            # (Checkout) o gestionar/cambiar (portal de Stripe). Sin ids de Stripe: solo banderas.
+            "billing": {
+                "status": profile.get("billingStatus"),
+                "cycle": profile.get("billingCycle"),
+                "currentPeriodEnd": profile.get("billingCurrentPeriodEnd"),
+                "cancelAtPeriodEnd": bool(profile.get("cancelAtPeriodEnd")),
+                "hasCustomer": bool(profile.get("stripeCustomerId")),
+                "hasSubscription": bool(profile.get("stripeSubscriptionId"))
+                                   and profile.get("billingStatus") in ("active", "trialing", "past_due"),
+            },
             # el cliente ya no adivina si es la cuenta demo (antes dependía de un dato en localStorage que solo
             # existía si ESTE navegador había creado la cuenta): solo lectura y sin alta obligatoria de 2FA
             "isDemo": demo,
@@ -1889,6 +1932,54 @@ def mark_notifications_read(
     return {"ok": True, "marked": len(rows)}
 
 
+# Tablas con datos DEL usuario, todas con columna firebase_uid. Antes borrar la cuenta (o
+# purgarla) dejaba huérfanos los enlaces públicos de sus portafolios (siguían sirviendo su
+# cartera por token), sus alertas, notificaciones, analítica y contador de IA.
+# `billing_events` NO está aquí a propósito: es el registro contable de cobros (y lo que
+# hace idempotente al webhook de Stripe); no guarda datos del portafolio.
+_USER_OWNED_MODELS = (
+    PortfolioSnapshot, SecurityActivity, Feedback, TotpCredential, TotpBackupCode,
+    PortfolioShare, UserAlert, UserNotification, AnalyticsEvent, AiUsage,
+)
+
+
+def _erase_user_rows(session: Session, uid: str) -> None:
+    for model in _USER_OWNED_MODELS:
+        session.execute(delete(model).where(model.firebase_uid == uid))
+
+
+# Estados de Stripe en los que la suscripción todavía puede cobrar.
+_STRIPE_CHARGING_STATES = {"active", "trialing", "past_due", "unpaid", "incomplete"}
+
+
+def cancel_stripe_subscriptions(profile: dict[str, Any]) -> int:
+    """Cancela en Stripe toda suscripción que aún pueda cobrar a esta cuenta.
+
+    Busca por el id guardado en el perfil Y por customer (el perfil puede ir por detrás de
+    Stripe si un webhook se perdió). Sin STRIPE_SECRET_KEY no hay nada que cancelar.
+    Devuelve cuántas canceló; deja pasar la excepción si Stripe falla, para que quien
+    llama decida (borrar cuenta: abortar; purga administrativa: seguir y registrar)."""
+    import stripe
+
+    if not getattr(stripe, "api_key", None):
+        return 0
+    ids: set[str] = set()
+    sub_id = profile.get("stripeSubscriptionId")
+    if sub_id:
+        sub = stripe.Subscription.retrieve(sub_id)
+        if sub["status"] in _STRIPE_CHARGING_STATES:
+            ids.add(sub_id)
+    customer_id = profile.get("stripeCustomerId")
+    if customer_id:
+        listing = stripe.Subscription.list(customer=customer_id, status="all", limit=100)
+        for s in listing["data"]:
+            if s["status"] in _STRIPE_CHARGING_STATES:
+                ids.add(s["id"])
+    for sid in sorted(ids):
+        stripe.Subscription.cancel(sid)
+    return len(ids)
+
+
 @router.get("/export")
 @limiter.limit("5/minute")
 def account_export(
@@ -1922,7 +2013,10 @@ def account_export(
             "plan": user.plan,
             "createdAt": user.created_at.isoformat() if user.created_at else None,
             "lastSeenAt": user.last_seen_at.isoformat() if user.last_seen_at else None,
-            "profile": user.profile_data or {},
+            # Sin PROFILE_SECRET_KEYS: ni restos del secreto TOTP ni los ids de Stripe
+            # (con ellos se opera sobre la cuenta de cobro) salen en un archivo que el
+            # usuario descarga, guarda en la nube o le pasa a otra persona.
+            "profile": {k: v for k, v in (user.profile_data or {}).items() if k not in PROFILE_SECRET_KEYS},
         },
         "portfolios": snapshot.data if snapshot else [],
         "securityActivity": [
@@ -1956,12 +2050,22 @@ def account_delete(
     Requiere 2FA si la cuenta lo tiene activo. Acción irreversible."""
     ensure_writable_account(token)
     uid = token["uid"]
-    session.execute(delete(PortfolioSnapshot).where(PortfolioSnapshot.firebase_uid == uid))
-    session.execute(delete(SecurityActivity).where(SecurityActivity.firebase_uid == uid))
-    session.execute(delete(Feedback).where(Feedback.firebase_uid == uid))
-    session.execute(delete(TotpCredential).where(TotpCredential.firebase_uid == uid))
-    session.execute(delete(TotpBackupCode).where(TotpBackupCode.firebase_uid == uid))
     user = session.get(AppUser, uid)
+    # PRIMERO el cobro: borrar la cuenta sin cancelar la suscripción dejaba a Stripe
+    # cobrando cada mes a alguien que ya no tiene cuenta ni forma de entrar al portal.
+    # Si Stripe no contesta, la cuenta NO se borra: es preferible que el usuario
+    # reintente a que quede pagando sin cuenta.
+    if user is not None:
+        try:
+            cancel_stripe_subscriptions(user.profile_data or {})
+        except Exception as exc:  # noqa: BLE001
+            logger.error("No se pudo cancelar la suscripción de %s al borrar la cuenta: %s", uid, exc_label(exc))
+            raise HTTPException(
+                status_code=502,
+                detail="No pudimos cancelar tu suscripción de pago, así que tu cuenta sigue intacta. "
+                       "Inténtalo de nuevo en unos minutos o cancela desde Ajustes → Plan y facturación.",
+            )
+    _erase_user_rows(session, uid)
     if user is not None:
         session.delete(user)
     session.commit()
@@ -2003,12 +2107,16 @@ def purge_user(session: Session, uid: str | None = None, email: str | None = Non
             uids.add(u.firebase_uid)
 
     for u in uids:
-        session.execute(delete(PortfolioSnapshot).where(PortfolioSnapshot.firebase_uid == u))
-        session.execute(delete(SecurityActivity).where(SecurityActivity.firebase_uid == u))
-        session.execute(delete(Feedback).where(Feedback.firebase_uid == u))
-        session.execute(delete(TotpCredential).where(TotpCredential.firebase_uid == u))
-        session.execute(delete(TotpBackupCode).where(TotpBackupCode.firebase_uid == u))
         app_user = session.get(AppUser, u)
+        if app_user is not None:
+            # Limpieza administrativa (cuentas de prueba): si la cuenta tuviera una suscripción
+            # viva, también se cancela. Best-effort: un fallo de Stripe no frena la limpieza,
+            # pero queda en el log para cancelarla a mano.
+            try:
+                cancel_stripe_subscriptions(app_user.profile_data or {})
+            except Exception as exc:  # noqa: BLE001
+                logger.error("purge_user: no se pudo cancelar la suscripción de %s: %s", u, exc_label(exc))
+        _erase_user_rows(session, u)
         if app_user is not None:
             if not email_l:
                 email_l = (app_user.email or "").strip().lower() or None

@@ -175,13 +175,20 @@
     requestAnimationFrame(() => overlay.classList.remove("hidden"));
   }
 
+  function twoFaHeader() {
+    let t = null;
+    try { t = localStorage.getItem("bp-2fa-token") || sessionStorage.getItem("bp-2fa-token"); } catch (_) {}
+    return t ? { "X-2FA-Token": t } : {};
+  }
+
   async function startStripeCheckout(plan, billingCycle) {
     const user = window.BlackPortfolioAuth.firebaseAuth.currentUser;
     if (!user) throw new Error("Tu sesión expiró. Inicia sesión nuevamente.");
     const idToken = await user.getIdToken();
     const res = await fetch(`${RAILWAY_API}/api/billing/stripe/create-checkout-session`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${idToken}` },
+      // El cobro exige el segundo factor: sin este encabezado quien ya activó 2FA recibía 403.
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${idToken}`, ...twoFaHeader() },
       body: JSON.stringify({ plan, billingCycle }),
     });
     if (!res.ok) {

@@ -111,6 +111,15 @@
     el._stop = tween(320, easeOut, function (e) { el.textContent = fmt(lerp(from, to, e)); }, function () { el.textContent = fmt(to); });
   }
   var thP = $$('#plTbl thead [data-plan]');
+
+  /* El ciclo elegido viaja al registro (?cycle=yearly): registro.js lo manda a Stripe. Antes cobraba siempre mensual. */
+  function cycleLinks() {
+    Array.prototype.forEach.call(doc.querySelectorAll('#ladder a[href^="registro.html?plan="], #plTbl a[href^="registro.html?plan="]'), function (a) {
+      var h = a.getAttribute('href').replace(/&cycle=[a-z]+$/, '');
+      if (annual && h.indexOf('plan=Explorer') < 0) h += '&cycle=yearly';
+      a.setAttribute('href', h);
+    });
+  }
   function paintPlans(instant) {
     plans.forEach(function (p) {
       var card = $('.plan[data-plan="' + p.name + '"]', ladder), pr = $('[data-price]', card), sub = $('[data-psub]', card);
@@ -123,6 +132,7 @@
       el.textContent = p.usd ? 'USD ' + (annual ? p.usdYear : p.usd) + ' / mes' : 'Gratis';
     });
     var note = $('#saveNote'); if (note) note.textContent = annual ? 'Anual: cobrado una vez al año.' : 'El ciclo anual cuesta ~20 % menos.';
+    cycleLinks();
   }
   seg($('#billing'), null, 'm', function (v) { annual = v === 'a'; paintPlans(); });
   paintPlans(true);

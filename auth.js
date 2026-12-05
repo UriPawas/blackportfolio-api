@@ -214,8 +214,63 @@
     } catch {}
   }
 
+  // ── Datos locales de la app (Campo) POR CUENTA ─────────────────────────────────────
+  // Las claves campo.* / campo-hub-v2 no llevan el uid: en un navegador compartido, quien entraba
+  // después veía los informes, metas, watchlist, dibujos y widgets de la cuenta anterior (y el caché
+  // de historia delataba qué emisoras tenía). Ahora cada cuenta tiene su propio juego: al cambiar de
+  // cuenta (o al cerrar sesión) lo de la anterior se guarda aparte bajo su uid y se limpia; al volver,
+  // se restaura. No se toca bp-2fa-token ni la confianza del dispositivo (decisión de producto: 1 vez
+  // por semana por navegador) ni las preferencias de dispositivo (tema, color).
+  const LOCAL_OWNER_KEY = "bp-local-owner";
+  const LOCAL_STASH_PREFIX = "bp-stash:";
+  const LOCAL_DEVICE_PREFS = { "campo-theme-pref": 1, "campo-tint": 1 };
+  const LOCAL_USER_DATA = /^(campo\.(informes\.v1|metas\.|mkt\.v1|mkt\.draw\.v1|tracker\.v1|tx\.v1|brief\.|real\.v1|divwh\.v1|ccy|fi\.mode)|campo-hub-v2)/;
+
+  function _campoKeys() {
+    return Object.keys(localStorage).filter(k => /^campo[.-]/.test(k) && !LOCAL_DEVICE_PREFS[k]);
+  }
+  function _stashLocalOf(owner) {
+    try {
+      const keys = _campoKeys();
+      const box = {};
+      keys.forEach(k => { if (LOCAL_USER_DATA.test(k)) box[k] = localStorage.getItem(k); });
+      try { localStorage.setItem(LOCAL_STASH_PREFIX + owner, JSON.stringify(box)); } catch {}
+      // lo demás son cachés (historia de precios, repetición): se descartan, se vuelven a pedir
+      keys.forEach(k => localStorage.removeItem(k));
+    } catch {}
+  }
+  function _restoreLocalOf(uid) {
+    try {
+      const raw = localStorage.getItem(LOCAL_STASH_PREFIX + uid);
+      if (!raw) return;
+      const box = JSON.parse(raw) || {};
+      Object.keys(box).forEach(k => { if (LOCAL_USER_DATA.test(k) && typeof box[k] === "string") localStorage.setItem(k, box[k]); });
+      localStorage.removeItem(LOCAL_STASH_PREFIX + uid);
+    } catch {}
+  }
+  // Se llama antes de que Campo lea sus claves (datos.js, al conocer al usuario).
+  function isolateLocalData(uid) {
+    if (!uid) return;
+    try {
+      const owner = localStorage.getItem(LOCAL_OWNER_KEY);
+      if (owner === uid) return;
+      if (owner) _stashLocalOf(owner);
+      _restoreLocalOf(uid);
+      localStorage.setItem(LOCAL_OWNER_KEY, uid);
+    } catch {}
+  }
+  function stashLocalData() {
+    try {
+      const owner = localStorage.getItem(LOCAL_OWNER_KEY);
+      if (!owner) return;
+      _stashLocalOf(owner);
+      localStorage.removeItem(LOCAL_OWNER_KEY);
+    } catch {}
+  }
+
   function clearSession() {
     _clearTwoFactorSession(firebaseAuth.currentUser && firebaseAuth.currentUser.uid);
+    stashLocalData();
     return firebaseAuth.signOut();
   }
 
@@ -638,6 +693,7 @@
     getSession,
     setSession: () => {},
     clearSession,
+    isolateLocalData,
     ensureDemoUser,
     isDemoEmail,
     createUser,

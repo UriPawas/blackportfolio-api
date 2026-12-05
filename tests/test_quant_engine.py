@@ -72,6 +72,8 @@ def test_endpoints_quant_no_esperan_la_calibracion_y_validan_emisoras(monkeypatc
     from fastapi.testclient import TestClient
     from conftest import FakeAuth
     api.app.dependency_overrides[persistence.verify_firebase_user] = FakeAuth()
+    # el plan se prueba aparte (tests/test_auditoria_roles_stripe_dic2026.py); aquí, el comportamiento del endpoint
+    api.app.dependency_overrides[api.require_quant_access] = lambda: {"uid": "user_test"}
     try:
         monkeypatch.setattr(api, "_quant_refresh", lambda: None)
         api._QUANT_STATE.update({"regime": None, "busy": False, "err": None})
@@ -148,6 +150,7 @@ def test_vol_forecast_no_comparte_cache_entre_pesos_distintos_y_rechaza_no_finit
     from fastapi.testclient import TestClient
     from conftest import FakeAuth
     api.app.dependency_overrides[persistence.verify_firebase_user] = FakeAuth()
+    api.app.dependency_overrides[api.require_quant_access] = lambda: {"uid": "user_test"}   # el plan se prueba aparte
     calls = []
     # el motor escala la serie por la SUMA de pesos: 10 % de VOO (resto deuda) y 100 % de VOO no son el mismo pronóstico
     monkeypatch.setattr(qe, "vol_forecast", lambda s, t, w, c, b="MXN": calls.append(list(w)) or {"vol": round(sum(w) * 0.2215, 6)})

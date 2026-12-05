@@ -154,8 +154,12 @@ if (betaInput) {
   });
 }
 
+let _billingCycle = 'monthly';
+
 (function prefillFromUrl() {
   const params = new URLSearchParams(window.location.search);
+  // Ciclo elegido en /planes (?cycle=yearly). Cualquier otro valor se cobra mensual.
+  _billingCycle = params.get('cycle') === 'yearly' ? 'yearly' : 'monthly';
   const plan = params.get('plan');
   if (plan) {
     const radio = document.querySelector(`#planPicker input[name="plan"][value="${CSS.escape(plan)}"]`);
@@ -214,6 +218,12 @@ async function redeemBetaCodeIfPresent() {
 }
 
 // ── Stripe checkout ──────────────────────────────────────────────────────
+function twoFaHeader() {
+  let t = null;
+  try { t = localStorage.getItem('bp-2fa-token') || sessionStorage.getItem('bp-2fa-token'); } catch {}
+  return t ? { 'X-2FA-Token': t } : {};
+}
+
 async function startStripeCheckout({ plan, billingCycle }) {
   const RAILWAY_API = (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
     ? 'http://127.0.0.1:8000'
@@ -223,7 +233,10 @@ async function startStripeCheckout({ plan, billingCycle }) {
   const idToken = await firebaseUser.getIdToken();
   const res = await fetch(`${RAILWAY_API}/api/billing/stripe/create-checkout-session`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idToken}` },
+    // X-2FA-Token: el cobro exige el segundo factor. Quien acaba de activar 2FA en el alta
+    // tiene el token en localStorage (lo guarda auth.js al verificar el primer código); sin
+    // mandarlo, todo usuario nuevo con plan de pago recibía 403 "2fa_required".
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idToken}`, ...twoFaHeader() },
     body: JSON.stringify({ plan, billingCycle })
   });
   if (!res.ok) {
@@ -240,7 +253,7 @@ async function proceedAfterAuth() {
   if (!isPaidPlan(plan)) { window.location.href = 'main.html'; return; }
   try {
     showFormMessage('Plan de pago seleccionado. Redirigiendo al pago seguro…', 'success');
-    await startStripeCheckout({ plan, billingCycle: 'monthly' });
+    await startStripeCheckout({ plan, billingCycle: _billingCycle });
   } catch (err) {
     showFormMessage((err.message || 'No se pudo iniciar el pago.') + ' Vuelve a elegir tu plan para reintentar.', 'error');
   }
@@ -441,7 +454,7 @@ if (googleSignupBtn) {
       if (!needsPlanSelection) { window.location.href = 'main.html'; return; }
       if (isPaidPlan(selectedPlanInput.value)) { proceedAfterAuth(); return; }
       if (window.BlackPortfolioPlanPicker) {
-        const choice = await window.BlackPortfolioPlanPicker.run({ defaultCycle: 'monthly' });
+        const choice = await window.BlackPortfolioPlanPicker.run({ defaultCycle: _billingCycle });
         if (choice && !choice.paid) window.location.href = 'main.html';
       } else {
         showFormMessage('No se pudo cargar la selección de plan. Recarga la página e intenta de nuevo.', 'error');

@@ -577,6 +577,8 @@
     var user = await waitUser();
     if (!user) { location.href = 'login.html'; return; }
     if (!(await gate2fa(user))) { location.href = 'login.html'; return; }
+    /* datos locales de la cuenta anterior (informes, metas, watchlist, dibujos, widgets) fuera ANTES de que los módulos lean sus claves */
+    try { if (A().isolateLocalData) A().isolateLocalData(user.uid); } catch (e) { }
     try { A().startSessionTimeout(); } catch (e) { }
 
     status('Leyendo tus portafolios…');
@@ -704,7 +706,7 @@
         { name: 'Advisor Pro', usd: 59, usdYear: 47, mxn: '≈ $1,090 MXN', portfolios: 'Ilimitados', positions: 'Ilimitadas', ai: 60, cta: 'Elegir Advisor Pro' },
         { name: 'Wealth Desk', usd: 129, usdYear: 103, mxn: '≈ $2,390 MXN', portfolios: 'Ilimitados', positions: 'Ilimitadas', ai: 120, cta: 'Hablar con nosotros' }
       ],
-      user: { email: u.email || fu.email || '', name: u.displayName || fu.displayName || (fs.fullName && fs.fullName !== 'Usuario' ? fs.fullName : ''), photo: fs.photoURL || '', plan: plan, role: u.role || '' },
+      user: { email: u.email || fu.email || '', name: u.displayName || fu.displayName || (fs.fullName && fs.fullName !== 'Usuario' ? fs.fullName : ''), photo: fs.photoURL || '', plan: plan, role: u.role || '', billing: u.billing || {} },
       fmt: {
         /* símbolo de la moneda en la que ves las cifras (la base de la vista: CampoTracker.base); "mxn" se queda por compatibilidad */
         sym: function (c) { c = c || (W.CampoTracker && W.CampoTracker.base) || 'MXN'; return { MXN: '$', USD: 'US$', EUR: '€', GBP: '£', CAD: 'C$', BRL: 'R$' }[c] || (c + ' '); },
@@ -719,6 +721,8 @@
     /* la cuenta demo es de solo lectura en el servidor: la app lo sabe de antemano (sin ofrecer altas que acaban en 403) y lo dice */
     W.CAMPO_REAL = {
       readonly: ME.demo, readonlyMsg: ME.demo ? DEMO_RO : READONLY, demo: ME.demo, plan: normPlan(plan), limit: limits(), write: WRITE,
+      /* petición autenticada al API con el segundo factor (la usa Ajustes → Plan y facturación para Checkout y el portal de Stripe) */
+      send: authSend,
       portfolios: specs, paths: ctx.paths, catalog: catalog, grid: grid, fx: fxS, warnings: warnings, version: boot0.portfolioVersion || 0,
       mxnPer: mxnPer, mxnAt: mxnAt, fxMissing: fxMissing, rebase: rebase, attribute: attribute, foreignOf: foreignOf, defaultCcy: defaultCcy, currencies: currencies, rates: rates,
       replay: replay, historyMonthly: historyMonthly, api: function (path) { return getJSON(API + path, 2); },

@@ -233,6 +233,7 @@ def test_intraday_no_nombra_al_proveedor(client, monkeypatch):
 
 
 def test_regimen_cuantitativo_no_devuelve_el_error_crudo(client, monkeypatch):
+    monkeypatch.setitem(api.app.dependency_overrides, api.require_quant_access, lambda: {"uid": "user_test"})
     monkeypatch.setitem(api._QUANT_STATE, "regime", None)
     monkeypatch.setitem(api._QUANT_STATE, "busy", True)           # que no lance el hilo de calibración
     monkeypatch.setitem(api._QUANT_STATE, "err", f"HTTPError https://x/?token={FIREBASE_KEY}")
@@ -388,7 +389,7 @@ CON_SESION = {
 
 def _exige_sesion(route) -> bool:
     return any(d.call is persistence.verify_firebase_user or
-               getattr(d.call, "__name__", "") in ("require_2fa", "require_admin", "current_ai_user")
+               getattr(d.call, "__name__", "") in ("require_2fa", "require_admin", "current_ai_user", "require_quant_access")
                for d in route.dependant.dependencies)
 
 

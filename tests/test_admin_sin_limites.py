@@ -54,9 +54,30 @@ def test_explorer_sigue_limitado_a_un_portafolio(client, auth):
     assert r.status_code == 403
 
 
-def test_admin_con_plan_explorer_no_tiene_tope(client, auth):
+def test_admin_con_plan_explorer_no_tiene_tope(client, auth, monkeypatch):
+    # El rol se DERIVA de ADMIN_EMAILS (correo verificado): es la misma regla que usa el panel.
+    monkeypatch.setattr(persistence, "ADMIN_EMAILS", {auth.token["email"].lower()})
     client.get("/api/account/bootstrap")
-    _set_user(auth.token["uid"], plan="Explorer", role="admin")
+    _set_user(auth.token["uid"], plan="Explorer")
     r = client.put("/api/account/portfolios", json={"portfolios": _portafolios(4, posiciones=12)})
     assert r.status_code == 200, r.text
     assert len(client.get("/api/account/bootstrap").json()["portfolios"]) == 4
+    assert client.get("/api/account/bootstrap").json()["user"]["role"] == "admin"
+
+
+def test_role_admin_puesto_a_mano_en_la_base_no_sobrevive(client, auth):
+    """Dos criterios distintos (ADMIN_EMAILS vs la columna role) daban respuestas distintas.
+    Ahora un role="admin" editado en la base para un correo fuera de ADMIN_EMAILS se corrige
+    en el siguiente acceso y NO exime de los topes."""
+    client.get("/api/account/bootstrap")
+    _set_user(auth.token["uid"], plan="Explorer", role="admin")
+    r = client.put("/api/account/portfolios", json={"portfolios": _portafolios(2)})
+    assert r.status_code == 403
+    assert client.get("/api/account/bootstrap").json()["user"]["role"] == "user"
+
+
+def test_admin_sin_correo_verificado_no_es_admin(client, auth, monkeypatch):
+    monkeypatch.setattr(persistence, "ADMIN_EMAILS", {auth.token["email"].lower()})
+    auth.token["email_verified"] = False
+    r = client.get("/api/account/bootstrap")
+    assert r.json()["user"]["role"] == "user"

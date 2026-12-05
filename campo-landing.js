@@ -760,12 +760,22 @@
     if (instant || odo || reduce() || from === to) { el.textContent = fmt(to); return; }
     el._stop = tween(320, easeOut, function (e) { el.textContent = fmt(lerp(from, to, e)); }, function () { el.textContent = fmt(to); });
   }
+
+  /* El ciclo elegido viaja al registro (?cycle=yearly): registro.js lo manda a Stripe. Antes cobraba siempre mensual. */
+  function cycleLinks() {
+    Array.prototype.forEach.call(doc.querySelectorAll('#ladder a[href^="registro.html?plan="], #plTbl a[href^="registro.html?plan="]'), function (a) {
+      var h = a.getAttribute('href').replace(/&cycle=[a-z]+$/, '');
+      if (annual && h.indexOf('plan=Explorer') < 0) h += '&cycle=yearly';
+      a.setAttribute('href', h);
+    });
+  }
   function paintPlans(instant) {
     plans.forEach(function (p) {
       var card = $('.plan[data-plan="' + p.name + '"]', ladder), pr = $('[data-price]', card), sub = $('[data-psub]', card);
       if (p.usd) countTo(pr, annual ? p.usdYear : p.usd, function (v) { return 'USD ' + Math.round(v); }, instant);
       sub.textContent = !p.usd ? p.mxn : annual ? p.mxnYear + ' al mes, cobrado una vez al año' : p.mxn + ' al mes';
     });
+    cycleLinks();
   }
   seg($('#billing'), [{ v: 'm', l: 'Mensual' }, { v: 'a', l: 'Anual' }], 'm', function (v) { annual = v === 'a'; paintPlans(); });
   paintPlans(true);

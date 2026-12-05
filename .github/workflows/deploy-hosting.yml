@@ -91,6 +91,17 @@ jobs:
             --non-interactive \
             --message "${GITHUB_SHA::7} — ${GITHUB_REF_NAME} (GitHub Actions)"
 
+          # Reglas de Firestore: tambien salen SOLO de aqui (antes quedaban en el repo y
+          # nadie las publicaba). Va despues de Hosting y sin abortar el flujo: la cuenta de
+          # servicio necesita el rol "Administrador de reglas de Firebase"; si no lo tiene,
+          # el sitio se publica igual y queda una advertencia visible en el resumen del run.
+          if npx firebase-tools deploy --only firestore:rules --project portify-6467f \
+               --non-interactive; then
+            echo "Reglas de Firestore publicadas."
+          else
+            echo "::warning title=Reglas de Firestore NO publicadas::Revisa los permisos de la cuenta de servicio (rol Firebase Rules Admin) o la sintaxis de firestore.rules."
+          fi
+
       # Comprueba contra el sitio real que lo publicado es lo de este commit y
       # que .git no quedo expuesto. Si algo falla, se ve aqui y no en un audit
       # tres semanas despues.

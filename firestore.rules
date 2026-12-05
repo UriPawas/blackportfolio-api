@@ -1,16 +1,21 @@
 rules_version = '2';
 
-// Campos que solo el backend (Admin SDK) puede modificar.
-// Un usuario autenticado NO puede escribirlos desde el cliente.
-// Esto bloquea que alguien se auto-asigne un plan premium o marque
-// su checkout como pagado sin haber pasado por Stripe.
+// El backend autoritativo es PostgreSQL (Railway): plan, rol, facturación y portafolios
+// viven allí. Firestore queda SOLO para lo que el navegador todavía lee o escribe:
+//   · users/{uid}        → lectura (migración del secreto TOTP heredado) y su borrado.
+//   · portfolios/{uid}   → lectura (respaldo heredado de main.js); ya no se escribe.
+//   · hubState, analyzerState → estado de interfaz del propio usuario (lectura y escritura).
+// Nada de lo que decide dinero o privilegios es escribible desde el cliente.
 
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // Portafolios: el usuario lee y escribe solo los suyos
+    // Portafolios (heredado): el cliente solo lee los suyos. La escritura vive en
+    // PUT /api/account/portfolios, con topes por plan y control de versión; permitirla
+    // aquí era un camino sin ninguno de los dos.
     match /portfolios/{userId} {
-      allow read, write: if request.auth != null && request.auth.uid == userId;
+      allow read: if request.auth != null && request.auth.uid == userId;
+      allow write: if false;
     }
 
     // Hub (centro de inversión): el usuario lee y escribe solo el suyo
@@ -23,29 +28,31 @@ service cloud.firestore {
       allow read, write: if request.auth != null && request.auth.uid == userId;
     }
 
-    // Perfil de usuario
+    // Perfil de usuario (heredado). Antes el propio usuario podía crear el documento con
+    // cualquier campo y actualizar todos salvo cuatro de Stripe: nada impedía escribir
+    // `role`, `plan`, `isAdmin` o `betaGrant`. El perfil y el plan viven ahora en
+    // PostgreSQL (/api/account/profile), que ignora todo lo que no esté en su lista blanca.
     match /users/{userId} {
 
-      // Lectura: solo el propio usuario o el admin
+      // Lectura: solo el propio usuario, o el administrador con el correo VERIFICADO
+      // (sin email_verified, quien registrara ese correo en otro proveedor sin verificarlo
+      // heredaba el acceso de administrador).
       allow read: if request.auth != null
         && (request.auth.uid == userId
-            || request.auth.token.email == 'furielpacheco@gmail.com');
+            || (request.auth.token.email == 'furielpacheco@gmail.com'
+                && request.auth.token.email_verified == true));
 
-      // Creación del perfil (cuenta nueva): escritura libre del propio usuario.
-      // selectedPlan se fija al registrarse; el doc aún no existe.
-      allow create: if request.auth != null && request.auth.uid == userId;
+      // Sin creación ni borrado desde el cliente.
+      allow create, delete: if false;
 
-      // Actualización: el usuario puede editar sus propios datos EXCEPTO
-      // los campos sensibles de pago (solo el Admin SDK los toca).
+      // La ÚNICA escritura permitida: vaciar los secretos TOTP heredados. auth.js los pasa
+      // al servidor y los pone en null; no puede tocar ningún otro campo.
       allow update: if request.auth != null
         && request.auth.uid == userId
-        && !request.resource.data.diff(resource.data).affectedKeys()
-            .hasAny(['selectedPlan', 'checkoutReady',
-                     'stripeSessionId', 'stripeSubscriptionId']);
-
-      // Admin: puede leer y actualizar cualquier perfil (panel de admin)
-      allow update: if request.auth != null
-        && request.auth.token.email == 'furielpacheco@gmail.com';
+        && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['totpSecret', 'totpPendingSecret'])
+        && request.resource.data.get('totpSecret', null) == null
+        && request.resource.data.get('totpPendingSecret', null) == null;
 
       // Subcollection de secretos TOTP: solo accesible por el Admin SDK (Cloud Functions)
       match /secrets/{doc} {

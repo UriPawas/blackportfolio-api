@@ -1,6 +1,8 @@
 /* Campo · Ajustes (sección de la app, producción). Se carga después de datos.js y shell.js.
    Fase de solo lectura: presenta tu cuenta, plan y límites reales (D.user, D.plans, CampoTracker) y no simula ninguna acción.
-   Lo que cambia datos sensibles (contraseña, verificación en dos pasos, facturación, exportar o eliminar datos) se hace en la versión anterior (main-clasico.html).
+   Lo que cambia datos sensibles (contraseña, verificación en dos pasos, exportar o eliminar datos) se hace en la versión anterior (main-clasico.html).
+   Facturación REAL desde aquí: contratar un plan abre Stripe Checkout (mensual o anual) y, con suscripción viva, un botón abre el portal de Stripe
+   (cambiar de plan con prorrateo, método de pago, facturas, cancelar). El estado de cobro lo manda el servidor (bootstrap → user.billing).
    Preferencias reales y locales: tema (window.__campo.setTheme; clave campo-theme-pref), color del avatar (campo-tint), moneda del consolidado
    (el mismo selector del Inicio) y un acceso al modo edición del Inicio (CampoHub.edit). Un solo enlace a la versión anterior, al pie.
    Router de secciones (#inicio, #tracker, #mercados[/<símbolo>], #informes, #ajustes/<cat>) intacto; expone window.CampoSections y window.__settings = { open(cat), cats() }. */
@@ -54,7 +56,7 @@
   var TINTS = [['Ocre', 'oklch(0.78 0.12 82)'], ['Verde azulado', 'oklch(0.74 0.09 195)'], ['Azul', 'oklch(0.72 0.11 250)'], ['Violeta', 'oklch(0.72 0.11 300)'], ['Rosa', 'oklch(0.74 0.11 10)'], ['Verde', 'oklch(0.76 0.12 150)']];
   var U = D.user || {}, EMAIL = U.email || '', CLASSIC = 'main-clasico.html';
   var S = {
-    name: (U.name || '').trim(), tint: Math.min(5, Math.max(0, parseInt(ls('campo-tint'), 10) || 0)), lastCat: 'cuenta'
+    name: (U.name || '').trim(), tint: Math.min(5, Math.max(0, parseInt(ls('campo-tint'), 10) || 0)), lastCat: 'cuenta', cycle: 'monthly'
   };
   function planOf(n) { var k = String(n || '').toLowerCase(); return (D.plans || []).filter(function (p) { return p.name.toLowerCase() === k; })[0] || null; }
   function usage() {
@@ -173,9 +175,40 @@
       card('stH-plan', 'Tu plan', null,
         '<div class="st-plan"><div><div class="st-plan-n">' + esc(U.plan || 'Sin dato') + ' <span class="st-chip" data-k="acc">Plan actual</span></div>' +
         (P ? '<p class="st-sub">' + (isFinite(+P.portfolios) && isFinite(+P.positions) ? 'Hasta ' + esc(String(P.portfolios)) + ' portafolios y ' + esc(String(P.positions)) + ' posiciones por portafolio.' : 'Portafolios y posiciones ilimitados.') + '</p>' : '') + '</div></div>' +
-        (P ? use('Portafolios', us.portfolios, P.portfolios) + use('Posiciones en tu portafolio más grande', us.positions, P.positions) : '') +
-        '<p class="st-note">El método de pago, las facturas y los cambios de plan se administran por ahora en la versión anterior de la app (enlace al pie).</p>') +
-      card('stH-tabla', 'Planes', 'Comparación de límites. Solo lectura.', '<div class="st-plans-w"><div class="st-plans">' + cols + '</div></div>');
+        (P ? use('Portafolios', us.portfolios, P.portfolios) + use('Posiciones en tu portafolio más grande', us.positions, P.positions) : '')) +
+      billingCard() +
+      card('stH-tabla', 'Planes', 'Comparación de límites.', '<div class="st-plans-w"><div class="st-plans">' + cols + '</div></div>');
+  }
+
+  /* ---- facturación: Stripe Checkout / portal ---- */
+  function bill() { return U.billing || {}; }
+  function isDemoAcc() { var R = window.CAMPO_REAL; return !!(R && R.demo); }
+  function periodEnd() { var t = bill().currentPeriodEnd; return isFinite(+t) && +t > 0 ? fLong.format(new Date(+t * 1000)) : null; }
+  function buyRows() {
+    var yr = S.cycle === 'yearly';
+    return (D.plans || []).filter(function (p) { return p.usd; }).map(function (p) {
+      var cur = U.plan === p.name;
+      return '<div class="st-buy"><div class="st-buy-t"><b>' + esc(p.name) + '</b><span class="num">USD ' + (yr ? p.usdYear : p.usd) + ' / mes' +
+        (yr ? ' · USD ' + p.usdYear * 12 + ' al año' : '') + '</span></div>' +
+        cbtn('billBuy', cur ? 'Contratar ' + esc(p.name) + ' (tu plan actual)' : 'Contratar', cur ? 'btn-secondary btn-sm' : 'btn-primary btn-sm', ' data-plan="' + esc(p.name) + '" aria-label="Contratar ' + esc(p.name) + ', ' + (yr ? 'cobro anual' : 'cobro mensual') + '"') + '</div>';
+    }).join('');
+  }
+  function billingCard() {
+    var B = bill();
+    if (isDemoAcc()) return card('stH-fact', 'Facturación', null, '<p class="st-note">La cuenta demo es de solo lectura: no contrata ni administra suscripciones. Crea tu propia cuenta para probar el cobro.</p>');
+    if (B.hasSubscription) {
+      var end = periodEnd(), cyc = B.cycle === 'yearly' ? 'anual' : 'mensual';
+      var estado = B.cancelAtPeriodEnd ? 'Cancelada: conservas tu plan hasta el ' + (end || 'fin del periodo') + '.' :
+        B.status === 'past_due' ? 'El último cobro falló. Actualiza tu método de pago para no perder el plan.' :
+        'Suscripción activa (' + cyc + ')' + (end ? ', se renueva el ' + end : '') + '.';
+      return card('stH-fact', 'Suscripción', 'Cambia de plan, actualiza tu tarjeta, descarga facturas o cancela. Los cambios de plan se prorratean.',
+        row('Estado', esc(estado), cbtn('billPortal', 'Gestionar o cambiar suscripción', 'btn-primary btn-sm')));
+    }
+    return card('stH-fact', 'Contratar un plan', 'El pago lo procesa Stripe; Portify no guarda los datos de tu tarjeta.',
+      '<div class="st-bill-seg"><div id="stCycle"></div></div>' +
+      '<div id="stBuy" class="st-buys">' + buyRows() + '</div>' +
+      (B.hasCustomer ? row('Facturas anteriores', 'Consulta tus recibos y tu método de pago.', cbtn('billPortal', 'Abrir facturación', 'btn-ghost btn-sm')) : '') +
+      '<p class="st-note">Al continuar aceptas los <a class="lnk" href="terms.html" target="_blank" rel="noopener">Términos del servicio</a>. Puedes cancelar cuando quieras desde aquí.</p>');
   }
 
   function bPrefs() {
@@ -220,10 +253,11 @@
     CATS.map(function (c) { return '<button type="button" data-cat="' + c.id + '" aria-current="false">' + ic(c.icon) + '<span class="st-nav-t"><span>' + c.label + '</span><small>' + c.sub + '</small></span><span class="st-nav-ch">' + ic('chev') + '</span></button>'; }).join('') + '</nav>' +
     '<div class="st-content">' + CATS.map(function (c) { return '<section class="st-cat" data-cat="' + c.id + '" aria-label="' + c.label + '" hidden>' + BUILD[c.id]() + '</section>'; }).join('') +
     /* UN solo enlace a la versión anterior (antes uno por tarjeta, más el del menú lateral), al pie de cualquier categoría */
-    '<p class="st-old">Contraseña, verificación en dos pasos, suscripción y exportar tus datos siguen, por ahora, en la ' + classicLink('versión anterior de la app') + '.</p></div></div>';
+    '<p class="st-old">Contraseña, verificación en dos pasos y exportar tus datos siguen, por ahora, en la ' + classicLink('versión anterior de la app') + '.</p></div></div>';
   var nav = $('.st-nav', set), ind = $('.st-ind', set), navBtns = $$('.st-nav button', set), panels = {};
   $$('.st-cat', set).forEach(function (p) { panels[p.dataset.cat] = p; });
   if (CP && CP.ccySeg) CP.ccySeg($('#stCcy'), 'todos');
+  if ($('#stCycle')) mkSeg($('#stCycle'), [{ v: 'monthly', l: 'Mensual' }, { v: 'yearly', l: 'Anual · −20 %' }], 'monthly', function (v) { S.cycle = v; var h = $('#stBuy'); if (h) h.innerHTML = buyRows(); });
   var themeSeg = mkSeg($('#stThemeSeg'), [{ v: 'light', l: 'Claro' }, { v: 'dark', l: 'Oscuro' }, { v: 'system', l: 'Sistema' }], 'dark', function (v) { applyPref(v); });
 
   /* ---- tema: claro / oscuro / sistema (Sistema sigue prefers-color-scheme en vivo) ---- */
@@ -322,7 +356,7 @@
     var tk = /^#tracker(?:\/([\w%.-]+)(?:\/([\w-]+))?)?$/.exec(H); if (tk) return { sec: 'tracker', id: tk[1] || null, tab: tk[2] || null };
     var mk = /^#mercados(?:\/(.+))?$/.exec(H); if (mk) return { sec: 'mercados', id: mk[1] || null };
     var ir = /^#informes(?:\/([\w-]+))?$/.exec(H); if (ir) return { sec: 'informes', id: ir[1] || null };
-    var m = /^#ajustes(?:\/([a-z]+))?$/.exec(H); if (!m) return { sec: 'inicio' };
+    var m = /^#(?:ajustes|settings)(?:\/([a-z]+))?$/.exec(H); if (!m) return { sec: 'inicio' };
     return { sec: 'ajustes', cat: m[1] && panels[m[1]] ? m[1] : null };
   }
   function fireInf() { window.dispatchEvent(new CustomEvent('campo:route', { detail: { sec: 'informes', hash: location.hash } })); }
@@ -413,6 +447,29 @@
   /* si la foto no carga (enlace caído, bloqueo), se quita y quedan las iniciales; 'error' no burbujea, de ahí la captura */
   set.addEventListener('error', function (e) { var t = e.target; if (t && t.tagName === 'IMG' && t.parentNode && t.parentNode.id === 'stAv') t.remove(); }, true);
   set.addEventListener('keydown', function (e) { if (popOpen && e.key === 'Escape') { popToggle(false); $('#stAv').focus(); } });
+
+  /* facturación: Checkout y portal de Stripe (el servidor decide qué se permite; aquí solo se abre la ventana que devuelve) */
+  function billErr(r) {
+    var d = r.json && r.json.detail;
+    if (r.status === 0) return 'Sin conexión. Inténtalo de nuevo.';
+    if (r.status === 403 && d === '2fa_required') return 'Verifica tu segundo factor: cierra sesión, entra de nuevo e inténtalo otra vez.';
+    if (r.status === 403 && d === 'email_verification_required') return 'Verifica tu correo para poder contratar.';
+    if (r.status === 429) return 'Demasiados intentos. Espera un momento.';
+    if (typeof d === 'string' && d && r.status !== 500) return d;
+    return 'No pudimos abrir el pago (' + r.status + '). Inténtalo de nuevo.';
+  }
+  function goStripe(btn, path, body) {
+    var R = window.CAMPO_REAL;
+    if (!R || !R.send) { toast('Esta vista no puede abrir el pago.'); return; }
+    busy(btn, true);
+    R.send(path, 'POST', body).then(function (r) {
+      var url = r.json && r.json.url;
+      if (r.status === 200 && typeof url === 'string' && /^https:\/\/[a-z0-9.-]*stripe\.com\//i.test(url)) { location.href = url; return; }
+      busy(btn, false); toast(billErr(r)); live(billErr(r));
+    }, function () { busy(btn, false); toast('Sin conexión. Inténtalo de nuevo.'); });
+  }
+  A.billBuy = function (b) { goStripe(b, '/billing/stripe/create-checkout-session', { plan: b.dataset.plan, billingCycle: S.cycle }); };
+  A.billPortal = function (b) { goStripe(b, '/billing/stripe/portal', null); };
 
   /* sesión */
   A.logout = function () { var l = doc.getElementById('logout'); if (l) l.click(); };

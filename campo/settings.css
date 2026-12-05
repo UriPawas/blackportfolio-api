@@ -142,6 +142,16 @@ button.who:active { transform: scale(0.97); }
 .st-sw:active i { width: 20px; }
 .st-sw[aria-checked="true"]:active i { transform: translateX(20px); }
 
+/* ---------- contratar / gestionar suscripción ---------- */
+.st-bill-seg { margin-bottom: 14px; }
+.st-buys { display: grid; gap: 0; }
+.st-buy { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 16px; padding: 12px 0; border-top: 1px solid var(--line); min-width: 0; }
+.st-buy:first-child { border-top: 0; padding-top: 0; }
+.st-buy-t { display: grid; gap: 2px; min-width: 0; }
+.st-buy-t b { font-weight: 500; }
+.st-buy-t .num { color: var(--text-2); font-size: 14px; }
+.st-buys + .st-row { margin-top: 4px; }
+
 /* ---------- uso del plan ---------- */
 .st-plan { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 16px; }
 .st-plan-n { font: 400 24px/1.2 var(--display); letter-spacing: -0.02em; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
