@@ -18,6 +18,7 @@ from persistence import (
     UserAlert, UserNotification, AnalyticsEvent,
     current_ai_user, consume_ai_quota, ai_cache_get, ai_cache_put, ensure_writable_account,
     is_demo_account, ADMIN_EMAILS, PROFILE_SECRET_KEYS, require_verified_email, require_verified_session,
+    ensure_demo_quant_universe,
 )
 import hashlib
 import math
@@ -607,6 +608,31 @@ async def _limit_body_size(request: Request, call_next):
         if too_large:
             return PlainTextResponse("Payload too large", status_code=413)
     return await call_next(request)
+
+# Cabeceras de seguridad de la API. Firebase Hosting las pone en el sitio, pero la API vive en otro
+# origen (Railway) y no mandaba ninguna: sin `no-store`, un proxy o el caché del navegador podían
+# conservar respuestas de /api/account, /api/2fa o /api/billing (datos del portafolio, estado del
+# 2FA, URLs de cobro). `setdefault`: no pisa lo que una ruta fije a propósito (p. ej. el caché de
+# /api/logo). Solo /api/*: en local `python api.py` también sirve las páginas, que llevan su propia CSP.
+_NO_STORE_PREFIXES = (
+    "/api/2fa", "/api/account", "/api/billing", "/api/admin", "/api/demo", "/api/beta",
+    "/api/ai", "/api/quant", "/api/feedback", "/api/analytics",
+)
+
+@app.middleware("http")
+async def _security_headers(request: Request, call_next):
+    response = await call_next(request)
+    path = request.url.path
+    if path.startswith("/api/"):
+        h = response.headers
+        h.setdefault("X-Content-Type-Options", "nosniff")
+        h.setdefault("X-Frame-Options", "DENY")
+        h.setdefault("Referrer-Policy", "no-referrer")
+        if os.environ.get("RAILWAY_ENVIRONMENT") or os.environ.get("RAILWAY_SERVICE_ID"):
+            h.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+        if path.startswith(_NO_STORE_PREFIXES):
+            h.setdefault("Cache-Control", "no-store")
+    return response
 
 app.add_middleware(
     CORSMiddleware,
@@ -1933,6 +1959,10 @@ def track_event(
     name = (body.event or "").strip()[:60]
     if not name:
         raise HTTPException(status_code=400, detail="Falta el nombre del evento.")
+    if is_demo_account(token):
+        # La cuenta demo es pública: sus eventos no se guardan (contaminarían la analítica de la
+        # beta). Se responde 200 para que el cliente, que lo envía sin esperar, no registre errores.
+        return {"ok": True, "stored": False}
     uid = token.get("uid")
     user = session.get(AppUser, uid) if uid else None
     ev = AnalyticsEvent(
@@ -3842,6 +3872,7 @@ def stripe_create_session(
     token: dict = Depends(require_2fa_billing),
     db_session=Depends(get_session),
 ):
+    ensure_writable_account(token)  # la demo es pública: no abre sesiones de Stripe ni escribe pendingCheckout
     plan = normalize_plan(body.plan)
     if plan == "Explorer":
         raise HTTPException(status_code=400, detail="El plan Explorer no requiere pago.")
@@ -3951,6 +3982,7 @@ def stripe_confirm(
 ):
     """Verifica server-side la sesión de Stripe y fija el plan del usuario en Postgres.
     Reemplaza la Cloud Function confirmStripePayment (que exigía plan Blaze)."""
+    ensure_writable_account(token)
     uid = token["uid"]
     if not body.sessionId:
         raise HTTPException(status_code=400, detail="Session ID requerido.")
@@ -4035,6 +4067,7 @@ def stripe_customer_portal(
     token: dict = Depends(require_2fa_billing),
     session=Depends(get_session),
 ):
+    ensure_writable_account(token)
     user = upsert_user(session, token)
     customer_id = (user.profile_data or {}).get("stripeCustomerId")
     if not customer_id:
@@ -4166,6 +4199,7 @@ def quant_portfolio_inputs(request: Request, body: QuantInputsBody, token: dict 
             tks.append(t)
     if not tks:
         raise HTTPException(status_code=400, detail="Sin emisoras válidas")
+    ensure_demo_quant_universe(token, tks)
     key = ",".join(sorted(tks))
     hit = _QUANT_PI_CACHE.get(key)
     if hit is not None:
@@ -4202,6 +4236,7 @@ def quant_vol_forecast(request: Request, body: QuantVolBody, token: dict = Depen
     base = str(body.base or "MXN").upper()[:3]
     if not tks:
         raise HTTPException(status_code=400, detail="Sin emisoras válidas")
+    ensure_demo_quant_universe(token, tks)
     # los pesos van SIN normalizar: el motor escala la serie por su suma (el resto del portafolio es deuda/efectivo), así que
     # 10 % de VOO y 100 % de VOO son pronósticos distintos y no pueden compartir entrada de caché (3 cifras significativas)
     key = "|".join(f"{t}:{w:.3g}:{c}" for t, w, c in sorted(zip(tks, ws, cs))) + "|" + base

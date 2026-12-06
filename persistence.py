@@ -145,7 +145,9 @@ DEMO_READONLY_EMAILS = {
 
 
 def is_demo_account(token: dict[str, Any]) -> bool:
-    return (token.get("email") or "").strip().lower() in DEMO_READONLY_EMAILS
+    # `demo: true` es un custom claim que solo el servidor puede poner (POST /api/demo/session):
+    # sigue valiendo aunque el ID token no traiga el correo.
+    return token.get("demo") is True or (token.get("email") or "").strip().lower() in DEMO_READONLY_EMAILS
 
 
 def ensure_writable_account(token: dict[str, Any]) -> None:
@@ -153,6 +155,16 @@ def ensure_writable_account(token: dict[str, Any]) -> None:
         raise HTTPException(
             status_code=403,
             detail="La cuenta demo es de solo lectura. Crea tu propia cuenta para guardar cambios.",
+        )
+
+
+def ensure_demo_quant_universe(token: dict[str, Any], tickers: list[str]) -> None:
+    """El motor cuantitativo (GARCH / HAR-RV, hasta 60 emisoras por llamada) es caro. La cuenta demo
+    es pública: solo puede calcular sobre las emisoras de sus portafolios de ejemplo."""
+    if is_demo_account(token) and any(t not in DEMO_QUANT_TICKERS for t in tickers):
+        raise HTTPException(
+            status_code=403,
+            detail="La cuenta demo solo calcula sobre sus portafolios de ejemplo. Crea tu propia cuenta para usar tus emisoras.",
         )
 
 
@@ -175,6 +187,9 @@ _DEMO_LOTS = [
     ("b", "VOO", 330, 12, "USD"), ("b", "MSFT", 240, 10, "USD"),
     ("b", "NVDA", 180, 25, "USD"), ("b", "BTC-USD", 150, 0.05, "USD"),
 ]
+# Universo permitido a la cuenta demo en el motor cuantitativo: sus emisoras de ejemplo, las
+# referencias de sus portafolios y el tipo de cambio.
+DEMO_QUANT_TICKERS = frozenset({lot[1] for lot in _DEMO_LOTS} | {"^MXX", "^GSPC", "MXN=X"})
 
 
 def _demo_closes(symbol: str) -> list[tuple[int, float]]:
@@ -1257,7 +1272,9 @@ def current_plan(
     session: Session = Depends(get_session),
 ) -> str:
     """Dependencia de IA: exige email verificado (cualquier plan) y devuelve el
-    plan normalizado del usuario, para elegir el modelo de OpenRouter por plan."""
+    plan normalizado del usuario, para elegir el modelo de OpenRouter por plan.
+    La cuenta demo es pública: no puede gastar crédito de IA (ensure_writable_account)."""
+    ensure_writable_account(token)
     user = upsert_user(session, token)
     session.commit()
     return normalize_plan(user.plan)
@@ -1268,7 +1285,10 @@ def current_ai_user(
     session: Session = Depends(get_session),
 ) -> dict[str, Any]:
     """Dependencia de IA: usuario con email verificado + plan normalizado.
-    Devuelve uid y plan para aplicar cuota diaria y elegir modelo por plan."""
+    Devuelve uid y plan para aplicar cuota diaria y elegir modelo por plan.
+    La cuenta demo (contraseña/uso públicos) no puede consumir crédito de OpenRouter
+    ni contaminar la caché de IA: 403 antes de tocar cuota o proveedor."""
+    ensure_writable_account(token)
     user = upsert_user(session, token)
     session.commit()
     return {"uid": token["uid"], "plan": normalize_plan(user.plan)}
@@ -1465,6 +1485,7 @@ def twofa_verify_setup(
     token: dict[str, Any] = Depends(verify_firebase_user),
     session: Session = Depends(get_session),
 ):
+    ensure_writable_account(token)
     uid = token["uid"]
     _totp_guard(uid)
     cred = session.get(TotpCredential, uid)
@@ -1530,6 +1551,7 @@ def twofa_disable(
     token: dict[str, Any] = Depends(verify_firebase_user),
     session: Session = Depends(get_session),
 ):
+    ensure_writable_account(token)
     uid = token["uid"]
     _totp_guard(uid)
     cred = session.get(TotpCredential, uid)
@@ -1561,6 +1583,7 @@ def twofa_regenerate_backup_codes(
 ):
     """Genera un juego nuevo de códigos de respaldo (invalida los anteriores).
     Requiere un código TOTP válido del autenticador para autorizar."""
+    ensure_writable_account(token)
     uid = token["uid"]
     _totp_guard(uid)
     cred = session.get(TotpCredential, uid)
@@ -1830,6 +1853,7 @@ def revoke_share(
     token: dict[str, Any] = Depends(require_verified_email),
     session: Session = Depends(get_session),
 ):
+    ensure_writable_account(token)
     session.execute(delete(PortfolioShare).where(
         PortfolioShare.firebase_uid == token["uid"],
         PortfolioShare.portfolio_id == str(portfolio_id),
@@ -1907,6 +1931,7 @@ def delete_alert(
     token: dict[str, Any] = Depends(require_2fa),
     session: Session = Depends(get_session),
 ):
+    ensure_writable_account(token)
     session.execute(delete(UserAlert).where(
         UserAlert.id == alert_id, UserAlert.firebase_uid == token["uid"],
     ))
@@ -1942,6 +1967,7 @@ def mark_notifications_read(
     token: dict[str, Any] = Depends(require_2fa),
     session: Session = Depends(get_session),
 ):
+    ensure_writable_account(token)
     rows = session.execute(
         select(UserNotification).where(
             UserNotification.firebase_uid == token["uid"], UserNotification.read == False,  # noqa: E712
@@ -2189,7 +2215,9 @@ def submit_feedback(
 ):
     """Recibe feedback in-app. Solo exige autenticación Firebase (no 2FA) para que
     cualquier usuario logueado pueda enviarlo sin fricción. Los datos de identidad
-    se toman del registro server-side, no del cliente."""
+    se toman del registro server-side, no del cliente.
+    La cuenta demo es pública: no puede llenar la bandeja de feedback del administrador."""
+    ensure_writable_account(token)
     message = (body.message or "").strip()
     if not message:
         raise HTTPException(status_code=400, detail="El mensaje no puede estar vacío.")
@@ -2291,7 +2319,72 @@ def public_portfolio(request: Request, token: str, session: Session = Depends(ge
     }
 
 
+# ── Sesión de la cuenta demo (custom token) ──────────────────────────────────
+# Antes la demo era un usuario normal de correo/contraseña con la contraseña publicada en el
+# JS del cliente: cualquier visitante podía llamar a Identity Toolkit, cambiarle la contraseña,
+# borrar la cuenta o pedir un reset y tumbar la demo para todos. Ahora el servidor emite un
+# custom token con el claim `demo: true` y la contraseña real es un valor aleatorio que
+# nadie conoce (se rota solo tras emitir el primer token, ver _rotate_demo_password).
+demo_router = APIRouter(prefix="/api/demo", tags=["demo"])
+
+DEMO_LOGIN_EMAIL = "demo@blackportfolio.ai"
+DEMO_READONLY_EMAILS.add(DEMO_LOGIN_EMAIL)
+_demo_state: dict[str, Any] = {"uid": None, "rotated": False}
+
+
+def _demo_firebase_user():
+    """(registro de Firebase de la cuenta demo, ¿se creó ahora?). Si no existe se crea con una
+    contraseña aleatoria que nadie conoce."""
+    try:
+        return firebase_auth.get_user_by_email(DEMO_LOGIN_EMAIL), False
+    except firebase_auth.UserNotFoundError:
+        return firebase_auth.create_user(
+            email=DEMO_LOGIN_EMAIL, password=secrets.token_urlsafe(32),
+            display_name="Demo Investor", email_verified=False,
+        ), True
+
+
+def _rotate_demo_password(uid: str) -> None:
+    """Sustituye la contraseña publicada por una aleatoria, UNA sola vez en la vida de la cuenta
+    (queda marcado con el claim `pwRotated` en Firebase, así un reinicio del servidor no la rota
+    otra vez ni revoca las sesiones demo abiertas), y SOLO después de haber emitido un token con
+    éxito: si la firma fallara, la demo seguiría entrando por contraseña en vez de quedar rota.
+    DEMO_ROTATE_PASSWORD=0 lo desactiva."""
+    if _demo_state["rotated"] or os.environ.get("DEMO_ROTATE_PASSWORD", "1").strip().lower() in ("0", "false", "no", "off"):
+        return
+    try:
+        firebase_auth.update_user(uid, password=secrets.token_urlsafe(32))
+        _demo_state["rotated"] = True
+        firebase_auth.set_custom_user_claims(uid, {"pwRotated": True})
+        logger.info("[demo] contraseña de la cuenta demo rotada (ya no es la publicada).")
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[demo] no se pudo rotar la contraseña de la cuenta demo (%s).", exc_label(exc))
+
+
+@demo_router.post("/session")
+@limiter.limit("10/minute")
+def demo_session(request: Request):
+    """Custom token de Firebase para la cuenta demo. Sin autenticación (es la puerta de entrada),
+    con tope de tasa por IP. El token vive 1 h y la cuenta sigue siendo de solo lectura."""
+    try:
+        initialize_firebase_admin()
+        uid = _demo_state["uid"]
+        if not uid:
+            rec, created = _demo_firebase_user()
+            uid = _demo_state["uid"] = rec.uid
+            # ya rotada antes (claim en Firebase) o recién creada con contraseña aleatoria: no hay nada que rotar
+            if created or (getattr(rec, "custom_claims", None) or {}).get("pwRotated"):
+                _demo_state["rotated"] = True
+        custom = firebase_auth.create_custom_token(uid, {"demo": True})
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[demo] no se pudo emitir el token de la demo (%s).", exc_label(exc))
+        raise HTTPException(status_code=503, detail="La demo no está disponible por ahora. Intenta de nuevo en un momento.")
+    _rotate_demo_password(uid)
+    return {"token": custom.decode() if isinstance(custom, bytes) else custom}
+
+
 def install_persistence(app) -> None:
+    app.include_router(demo_router)
     app.include_router(router)
     app.include_router(twofa_router)
     app.include_router(feedback_router)
