@@ -134,7 +134,7 @@ jobs:
             if [ "$codigo" = "200" ]; then echo "FALLO: prototipo publicado: $ruta (HTTP 200)"; exit 1; fi
           done
           # Y lo que SI usa produccion de esa misma familia tiene que seguir publicado (guardia contra ignorar de mas).
-          for ruta in /landing-v4.css /login-v4.css /legal-v4.css /legal-v4.js /theme-v4.js /main-v4-shell.css                       /assets/landing-v4/guilloche.svg /assets/landing-v4/torre.jpg /assets/finance-loader.html; do
+          for ruta in /landing-v4.css /login-v4.css /legal-v4.css /legal-v4.js /theme-v4.js /main-v4-shell.css                       /assets/landing-v4/guilloche.svg /assets/landing-v4/torre.jpg /assets/finance-loader; do
             codigo=$(curl -s -o /dev/null -w '%{http_code}' "https://portify-6467f.web.app$ruta")
             if [ "$codigo" != "200" ]; then echo "FALLO: recurso de produccion no publicado: $ruta ($codigo)"; exit 1; fi
           done
