@@ -107,10 +107,10 @@
     var items = [];
     if (all.length > 9) {
       var mid = all.slice(4, all.length - 4), sc = 0, sp = 0; mid.forEach(function (x) { sc += x.c; sp += x.pnl; });
-      items = all.slice(0, 4).map(function (x) { return { lab: x.ticker, v: x.c * 100, tip: x.name + ' (' + x.ticker + ')<br>' + F.smoney(x.pnl) + ' · ' + F.pts(x.c * 100) }; });
+      items = all.slice(0, 4).map(function (x) { return { lab: x.ticker, v: x.c * 100, tip: esc(x.name) + ' (' + esc(x.ticker) + ')<br>' + F.smoney(x.pnl) + ' · ' + F.pts(x.c * 100) }; });
       items.push({ lab: S.others, v: sc * 100, tip: S.others + ' (' + mid.length + ')<br>' + F.smoney(sp) + ' · ' + F.pts(sc * 100) });
-      items = items.concat(all.slice(all.length - 4).map(function (x) { return { lab: x.ticker, v: x.c * 100, tip: x.name + ' (' + x.ticker + ')<br>' + F.smoney(x.pnl) + ' · ' + F.pts(x.c * 100) }; }));
-    } else items = all.map(function (x) { return { lab: x.ticker, v: x.c * 100, tip: x.name + ' (' + x.ticker + ')<br>' + F.smoney(x.pnl) + ' · ' + F.pts(x.c * 100) }; });
+      items = items.concat(all.slice(all.length - 4).map(function (x) { return { lab: x.ticker, v: x.c * 100, tip: esc(x.name) + ' (' + esc(x.ticker) + ')<br>' + F.smoney(x.pnl) + ' · ' + F.pts(x.c * 100) }; }));
+    } else items = all.map(function (x) { return { lab: x.ticker, v: x.c * 100, tip: esc(x.name) + ' (' + esc(x.ticker) + ')<br>' + F.smoney(x.pnl) + ' · ' + F.pts(x.c * 100) }; });
     var tot = r.kpis.twr * 100; items.push({ lab: S.total, v: tot, total: true, tip: S.total + '<br>' + FM.pct2(r.kpis.twr) });
     var w = 1456, h = 560, Lm = 90, Rm = 16, Tm = 40, Bm = 44, cum = 0, lo = 0, hi = 0;
     items.forEach(function (it) { if (it.total) { it.a = 0; it.b = it.v; } else { it.a = cum; cum += it.v; it.b = cum; } lo = Math.min(lo, it.a, it.b); hi = Math.max(hi, it.a, it.b); });
@@ -180,7 +180,7 @@
     var r = c.r, S = c.S, rows = (r.markets || []).slice(); if (!rows.length) return null;
     var list = [{ name: S.yours, r: r.kpis.twr, own: true }].concat(rows), lo = 0, hi = 0; list.forEach(function (m) { lo = Math.min(lo, m.r); hi = Math.max(hi, m.r); }); var span = (hi - lo) || 1, zero = (-lo / span * 100).toFixed(2);
     var out = list.map(function (m, i) {
-      var left = ((Math.min(0, m.r) - lo) / span * 100).toFixed(2), wd = (Math.abs(m.r) / span * 100).toFixed(2), tp = m.own ? S.yours + '<br>' + FM.pct2(m.r) : m.name + '<br>' + nf2.format(m.start) + ' → ' + nf2.format(m.end) + (m.ccy ? ' ' + m.ccy : '') + '<br>' + FM.pct2(m.r);
+      var left = ((Math.min(0, m.r) - lo) / span * 100).toFixed(2), wd = (Math.abs(m.r) / span * 100).toFixed(2), tp = m.own ? S.yours + '<br>' + FM.pct2(m.r) : esc(m.name) + '<br>' + nf2.format(m.start) + ' → ' + nf2.format(m.end) + (m.ccy ? ' ' + esc(m.ccy) : '') + '<br>' + FM.pct2(m.r);
       return '<div class="crk-mk' + (m.own ? ' is-own' : '') + '" tabindex="0" data-tip="' + esc(tp) + '"><span class="crk-mk-n">' + esc(m.name) + '</span><div class="crk-mk-t"><i class="crk-mk-z" style="left:' + zero + '%"></i><i class="crk-mk-b ' + (m.r >= 0 ? 'o-l is-up' : 'o-r is-dn') + (m.own ? ' is-own' : '') + '" style="left:' + left + '%;width:' + wd + '%;transition-delay:' + (i * 80) + 'ms"></i></div><span class="crk-mk-v ' + tone(m.r) + '">' + num(m.r, 'pct2') + '</span></div>';
     }).join('');
     return { html: frame(c, S.kMk, S.tMk, '<p class="crk-sub">' + esc(S.mkSub) + '</p><div class="crk-mks">' + out + '</div>') };
@@ -197,7 +197,7 @@
       var a = at(cs, n), b = at(ce, n), wa = a ? a.w : 0, wb = b ? b.w : 0, ha = wa * H2, hb = wb * H2, ta = y1 - ha, tb = y2 - hb, k = 'var(--k' + col[n] + ')';
       if (ha > 0.5 && hb > 0.5) rib += '<path class="crk-rib" d="M' + (x1 + bw) + ' ' + ta.toFixed(1) + 'C' + (x1 + bw + 140) + ' ' + ta.toFixed(1) + ',' + (x2 - 140) + ' ' + tb.toFixed(1) + ',' + x2 + ' ' + tb.toFixed(1) + 'L' + x2 + ' ' + (tb + hb).toFixed(1) + 'C' + (x2 - 140) + ' ' + (tb + hb).toFixed(1) + ',' + (x1 + bw + 140) + ' ' + (ta + ha).toFixed(1) + ',' + (x1 + bw) + ' ' + (ta + ha).toFixed(1) + 'Z" fill="' + k + '"/>';
       [[a, x1, ta, ha, wa, cs, 0], [b, x2, tb, hb, wb, ce, 1]].forEach(function (z) {
-        if (!(z[3] > 0.5)) return; var tp = n + '<br>' + F.money(z[0].value) + ' · ' + FM.p0(z[4]);
+        if (!(z[3] > 0.5)) return; var tp = esc(n) + '<br>' + F.money(z[0].value) + ' · ' + FM.p0(z[4]);
         segs += '<g class="crk-sg" tabindex="0" data-tip="' + esc(tp) + '"><rect class="crk-seg" x="' + z[1] + '" y="' + z[2].toFixed(1) + '" width="' + bw + '" height="' + Math.max(1, z[3] - 2).toFixed(1) + '" rx="6" fill="' + k + '" style="transition-delay:' + (i * 70) + 'ms"/>' +
           (z[3] >= 34 ? '<text class="crk-sgv" x="' + (z[1] + bw / 2) + '" y="' + (z[2] + z[3] / 2 + 7).toFixed(1) + '" text-anchor="middle">' + FM.p0(z[4]) + '</text>' : '') + '</g>';
       });

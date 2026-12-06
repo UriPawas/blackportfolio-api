@@ -3620,12 +3620,13 @@
   <script src="assets/qrcode.min.js"></script>
   <script src="assets/qr-shim.js"></script>
   <script src="assets/world-map-path.js?v=2"></script>
-  <script src="auth.js?v=16"></script>
-  <script src="https://unpkg.com/lightweight-charts@4.1.1/dist/lightweight-charts.standalone.production.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
-  <script src="main.js?v=51"></script>
-  <script src="markowitz.js?v=5"></script>
-  <script src="analyzer.js?v=3"></script>
+  <script src="auth.js?v=17"></script>
+  <script src="https://unpkg.com/lightweight-charts@4.1.1/dist/lightweight-charts.standalone.production.js" integrity="sha256-xrHxytCrANxuNm05X6WVFpb0np8kc8wjIR5YLI3A+sM=" crossorigin="anonymous"></script>
+  <!-- chart.umd.js (no .min): jsDelivr genera el .min al vuelo y su contenido no es estable; el archivo del paquete sí, y lleva SRI -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.js" integrity="sha256-bnCMssK0FgTbH13sAXJIVuxTrIZ4maHk4s+48Kzmvtk=" crossorigin="anonymous"></script>
+  <script src="main.js?v=52"></script>
+  <script src="markowitz.js?v=6"></script>
+  <script src="analyzer.js?v=4"></script>
   <script src="topdown.js?v=4"></script>
 </body>
 </html>

@@ -18,14 +18,33 @@ service cloud.firestore {
       allow write: if false;
     }
 
-    // Hub (centro de inversión): el usuario lee y escribe solo el suyo
+    // La cuenta demo es pública (la usa cualquier visitante): puede LEER su estado pero no escribirlo.
+    // Sin esto cualquiera vandalizaba las watchlists y los análisis que ve el siguiente visitante e
+    // inyectaba texto que otros usuarios del cliente clásico pintaban. Se reconoce por el claim `demo`
+    // (lo pone el servidor en POST /api/demo/session) o por el correo.
+    function esDemo() {
+      return request.auth.token.get('demo', false) == true
+        || request.auth.token.get('email', '') == 'demo@blackportfolio.ai';
+    }
+
+    // Escribir exige además correo verificado, como el resto de la app (el backend ya lo pide).
+    function puedeEscribirSuEstado(userId) {
+      return request.auth != null
+        && request.auth.uid == userId
+        && !esDemo()
+        && request.auth.token.email_verified == true;
+    }
+
+    // Hub (centro de inversión): el usuario lee el suyo y, si no es la demo y verificó su correo, lo escribe
     match /hubState/{userId} {
-      allow read, write: if request.auth != null && request.auth.uid == userId;
+      allow read: if request.auth != null && request.auth.uid == userId;
+      allow write: if puedeEscribirSuEstado(userId);
     }
 
     // Analizador de activos: estado persistido (tickers + supuestos) del propio usuario
     match /analyzerState/{userId} {
-      allow read, write: if request.auth != null && request.auth.uid == userId;
+      allow read: if request.auth != null && request.auth.uid == userId;
+      allow write: if puedeEscribirSuEstado(userId);
     }
 
     // Perfil de usuario (heredado). Antes el propio usuario podía crear el documento con

@@ -464,7 +464,9 @@
     busy(btn, true);
     R.send(path, 'POST', body).then(function (r) {
       var url = r.json && r.json.url;
-      if (r.status === 200 && typeof url === 'string' && /^https:\/\/[a-z0-9.-]*stripe\.com\//i.test(url)) { location.href = url; return; }
+      /* hostname EXACTO: la regex anterior (`[a-z0-9.-]*stripe.com`) aceptaba https://evilstripe.com/ */
+      var su = ''; try { var pu = new URL(String(url || '')); if (pu.protocol === 'https:' && (pu.hostname === 'checkout.stripe.com' || pu.hostname === 'billing.stripe.com')) su = pu.href; } catch (e) { }
+      if (r.status === 200 && su) { location.href = su; return; }
       busy(btn, false); toast(billErr(r)); live(billErr(r));
     }, function () { busy(btn, false); toast('Sin conexión. Inténtalo de nuevo.'); });
   }

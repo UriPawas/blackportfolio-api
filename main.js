@@ -868,8 +868,8 @@ function renderBanxicoBondInfo(data) {
 
   return `
     <div class="company-info-header">
-      <div class="company-title-row"><h2>${data.description}</h2></div>
-      <div class="bond-isin-badge" style="background:${color}20;color:${color};border-color:${color}40">${data.type}</div>
+      <div class="company-title-row"><h2>${escHtml(data.description)}</h2></div>
+      <div class="bond-isin-badge" style="background:${color}20;color:${color};border-color:${color}40">${escHtml(data.type)}</div>
     </div>
     <div class="bond-row">
       <span class="bond-label">ISIN</span>
@@ -1020,16 +1020,16 @@ function renderSuggestions(suggestions) {
   tickerSuggestions.innerHTML = suggestions
     .map(
       (item) => `
-        <button class="ticker-suggestion-item" type="button" data-symbol="${item.symbol}"${item.type === "BOND" ? ` data-isin="${item.symbol}"` : ""}>
+        <button class="ticker-suggestion-item" type="button" data-symbol="${escHtml(item.symbol)}"${item.type === "BOND" ? ` data-isin="${escHtml(item.symbol)}"` : ""}>
           <div class="ticker-logo-wrap">
-            <div class="ticker-logo-fallback">${item.symbol.slice(0, 2)}</div>
-            <img class="ticker-logo" alt="" data-logo-symbol="${item.symbol}">
+            <div class="ticker-logo-fallback">${escHtml(item.symbol.slice(0, 2))}</div>
+            <img class="ticker-logo" alt="" data-logo-symbol="${escHtml(item.symbol)}">
           </div>
           <div class="ticker-info">
-            <div class="ticker-symbol">${item.symbol}${item.type === "BOND" ? ' <span class="bond-badge">BONO</span>' : ""}</div>
-            <div class="ticker-name">${item.name}</div>
+            <div class="ticker-symbol">${escHtml(item.symbol)}${item.type === "BOND" ? ' <span class="bond-badge">BONO</span>' : ""}</div>
+            <div class="ticker-name">${escHtml(item.name)}</div>
           </div>
-          <div class="ticker-exchange">${item.exchange}</div>
+          <div class="ticker-exchange">${escHtml(item.exchange)}</div>
         </button>
       `
     )
@@ -1139,7 +1139,7 @@ async function loadTickerNews(symbol) {
   section.classList.remove("hidden");
 
   const showEmpty = (msg) => {
-    list.innerHTML = `<p class="ticker-news-empty">${msg}</p>`;
+    list.innerHTML = `<p class="ticker-news-empty">${escHtml(msg)}</p>`;
   };
 
   try {
@@ -1151,12 +1151,14 @@ async function loadTickerNews(symbol) {
     news.forEach(item => {
       const card = document.createElement("a");
       card.className = "news-card";
-      card.href = item.article_url || "#";
+      // Titular, fuente y enlaces vienen de un tercero (RapidAPI): solo http(s) en href/src, texto escapado.
+      card.href = safeHttpUrl(item.article_url) || "#";
       card.target = "_blank";
       card.rel = "noopener noreferrer";
 
-      const img = item.article_photo_url
-        ? `<img class="news-thumb" src="${item.article_photo_url}" alt="" loading="lazy" onerror="this.style.display='none'">`
+      const photoUrl = safeHttpUrl(item.article_photo_url);
+      const img = photoUrl
+        ? `<img class="news-thumb" src="${escHtml(photoUrl)}" alt="" loading="lazy" onerror="this.style.display='none'">`
         : "";
       const time = item.post_time_utc
         ? `<span class="news-time">${new Date(item.post_time_utc).toLocaleDateString("es-MX", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}</span>`
@@ -1165,8 +1167,8 @@ async function loadTickerNews(symbol) {
       card.innerHTML = `
         ${img}
         <div class="news-body">
-          <span class="news-source">${item.source || ""}</span>
-          <p class="news-headline">${item.article_title || ""}</p>
+          <span class="news-source">${escHtml(item.source || "")}</span>
+          <p class="news-headline">${escHtml(item.article_title || "")}</p>
           ${time}
         </div>`;
       list.appendChild(card);
@@ -4548,8 +4550,9 @@ function extractDomain(website) {
 
 function logoImgHtml(domain) {
   if (!domain) return "";
-  const primary = `https://logo.clearbit.com/${domain}?size=64`;
-  const fallback = `https://www.google.com/s2/favicons?domain=${domain}&sz=128`;
+  // El hostname de `new URL()` admite comillas y paréntesis: se escapa para que no cierre el atributo.
+  const primary = escHtml(`https://logo.clearbit.com/${encodeURIComponent(domain)}?size=64`);
+  const fallback = escHtml(`https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=128`);
   return `<img class="company-logo" src="${primary}" data-fb="${fallback}" onerror="var f=this.getAttribute('data-fb');if(f){this.removeAttribute('data-fb');this.src=f;}else{this.style.display='none';}" alt="">`;
 }
 
@@ -4630,27 +4633,28 @@ async function loadCompanyInfo(symbol) {
       ? extractDomain(data.website)
       : (isFund ? getFundFamilyDomain(data.fundFamily) : null);
 
+    const siteHref = safeHttpUrl(data.website);
     content.innerHTML = `
       <div class="company-info-header">
         <div class="company-title-row">
           ${logoImgHtml(domain)}
-          <h2>${data.longName || data.shortName || symbol}</h2>
+          <h2>${escHtml(data.longName || data.shortName || symbol)}</h2>
         </div>
         <div class="company-meta">
-          ${data.exchange ? `<span class="company-meta-tag">${data.exchange}</span>` : ""}
-          ${data.quoteType ? `<span class="company-meta-tag">${data.quoteType}</span>` : ""}
-          ${data.website ? `<span class="company-meta-tag"><a href="${data.website}" target="_blank" rel="noopener" style="color:inherit;text-decoration:none;">${data.website.replace(/^https?:\/\//, "")}</a></span>` : ""}
+          ${data.exchange ? `<span class="company-meta-tag">${escHtml(data.exchange)}</span>` : ""}
+          ${data.quoteType ? `<span class="company-meta-tag">${escHtml(data.quoteType)}</span>` : ""}
+          ${siteHref ? `<span class="company-meta-tag"><a href="${escHtml(siteHref)}" target="_blank" rel="noopener noreferrer" style="color:inherit;text-decoration:none;">${escHtml(siteHref.replace(/^https?:\/\//, ""))}</a></span>` : ""}
         </div>
       </div>
       ${description ? `
       <div class="company-description">
-        <p>${description}</p>
+        <p>${escHtml(description)}</p>
       </div>` : ""}
       <div class="company-stats-grid">
         ${stats.map(s => `
           <div class="company-stat-card">
-            <span class="company-stat-label">${s.label}</span>
-            <span class="company-stat-value${s.cls ? " " + s.cls : ""}">${s.value}</span>
+            <span class="company-stat-label">${escHtml(s.label)}</span>
+            <span class="company-stat-value${s.cls ? " " + escHtml(s.cls) : ""}">${escHtml(s.value)}</span>
           </div>`).join("")}
       </div>
       ${isFund ? `
@@ -5437,7 +5441,7 @@ function renderEtfHoldingsChart(holdings) {
       const wrapRect = wrap.getBoundingClientRect();
       tooltip.style.left = (e.clientX - wrapRect.left + 14) + "px";
       tooltip.style.top = (e.clientY - wrapRect.top - 40) + "px";
-      tooltip.innerHTML = `<strong>${h.symbol}</strong> — ${h.name}<br><span style="color:#6f86ff">${pct}%</span>`;
+      tooltip.innerHTML = `<strong>${escHtml(h.symbol)}</strong> — ${escHtml(h.name)}<br><span style="color:#6f86ff">${pct}%</span>`;
     } else {
       tooltip.style.display = "none";
     }
@@ -5571,6 +5575,16 @@ const PRICE_CACHE_KEY = "blackportfolio-price-cache-v2";
 const _HTML_ESCAPES = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
 function escHtml(value) {
   return String(value == null ? "" : value).replace(/[&<>"']/g, (c) => _HTML_ESCAPES[c]);
+}
+
+// URL externa que viene de un tercero (Yahoo, RapidAPI, el sitio de una emisora) y va a un href:
+// solo http(s). Un `javascript:` o `data:` en un href ejecuta código al hacer clic, y escapar
+// comillas no lo impide. Devuelve la URL normalizada o "" si no es segura.
+function safeHttpUrl(value) {
+  try {
+    const u = new URL(String(value == null ? "" : value).trim());
+    return u.protocol === "https:" || u.protocol === "http:" ? u.href : "";
+  } catch { return ""; }
 }
 
 // Campos de texto libre y su tope de longitud. El tope evita que un nombre de
@@ -7179,6 +7193,9 @@ async function exportPortfolioDeck(startStr, endStr, tone) {
     const blob = new Blob([built.html], { type: "text/html;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const win = window.open(url, "_blank");
+    // El documento blob: hereda el origen de la app. `noopener` haría que open() devolviera null
+    // aunque haya abierto la ventana (y caería a la descarga), así que se corta el vínculo a mano.
+    if (win) { try { win.opener = null; } catch (_) {} }
     if (!win) {
       // Bloqueada por el navegador: se ofrece como descarga en su lugar.
       const safeName = (portfolio.name || "portafolio").replace(/[^\wáéíóúñÁÉÍÓÚÑ-]+/g, "_");
@@ -8524,7 +8541,7 @@ function renderPortfolioCards() {
       retHtml = `<em class="${up ? "return-pos" : "return-neg"}">${up ? "+" : ""}${snap.returnPct.toFixed(2)}%</em>`;
     }
     return `
-      <button class="portfolio-card" type="button" data-portfolio-id="${p.id}">
+      <button class="portfolio-card" type="button" data-portfolio-id="${escHtml(p.id)}">
         <div class="portfolio-card-header">
           <h3>${escHtml(p.name)}</h3>
           <span role="button" class="portfolio-card-delete" data-delete-id="${escHtml(p.id)}" data-delete-name="${escHtml(p.name)}" title="Eliminar portafolio" tabindex="0">
@@ -12096,7 +12113,7 @@ function initNotifications() {
 // ── Alertas de precio (#5) ─────────────────────────────────────────────────
 function _alertLabel(a) {
   const cond = a.kind === "price_above" ? "≥" : "≤";
-  return `${a.symbol} ${cond} ${Number(a.threshold).toLocaleString("es-MX")}`;
+  return `${escHtml(a.symbol)} ${cond} ${Number(a.threshold).toLocaleString("es-MX")}`;
 }
 
 async function refreshAlerts() {
@@ -12112,7 +12129,7 @@ async function refreshAlerts() {
           <span class="alert-item-label">${_alertLabel(a)}</span>
           <span class="alert-item-status">${a.active ? "Activa" : "Disparada · " + _timeAgo(a.triggeredAt)}</span>
         </div>
-        <button class="alert-del-btn" type="button" data-alert-id="${a.id}" aria-label="Eliminar alerta">✕</button>
+        <button class="alert-del-btn" type="button" data-alert-id="${escHtml(a.id)}" aria-label="Eliminar alerta">✕</button>
       </div>`).join("");
     if (empty) empty.style.display = alerts.length ? "none" : "";
     list.querySelectorAll(".alert-del-btn").forEach((btn) => {
@@ -12625,12 +12642,12 @@ function initializeTrackerModule() {
         const items = (payload.quotes ?? []).filter((q) => q.symbol && q.isYahooFinance).slice(0, 8);
         if (!items.length) { posTickerSugg.innerHTML = ""; posTickerSugg.classList.add("hidden"); return; }
         posTickerSugg.innerHTML = items.map((item) => `
-          <button class="ticker-suggestion-item" type="button" data-symbol="${item.symbol}">
+          <button class="ticker-suggestion-item" type="button" data-symbol="${escHtml(item.symbol)}">
             <div>
-              <div class="ticker-symbol">${item.symbol}</div>
-              <div class="ticker-name">${item.longname || item.shortname || "Activo sin nombre"}</div>
+              <div class="ticker-symbol">${escHtml(item.symbol)}</div>
+              <div class="ticker-name">${escHtml(item.longname || item.shortname || "Activo sin nombre")}</div>
             </div>
-            <div class="ticker-exchange">${item.exchDisp || item.exchange || "Mercado"}</div>
+            <div class="ticker-exchange">${escHtml(item.exchDisp || item.exchange || "Mercado")}</div>
           </button>
         `).join("");
         posTickerSugg.classList.remove("hidden");
@@ -17048,7 +17065,7 @@ function buildPerfInfoContent(metric) {
     const hasBenchmark = d.beta !== null;
     const assetRows = d.assetBetas.map((a) =>
       `<tr>
-        <td>${a.ticker}</td>
+        <td>${escHtml(a.ticker)}</td>
         <td>${(a.weight * 100).toFixed(2)}%</td>
         <td>${a.beta !== null ? a.beta.toFixed(4) : "—"}</td>
         <td>${a.contribution !== null ? a.contribution.toFixed(4) : "—"}</td>
@@ -17787,7 +17804,8 @@ function _bpWireBackupActions(codes, copyBtn, downloadBtn) {
     try {
       const db = window.BlackPortfolioAuth?.db;
       const session = window.BlackPortfolioAuth?.getSession();
-      if (!db || !session?.id || session.id === "anonymous") return;
+      // La cuenta demo es pública y las reglas de Firestore le niegan la escritura: ni se intenta.
+      if (!db || !session?.id || session.id === "anonymous" || session.isDemo) return;
       await db.collection("hubState").doc(session.id).set({
         data: s,
         updatedAt: firebase.firestore.FieldValue.serverTimestamp()
@@ -18172,14 +18190,14 @@ function mkBtn(html, title, danger) {
     function showSuggestions(items) {
       if (!items.length) { hideSuggestions(); return; }
       suggestionsEl.innerHTML = items.map(item => `
-        <button type="button" data-symbol="${item.symbol}" data-name="${item.name.replace(/"/g,'&quot;')}"
+        <button type="button" data-symbol="${escHtml(item.symbol)}" data-name="${escHtml(item.name)}"
           style="width:100%;display:flex;align-items:center;gap:8px;text-align:left;padding:6px 10px;border-radius:8px;background:transparent;border:none;color:inherit;cursor:pointer;font-size:11px;">
-          <div style="flex:0 0 auto;width:24px;height:24px;border-radius:50%;background:rgba(111,134,255,0.2);display:flex;align-items:center;justify-content:center;font-size:9px;font-weight:700;color:#6f86ff;">${item.symbol.slice(0,2)}</div>
+          <div style="flex:0 0 auto;width:24px;height:24px;border-radius:50%;background:rgba(111,134,255,0.2);display:flex;align-items:center;justify-content:center;font-size:9px;font-weight:700;color:#6f86ff;">${escHtml(item.symbol.slice(0,2))}</div>
           <div style="flex:1;min-width:0;">
-            <div style="font-weight:600;color:#fff;">${item.symbol}</div>
-            <div style="color:#9aa3b8;font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${item.name}</div>
+            <div style="font-weight:600;color:#fff;">${escHtml(item.symbol)}</div>
+            <div style="color:#9aa3b8;font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escHtml(item.name)}</div>
           </div>
-          <div style="color:#6f86ff;font-size:10px;flex-shrink:0;">${item.exchange}</div>
+          <div style="color:#6f86ff;font-size:10px;flex-shrink:0;">${escHtml(item.exchange)}</div>
         </button>`).join("");
       suggestionsEl.classList.remove("hidden");
       suggestionsEl.querySelectorAll("button[data-symbol]").forEach(btn => {
@@ -18432,23 +18450,26 @@ function mkBtn(html, title, danger) {
       '^CASE30':'eg',
     };
     function buildLogoHtml(sym, bg, border, initials) {
-      const esc = initials.replace(/'/g, "\\'");
-      const bgEsc = bg.replace(/'/g, "\\'");
+      // Los valores (iniciales del símbolo, colores) van en atributos data-* escapados y el onerror,
+      // fijo, los lee: antes se interpolaban DENTRO del código del onerror y una comilla o `\` en un
+      // símbolo guardado (hubState) rompía el atributo y ejecutaba script.
+      const data = `data-ini="${escHtml(initials)}" data-bg="${escHtml(bg)}" data-bd="${escHtml(border)}"`;
+      const bdAttr = escHtml(border);
       if (sym.startsWith('^')) {
         const cc = INDEX_FLAGS[sym];
         if (cc) {
-          return `<div class="hw-wl-logo hw-wl-logo--flag" style="border-color:${border}">` +
-            `<img src="https://flagcdn.com/w40/${cc}.png" alt="" ` +
-            `onerror="this.parentElement.className='hw-wl-logo';this.parentElement.style.background='${bgEsc}';this.parentElement.style.borderColor='${border}';this.parentElement.textContent='${esc}'">` +
+          return `<div class="hw-wl-logo hw-wl-logo--flag" style="border-color:${bdAttr}">` +
+            `<img src="https://flagcdn.com/w40/${escHtml(cc)}.png" alt="" ${data} ` +
+            `onerror="var p=this.parentElement;p.className='hw-wl-logo';p.style.background=this.dataset.bg;p.style.borderColor=this.dataset.bd;p.textContent=this.dataset.ini">` +
             `</div>`;
         }
       } else {
-        return `<div class="hw-wl-logo hw-wl-logo--img" style="border-color:${border}">` +
-          `<img src="${API_BASE_URL}/logo/${encodeURIComponent(sym)}" alt="" loading="lazy" ` +
-          `onerror="this.parentElement.className='hw-wl-logo';this.parentElement.style.background='${bgEsc}';this.parentElement.style.borderColor='${border}';this.parentElement.style.padding='';this.parentElement.textContent='${esc}'">` +
+        return `<div class="hw-wl-logo hw-wl-logo--img" style="border-color:${bdAttr}">` +
+          `<img src="${API_BASE_URL}/logo/${encodeURIComponent(sym)}" alt="" loading="lazy" ${data} ` +
+          `onerror="var p=this.parentElement;p.className='hw-wl-logo';p.style.background=this.dataset.bg;p.style.borderColor=this.dataset.bd;p.style.padding='';p.textContent=this.dataset.ini">` +
           `</div>`;
       }
-      return `<div class="hw-wl-logo" style="background:${bg};border-color:${border}">${initials}</div>`;
+      return `<div class="hw-wl-logo" style="background:${escHtml(bg)};border-color:${bdAttr}">${escHtml(initials)}</div>`;
     }
     function fmtPrice(p) {
       if (p == null) return "—";
@@ -18488,14 +18509,14 @@ function mkBtn(html, title, danger) {
     function showSuggestions(items) {
       if (!items.length) { hideSuggestions(); return; }
       suggestionsEl.innerHTML = items.map(item => `
-        <button type="button" data-symbol="${item.symbol}" data-name="${item.name.replace(/"/g, '&quot;')}"
+        <button type="button" data-symbol="${escHtml(item.symbol)}" data-name="${escHtml(item.name)}"
           style="width:100%;display:flex;align-items:center;gap:8px;text-align:left;padding:6px 10px;border-radius:8px;background:transparent;border:none;color:inherit;cursor:pointer;font-size:11px;">
-          <div style="flex:0 0 auto;width:24px;height:24px;border-radius:50%;background:rgba(111,134,255,0.2);display:flex;align-items:center;justify-content:center;font-size:9px;font-weight:700;color:#6f86ff;">${item.symbol.slice(0, 2)}</div>
+          <div style="flex:0 0 auto;width:24px;height:24px;border-radius:50%;background:rgba(111,134,255,0.2);display:flex;align-items:center;justify-content:center;font-size:9px;font-weight:700;color:#6f86ff;">${escHtml(item.symbol.slice(0, 2))}</div>
           <div style="flex:1;min-width:0;">
-            <div style="font-weight:600;color:#fff;">${item.symbol}</div>
-            <div style="color:#9aa3b8;font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${item.name}</div>
+            <div style="font-weight:600;color:#fff;">${escHtml(item.symbol)}</div>
+            <div style="color:#9aa3b8;font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escHtml(item.name)}</div>
           </div>
-          <div style="color:#6f86ff;font-size:10px;flex-shrink:0;">${item.exchange}</div>
+          <div style="color:#6f86ff;font-size:10px;flex-shrink:0;">${escHtml(item.exchange)}</div>
         </button>`).join("");
       suggestionsEl.classList.remove("hidden");
       suggestionsEl.querySelectorAll("button[data-symbol]").forEach(btn => {
@@ -18628,8 +18649,8 @@ function mkBtn(html, title, danger) {
 
         let html = buildLogoHtml(sym, bg, border, initials) + `
           <div class="hw-wl-info">
-            <span class="hw-wl-sym">${sym}</span>
-            ${c.name ? `<span class="hw-wl-name">${c.name}</span>` : ""}
+            <span class="hw-wl-sym">${escHtml(sym)}</span>
+            ${c.name ? `<span class="hw-wl-name">${escHtml(c.name)}</span>` : ""}
           </div>`;
 
         if (cols.ytd) {
@@ -20254,7 +20275,7 @@ function mkBtn(html, title, danger) {
     function populateSelector() {
       const portfolios = getPortfolios();
       sel.innerHTML = portfolios.length
-        ? portfolios.map(p => `<option value="${p.id}">${p.name}</option>`).join("")
+        ? portfolios.map(p => `<option value="${escHtml(p.id)}">${escHtml(p.name)}</option>`).join("")
         : `<option value="">Sin portafolios</option>`;
       if (widget.config.portfolioId && portfolios.find(p => p.id === widget.config.portfolioId)) {
         sel.value = widget.config.portfolioId;
@@ -20367,7 +20388,7 @@ function mkBtn(html, title, danger) {
       grid.innerHTML = segs
         .filter(s => s.pct >= SMALL_THRESHOLD)
         .map(s => `<div class="hw-pb-grid-item">
-          <span class="hw-pb-grid-ticker">${s.ticker}</span>
+          <span class="hw-pb-grid-ticker">${escHtml(s.ticker)}</span>
           <span class="hw-pb-grid-pct" style="color:${s.color}">${(s.pct * 100).toFixed(1)}%</span>
         </div>`).join("");
     }
@@ -20789,7 +20810,10 @@ function mkBtn(html, title, danger) {
       };
       throw new Error(MENSAJES[body.detail] || body.detail || "No se pudo abrir Stripe.");
     }
-    window.location.href = body.url;
+    // Solo se navega a Stripe: la URL llega por red y un host ajeno (o `javascript:`) sería una redirección abierta.
+    const stripeUrl = (() => { try { const u = new URL(String(body.url || "")); return u.protocol === "https:" && (u.hostname === "checkout.stripe.com" || u.hostname === "billing.stripe.com") ? u.href : ""; } catch { return ""; } })();
+    if (!stripeUrl) throw new Error("No se pudo abrir Stripe. Intenta de nuevo.");
+    window.location.href = stripeUrl;
   }
 
   function renderPlanBilling(session) {

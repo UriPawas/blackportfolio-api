@@ -42,6 +42,15 @@ const AnalyzerModule = (() => {
   const $  = id  => document.getElementById(id);
   const $q = sel => document.querySelector(sel);
 
+  // Escape HTML para todo dato que viene de fuera (Yahoo, RapidAPI) o del estado guardado (hubState/
+  // analyzerState) y se interpola en innerHTML. `escH` se usa en TEXTO y en ATRIBUTOS entre comillas.
+  const escH = v => String(v == null ? "" : v)
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+  // Solo http(s): un `javascript:` en un href ejecuta código al hacer clic aunque se escapen las comillas.
+  const safeUrl = v => { try { const u = new URL(String(v == null ? "" : v).trim()); return u.protocol === "https:" || u.protocol === "http:" ? u.href : ""; } catch { return ""; } };
+  // Mismo patrón que el backend (/api/quant): letras, dígitos y . - ^ = _
+  const SYMBOL_RE = /^[A-Z0-9.\-^=_]{1,20}$/;
+
   // ── API ─────────────────────────────────────────────────────
   async function apiFetch(path) {
     const r = await bpAuthFetch(`${API}${path}`);
@@ -737,12 +746,12 @@ const AnalyzerModule = (() => {
       const cap    = fmtBig(n(info.marketCap, 0));
 
       return `<div class="anlz-asset-card" style="--ac:${color}">
-        <button class="anlz-asset-rm" data-sym="${a.symbol}" title="Quitar">✕</button>
-        <div class="anlz-asset-sym">${a.symbol}</div>
-        <div class="anlz-asset-name">${name}</div>
+        <button class="anlz-asset-rm" data-sym="${escH(a.symbol)}" title="Quitar">✕</button>
+        <div class="anlz-asset-sym">${escH(a.symbol)}</div>
+        <div class="anlz-asset-name">${escH(name)}</div>
         <div class="anlz-asset-price">${price > 0 ? "$" + fmt(price) : "—"}</div>
         <div class="anlz-asset-chg ${chg >= 0 ? "pos" : "neg"}">${chg >= 0 ? "▲" : "▼"} ${Math.abs(chg).toFixed(2)}%</div>
-        <div class="anlz-asset-meta">${sector ? sector + " · " : ""}Cap: ${cap}</div>
+        <div class="anlz-asset-meta">${sector ? escH(sector) + " · " : ""}Cap: ${cap}</div>
       </div>`;
     }).join("");
 
@@ -762,7 +771,7 @@ const AnalyzerModule = (() => {
 
       if (!dcf || dcf.error) {
         return `<div class="anlz-dcf-card" style="--ac:${color}">
-          <div class="anlz-dcf-sym">${symbol}</div>
+          <div class="anlz-dcf-sym">${escH(symbol)}</div>
           <div class="anlz-dcf-err">${dcf?.error || "Sin datos"}</div>
         </div>`;
       }
@@ -773,7 +782,7 @@ const AnalyzerModule = (() => {
       const mSafeC = mSafe >= 0 ? "pos" : "neg";
 
       return `<div class="anlz-dcf-card" style="--ac:${color}">
-        <div class="anlz-dcf-sym">${symbol}</div>
+        <div class="anlz-dcf-sym">${escH(symbol)}</div>
         <div class="anlz-dcf-row">
           <div class="anlz-dcf-block">
             <span>Valor intrínseco</span>
@@ -887,7 +896,7 @@ const AnalyzerModule = (() => {
 
       if (!mc) {
         return `<div class="anlz-mc-card" style="--ac:${color}">
-          <div class="anlz-mc-sym">${symbol}</div>
+          <div class="anlz-mc-sym">${escH(symbol)}</div>
           <div class="anlz-dcf-err">Datos históricos insuficientes</div>
         </div>`;
       }
@@ -897,7 +906,7 @@ const AnalyzerModule = (() => {
       const skewLabel = skew > 0.02 ? "Sesgo positivo" : skew < -0.02 ? "Sesgo negativo" : "Distribución simétrica";
 
       return `<div class="anlz-mc-card" style="--ac:${color}">
-        <div class="anlz-mc-sym">${symbol}</div>
+        <div class="anlz-mc-sym">${escH(symbol)}</div>
         <div class="anlz-mc-prob ${probC}">${pct(mc.upsideProb, 1)}<span>prob. de subida</span></div>
         <div class="anlz-mc-pcts">
           <div class="anlz-mc-pct"><span>P10</span><strong>$${fmt(mc.p10)}</strong></div>
@@ -1009,7 +1018,7 @@ const AnalyzerModule = (() => {
       }).join("");
 
       return `<div class="anlz-sens-card" style="--ac:${color}">
-        <div class="anlz-sens-sym">${a.symbol} <span class="anlz-sens-cur">Precio actual $${fmt(s.curPrice)}</span></div>
+        <div class="anlz-sens-sym">${escH(a.symbol)} <span class="anlz-sens-cur">Precio actual $${fmt(s.curPrice)}</span></div>
         <div class="anlz-sens-scroll">
           <table class="anlz-sens-table">
             <thead><tr><th class="sens-corner">WACC \\ g</th>${head}</tr></thead>
@@ -1097,7 +1106,7 @@ const AnalyzerModule = (() => {
 
     const headerRow = `<div class="cmp-row cmp-header">
       <div class="cmp-cell cmp-metric-cell">Métrica</div>
-      ${assets.map((a, i) => `<div class="cmp-cell" style="color:${ASSET_COLORS[i]};font-weight:600">${a.symbol}</div>`).join("")}
+      ${assets.map((a, i) => `<div class="cmp-cell" style="color:${ASSET_COLORS[i]};font-weight:600">${escH(a.symbol)}</div>`).join("")}
     </div>`;
 
     const dataRows = metrics.map(m => {
@@ -1142,7 +1151,7 @@ const AnalyzerModule = (() => {
 
       if (!t && !an) {
         return `<div class="anlz-at-card" style="--ac:${color}">
-          <div class="anlz-at-sym">${a.symbol}</div>
+          <div class="anlz-at-sym">${escH(a.symbol)}</div>
           <div class="anlz-dcf-err">Sin datos técnicos ni de analistas</div>
         </div>`;
       }
@@ -1200,7 +1209,7 @@ const AnalyzerModule = (() => {
       }
 
       return `<div class="anlz-at-card" style="--ac:${color}">
-        <div class="anlz-at-sym">${a.symbol}</div>
+        <div class="anlz-at-sym">${escH(a.symbol)}</div>
         <div class="anlz-at-label">Consenso de analistas</div>
         ${analystHtml}
         <div class="anlz-at-label">Análisis técnico</div>
@@ -1240,8 +1249,8 @@ const AnalyzerModule = (() => {
       return `<div class="anlz-decision-item" style="--ac:${color}">
         <div class="anlz-dec-top">
           <div>
-            <div class="anlz-dec-sym">${symbol}</div>
-            <div class="anlz-dec-name">${name}</div>
+            <div class="anlz-dec-sym">${escH(symbol)}</div>
+            <div class="anlz-dec-name">${escH(name)}</div>
           </div>
           <div class="anlz-rec-badge" style="color:${rec.color};border-color:${rec.color}30;background:${rec.color}10">
             <span>${rec.icon}</span> ${rec.label}
@@ -1273,10 +1282,10 @@ const AnalyzerModule = (() => {
     if (!list.length) { box.classList.add("hidden"); return; }
 
     box.innerHTML = list.map(s =>
-      `<div class="anlz-sugg-item" data-sym="${s.symbol}">
-        <span class="anlz-sugg-sym">${s.symbol}</span>
-        <span class="anlz-sugg-name">${s.shortname || s.longname || ""}</span>
-        <span class="anlz-sugg-type">${s.quoteType || ""}</span>
+      `<div class="anlz-sugg-item" data-sym="${escH(s.symbol)}">
+        <span class="anlz-sugg-sym">${escH(s.symbol)}</span>
+        <span class="anlz-sugg-name">${escH(s.shortname || s.longname || "")}</span>
+        <span class="anlz-sugg-type">${escH(s.quoteType || "")}</span>
       </div>`
     ).join("");
     box.classList.remove("hidden");
@@ -1305,6 +1314,7 @@ const AnalyzerModule = (() => {
   function addAsset(symbol) {
     const sym = symbol.trim().toUpperCase();
     if (!sym) return;
+    if (!SYMBOL_RE.test(sym)) { toast("Símbolo no válido"); return; }
     $("analyzerInput").value = "";
     $("analyzerSuggestions").classList.add("hidden");
 
@@ -1468,7 +1478,7 @@ const AnalyzerModule = (() => {
     try {
       const db = window.BlackPortfolioAuth?.db;
       const session = window.BlackPortfolioAuth?.getSession?.();
-      if (db && session?.id && session.id !== "anonymous") {
+      if (db && session?.id && session.id !== "anonymous" && !session.isDemo) {  // la demo (pública) no escribe en Firestore
         db.collection("analyzerState").doc(session.id).set({
           data: state,
           updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
@@ -1491,9 +1501,13 @@ const AnalyzerModule = (() => {
 
     if (!state || !Array.isArray(state.symbols) || !state.symbols.length) return;
 
-    assets = state.symbols.slice(0, MAX_ASSETS).map(s => ({
-      symbol: s, info: {}, financials: {}, chart: null, dcf: null, mc: null,
-    }));
+    // El estado viene de localStorage / Firestore (analyzerState): se descarta todo símbolo que no tenga forma de ticker.
+    assets = state.symbols
+      .map(s => String(s == null ? "" : s).trim().toUpperCase())
+      .filter(s => SYMBOL_RE.test(s))
+      .slice(0, MAX_ASSETS)
+      .map(s => ({ symbol: s, info: {}, financials: {}, chart: null, dcf: null, mc: null }));
+    if (!assets.length) return;
 
     if (state.assumptions) {
       const a = state.assumptions;
@@ -1740,16 +1754,16 @@ const AnalyzerModule = (() => {
     list.innerHTML = allArticles.slice(0, 9).map(n => {
       const headline = n.title || n.headline || "Sin título";
       const source   = n.source?.name || n.publisher || n.source || "";
-      const url      = n.url || n.link || "#";
-      const thumb    = n.urlToImage || n.thumbnail || "";
+      const url      = safeUrl(n.url || n.link) || "#";
+      const thumb    = safeUrl(n.urlToImage || n.thumbnail);
       const ts       = n.publishedAt || n.published || n.providerPublishTime;
       const timeStr  = ts ? new Date(Number.isFinite(+ts) && ts < 1e12 ? ts * 1000 : ts).toLocaleDateString("es-MX", { month:"short", day:"numeric" }) : "";
-      const chip     = `<span class="anlz-news-ticker-label" style="background:${n._color}22;color:${n._color};border:1px solid ${n._color}44">${n._ticker}</span>`;
-      return `<a class="news-card" href="${url}" target="_blank" rel="noopener noreferrer">
-        ${thumb ? `<img class="news-thumb" src="${thumb}" alt="" loading="lazy" onerror="this.style.display='none'">` : ""}
+      const chip     = `<span class="anlz-news-ticker-label" style="background:${n._color}22;color:${n._color};border:1px solid ${n._color}44">${escH(n._ticker)}</span>`;
+      return `<a class="news-card" href="${escH(url)}" target="_blank" rel="noopener noreferrer">
+        ${thumb ? `<img class="news-thumb" src="${escH(thumb)}" alt="" loading="lazy" onerror="this.style.display='none'">` : ""}
         <div class="news-body">
-          <div class="news-source">${chip}${source}</div>
-          <div class="news-headline">${headline}</div>
+          <div class="news-source">${chip}${escH(source)}</div>
+          <div class="news-headline">${escH(headline)}</div>
           ${timeStr ? `<div class="news-time">${timeStr}</div>` : ""}
         </div>
       </a>`;

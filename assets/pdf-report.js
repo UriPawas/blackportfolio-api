@@ -520,9 +520,10 @@
   /* ── render: iframe → gráficas → paginación → PDF ────────────────────────
      Vive aquí (y no en main.js) para que exista UNA sola implementación: la
      que se verifica es la que corre en producción. Devuelve el blob del PDF.  */
-  function injectScript(doc, src) {
+  function injectScript(doc, src, integrity) {
     return new Promise(function (resolve, reject) {
       var s = doc.createElement('script');
+      if (integrity) { s.integrity = integrity; s.crossOrigin = 'anonymous'; }  /* SRI: el CDN no puede cambiar el archivo sin que el navegador lo rechace */
       // Absoluta: el documento del iframe es about:blank y una ruta relativa no
       // resuelve de forma fiable contra el documento padre.
       s.src = new URL(src, document.baseURI).href;
@@ -575,7 +576,7 @@
       //    reglas de salto y el scale es ENTERO: con reglas de salto html2pdf
       //    mete una hoja en blanco por página, y con scale fraccionario agrega
       //    una página casi vacía al final.
-      await injectScript(idoc, 'https://cdn.jsdelivr.net/npm/html2pdf.js@0.10.2/dist/html2pdf.bundle.min.js');
+      await injectScript(idoc, 'https://cdn.jsdelivr.net/npm/html2pdf.js@0.10.2/dist/html2pdf.bundle.min.js', 'sha256-c7UShp1k0PKCjkNrJLI7fYTyS3Aou6bEnLTRyYgQPaQ=');
       var worker = iwin.html2pdf().set({
         margin: 0,
         image: { type: 'jpeg', quality: o.quality || 0.95 },

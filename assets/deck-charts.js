@@ -25,6 +25,13 @@
 
   /* ── tiny helpers ───────────────────────────────────────────────────────── */
 
+  /* Las etiquetas (tickers, nombres, fechas) las escribe el usuario y entran en tooltips y leyendas
+     que se asignan con innerHTML: se escapan siempre. */
+  function esc(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+
   function svgEl(tag, attrs, parent) {
     var n = document.createElementNS(NS, tag);
     for (var k in attrs) if (attrs[k] != null) n.setAttribute(k, attrs[k]);
@@ -214,9 +221,9 @@
       cl.setAttribute('x1', x); cl.setAttribute('x2', x);
       cc.setAttribute('cx', x); cc.setAttribute('cy', y);
       cross.setAttribute('opacity', 1);
-      var more = (bench[idx] ? '<i>' + (data.benchLabel || 'Benchmark') + ': ' + fmtBy(kind, bench[idx].value) + '</i>' : '')
-        + (extra[idx] ? '<i>' + (data.extraLabel || '') + ': ' + fmtBy(kind, extra[idx].value) + '</i>' : '');
-      showTip('<b>' + series[idx].date + '</b><span>' + fmtBy(kind, series[idx].value) + '</span>' + more, ev.clientX, ev.clientY);
+      var more = (bench[idx] ? '<i>' + esc(data.benchLabel || 'Benchmark') + ': ' + fmtBy(kind, bench[idx].value) + '</i>' : '')
+        + (extra[idx] ? '<i>' + esc(data.extraLabel || '') + ': ' + fmtBy(kind, extra[idx].value) + '</i>' : '');
+      showTip('<b>' + esc(series[idx].date) + '</b><span>' + fmtBy(kind, series[idx].value) + '</span>' + more, ev.clientX, ev.clientY);
     });
     hit.addEventListener('pointerleave', function () { cross.setAttribute('opacity', 0); hideTip(); });
 
@@ -302,7 +309,7 @@
       g.style.cursor = 'pointer';
       g.addEventListener('pointerenter', function (ev) {
         r.style.filter = 'brightness(1.12)';
-        showTip('<b>' + s.label + '</b><span>' + (s.type === 'total' ? fmtBy(kind, s.to) : fmtBy(kind, s.value)) + '</span>' + (s.meta ? '<i>' + s.meta + '</i>' : ''), ev.clientX, ev.clientY);
+        showTip('<b>' + esc(s.label) + '</b><span>' + (s.type === 'total' ? fmtBy(kind, s.to) : fmtBy(kind, s.value)) + '</span>' + (s.meta ? '<i>' + esc(s.meta) + '</i>' : ''), ev.clientX, ev.clientY);
       });
       g.addEventListener('pointerleave', function () { r.style.filter = ''; hideTip(); });
     });
@@ -354,7 +361,7 @@
       g.style.cursor = 'pointer';
       g.addEventListener('pointerenter', function (ev) {
         rect.style.opacity = 1;
-        showTip('<b>' + r.label + '</b><span>' + fmtBy(kind, r.value) + '</span>' + (r.meta ? '<i>' + r.meta + '</i>' : ''), ev.clientX, ev.clientY);
+        showTip('<b>' + esc(r.label) + '</b><span>' + fmtBy(kind, r.value) + '</span>' + (r.meta ? '<i>' + esc(r.meta) + '</i>' : ''), ev.clientX, ev.clientY);
       });
       g.addEventListener('pointerleave', function () { rect.style.opacity = 0.9; hideTip(); });
     });
@@ -408,7 +415,7 @@
       acc += frac;
 
       var li = htmlEl('li', 'donut-item', legend);
-      li.innerHTML = '<i style="background:' + col + '"></i><span class="dl-label">' + s.label + '</span>' +
+      li.innerHTML = '<i style="background:' + col + '"></i><span class="dl-label">' + esc(s.label) + '</span>' +
         '<span class="dl-val">' + (frac * 100).toFixed(1) + '%</span>';
       function on() {
         arc.setAttribute('stroke-width', SW + 8); li.classList.add('is-on');
@@ -612,7 +619,7 @@
           .textContent = (frac * 100).toFixed(1) + '%';
       }
       g.style.cursor = 'pointer';
-      g.addEventListener('pointerenter', function (ev) { r.style.filter = 'brightness(1.12)'; showTip('<b>' + s.label + '</b><span>' + (frac * 100).toFixed(1) + '%</span><i>' + money(s.value) + '</i>', ev.clientX, ev.clientY); });
+      g.addEventListener('pointerenter', function (ev) { r.style.filter = 'brightness(1.12)'; showTip('<b>' + esc(s.label) + '</b><span>' + (frac * 100).toFixed(1) + '%</span><i>' + money(s.value) + '</i>', ev.clientX, ev.clientY); });
       g.addEventListener('pointerleave', function () { r.style.filter = ''; hideTip(); });
       x += w;
     });

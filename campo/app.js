@@ -341,7 +341,7 @@
       ro.innerHTML = '<span>' + tlabel(v, r.i0) + '</span><span><i>A</i>' + nf(r.o) + '</span><span><i>Máx</i>' + nf(r.h) + '</span><span><i>Mín</i>' + nf(r.l) + '</span><span><i>C</i>' + nf(r.c) + '</span>';
     } else {
       var val = v.lv[i]; xN = i / (n - 1); ro.className = 'fi-ro';
-      ro.innerHTML = '<span>' + tlabel(v, v.S0 + Math.round(xN * v.L)) + '</span><span><b>' + nf(val) + ' ' + p.ccy + '</b> · ' + F.pct((val / v.lv[0] - 1) * 100, 1) + '</span>';
+      ro.innerHTML = '<span>' + tlabel(v, v.S0 + Math.round(xN * v.L)) + '</span><span><b>' + nf(val) + ' ' + esc(p.ccy) + '</b> · ' + F.pct((val / v.lv[0] - 1) * 100, 1) + '</span>';
       dot.style.transform = 'translate(' + (xN * W) + 'px,' + (PT + v.ly[i] * (H - PT - PB)) + 'px)';
     }
     box.classList.toggle('cd', cd); xh.style.transform = 'translateX(' + Math.round(xN * W) + 'px)'; box.classList.add('hv'); st.hi = i;

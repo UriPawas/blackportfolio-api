@@ -369,10 +369,10 @@
     if (!box || !items.length) { hideSuggestions(); return; }
     box.innerHTML = items.map(it =>
       `<div class="ticker-suggestion-item"
-            data-symbol="${it.symbol}"
-            data-quote-type="${it.quoteType || ""}"
-            data-name="${(it.name || "").replace(/"/g, "&quot;")}">
-        <strong>${it.symbol}</strong><span>${it.name || ""}</span>
+            data-symbol="${escapeHtmlMkw(it.symbol)}"
+            data-quote-type="${escapeHtmlMkw(it.quoteType || "")}"
+            data-name="${escapeHtmlMkw(it.name || "")}">
+        <strong>${escapeHtmlMkw(it.symbol)}</strong><span>${escapeHtmlMkw(it.name || "")}</span>
       </div>`
     ).join("");
     box.classList.remove("hidden");
@@ -484,12 +484,12 @@
 
     list.innerHTML = mkwAssets.map(a => {
       const shortName = a.name ? String(a.name).split("-")[0].trim().slice(0, 22) : "";
-      return `<div class="mkw-asset-chip"${shortName ? ` title="${a.name.replace(/"/g, "&quot;")}"` : ""}>
-        <span class="mkw-chip-dot" style="background:${a.color}"></span>
-        <span class="mkw-chip-label">${a.ticker}</span>
-        ${shortName ? `<span class="mkw-chip-name">${shortName}</span>` : ''}
+      return `<div class="mkw-asset-chip"${shortName ? ` title="${escapeHtmlMkw(a.name)}"` : ""}>
+        <span class="mkw-chip-dot" style="background:${escapeHtmlMkw(a.color)}"></span>
+        <span class="mkw-chip-label">${escapeHtmlMkw(a.ticker)}</span>
+        ${shortName ? `<span class="mkw-chip-name">${escapeHtmlMkw(shortName)}</span>` : ''}
         ${a.isFi ? '<span class="mkw-chip-fi">RF</span>' : ''}
-        <button class="mkw-chip-remove" data-ticker="${a.ticker}" type="button" aria-label="Quitar ${a.ticker}">×</button>
+        <button class="mkw-chip-remove" data-ticker="${escapeHtmlMkw(a.ticker)}" type="button" aria-label="Quitar ${escapeHtmlMkw(a.ticker)}">×</button>
       </div>`;
     }).join("");
 
@@ -1576,7 +1576,7 @@
 
     tbody.innerHTML = rows.map(r => `
       <tr>
-        <td><span class="mkw-table-dot" style="background:${r.color}"></span>${r.ticker}</td>
+        <td><span class="mkw-table-dot" style="background:${r.color}"></span>${escapeHtmlMkw(r.ticker)}</td>
         <td>${(r.weight * 100).toFixed(2)}%</td>
         <td class="mkw-bar-cell">
           <div class="mkw-weight-bar-bg">
@@ -2194,7 +2194,7 @@
         const pct = n => (n * 100).toFixed(1) + "%";
         const bar = n => `<div style="width:${(n * 100).toFixed(1)}%;background:${color};height:6px;border-radius:3px;opacity:0.8"></div>`;
         return `<tr>
-          <td><span class="mkw-table-dot" style="background:${color}"></span>${s.ticker}</td>
+          <td><span class="mkw-table-dot" style="background:${color}"></span>${escapeHtmlMkw(s.ticker)}</td>
           <td>${pct(s.composite)}<br>${bar(s.composite)}</td>
           <td>${pct(s.momentum)}<br>${bar(s.momentum)}</td>
           <td>${pct(s.lowVol)}<br>${bar(s.lowVol)}</td>

@@ -87,6 +87,21 @@
       .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   }
 
+  /* JSON para incrustar dentro de un <script>: el JSON válido NO es seguro en HTML (un `</script>` en
+     un nombre o ticker cierra la etiqueta y lo que sigue se ejecuta). Se escapan <, >, & y los
+     separadores de línea U+2028/2029 como \uXXXX; JSON.parse y el motor de JS los leen igual. */
+  function jsonForScript(v) {
+    return JSON.stringify(v).replace(new RegExp('[<>&' + String.fromCharCode(0x2028, 0x2029) + ']', 'g'), function (c) {
+      return '\\u' + ('0000' + c.charCodeAt(0).toString(16)).slice(-4);
+    });
+  }
+
+  /* Solo imágenes embebidas (data:image/…;base64) o https: el resto (javascript:, comillas, etc.) se descarta. */
+  function safeImgSrc(src) {
+    var s = String(src == null ? '' : src);
+    return /^data:image\/(png|jpe?g|webp|gif);base64,[A-Za-z0-9+\/=]+$/.test(s) || /^https:\/\/[^\s"'<>]+$/.test(s) ? esc(s) : '';
+  }
+
   async function build(ctx) {
     var d = ctx.data, pf = ctx.portfolio;
     var lang = STR[ctx.lang] ? ctx.lang : 'es';
@@ -208,8 +223,8 @@
 
     /* 1 · portada */
     slide(
-      (IMG.cover && IMG.cover.src
-        ? '<img src="' + IMG.cover.src + '" alt="" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;filter:saturate(.2)">' +
+      (IMG.cover && safeImgSrc(IMG.cover.src)
+        ? '<img src="' + safeImgSrc(IMG.cover.src) + '" alt="" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;filter:saturate(.2)">' +
           '<div style="position:absolute;inset:0;background:linear-gradient(90deg,rgba(12,14,22,.92) 45%,rgba(12,14,22,.35))"></div>'
         : '<div style="position:absolute;inset:0;background:var(--tone-bg)"></div>') +
       '<div style="position:absolute;left:72px;top:50%;transform:translateY(-50%);color:#fff;max-width:900px">' +
@@ -382,8 +397,8 @@
 
     /* 8 · cierre */
     slide(
-      (IMG.closing && IMG.closing.src
-        ? '<img src="' + IMG.closing.src + '" alt="" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;filter:saturate(.2)">' +
+      (IMG.closing && safeImgSrc(IMG.closing.src)
+        ? '<img src="' + safeImgSrc(IMG.closing.src) + '" alt="" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;filter:saturate(.2)">' +
           '<div style="position:absolute;inset:0;background:linear-gradient(90deg,rgba(12,14,22,.92) 45%,rgba(12,14,22,.4))"></div>'
         : '<div style="position:absolute;inset:0;background:var(--tone-bg)"></div>') +
       '<div style="position:absolute;left:72px;top:50%;transform:translateY(-50%);color:#fff;max-width:900px">' +
@@ -411,7 +426,7 @@
       '<span class="count" id="count"></span></div>' +
       '<div class="progress"><i id="progress"></i></div></div>' +
       '<script>' + chartsJs + '<\/script>' +
-      '<script>var DECK_DATA=' + JSON.stringify(DATA) + ';' + RUNTIME + '<\/script>' +
+      '<script>var DECK_DATA=' + jsonForScript(DATA) + ';' + RUNTIME + '<\/script>' +
       '</body></html>';
 
     return { html: html, slides: S.length, charts: nCharts };

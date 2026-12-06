@@ -196,7 +196,10 @@
       throw new Error(err.detail || "Error al iniciar el pago.");
     }
     const data = await res.json();
-    window.location.href = data.url;
+    // Solo se navega a Stripe: la URL llega por red y un host ajeno (o `javascript:`) sería una redirección abierta.
+    const stripeUrl = (() => { try { const u = new URL(String(data.url || "")); return u.protocol === "https:" && (u.hostname === "checkout.stripe.com" || u.hostname === "billing.stripe.com") ? u.href : ""; } catch { return ""; } })();
+    if (!stripeUrl) throw new Error("No se pudo abrir la pasarela de pago. Intenta de nuevo.");
+    window.location.href = stripeUrl;
   }
 
   // Muestra el selector y resuelve cuando el usuario elige un plan GRATIS o cierra.

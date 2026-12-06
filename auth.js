@@ -101,10 +101,12 @@
     custom: { provider: "Transferencia / SPEI", endpoint: "/api/billing/spei/checkout", mode: "manual" }
   };
 
+  // La cuenta demo YA NO tiene contraseña conocida: antes estaba aquí, en un JS público, y cualquiera podía
+  // usarla contra Identity Toolkit para cambiarla, pedir un reset o borrar la cuenta y tumbar la demo para todos.
+  // Ahora se entra con un custom token que emite el servidor (POST /api/demo/session); ver signInDemo().
   const demoCredentials = {
     fullName: "Demo Investor",
     email: "demo@blackportfolio.ai",
-    password: "Black2026!",
     selectedPlan: "Advisor Pro"
   };
   // La cuenta demo se reconoce por su correo (el servidor decide lo mismo: is_demo_account). Antes dependía de
@@ -281,33 +283,39 @@
     return firebaseAuth.signOut();
   }
 
+  // Se conserva por compatibilidad con las páginas que la llaman al cargar. Ya no da de alta nada en
+  // Identity Toolkit: la cuenta demo la crea (si falta) y la firma el servidor.
   async function ensureDemoUser() {
-    if (localStorage.getItem(DEMO_ENSURED_KEY)) return;
+    try { localStorage.removeItem(DEMO_ENSURED_KEY); } catch {}
+  }
+
+  // Entra a la cuenta demo con un custom token del servidor. Lanza un error con `code` al estilo de Firebase
+  // para que authenticate() lo traduzca igual que cualquier otro fallo de acceso.
+  async function signInDemo() {
+    const fail = (code) => Object.assign(new Error(code), { code });
+    let res, data = {};
     try {
-      const res = await fetch(
-        `https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=${FIREBASE_CONFIG.apiKey}`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            email: demoCredentials.email,
-            password: demoCredentials.password,
-            returnSecureToken: false
-          })
-        }
-      );
-      const data = await res.json();
-      if (data.localId) {
-        setExtra(data.localId, {
+      res = await fetch(API_BASE + "/demo/session", { method: "POST" });
+      data = await res.json().catch(() => ({}));
+    } catch { throw fail("auth/network-request-failed"); }
+    if (res.status === 429) throw fail("auth/too-many-requests");
+    if (!res.ok || !data.token) throw fail("demo/unavailable");
+    const result = await firebaseAuth.signInWithCustomToken(data.token);
+    // Perfil local de la demo (nombre y plan que muestra la interfaz); el servidor no guarda el de esta cuenta.
+    const uid = result.user.uid;
+    if (!getExtra(uid).isDemo) {
+      try {
+        localStorage.setItem(EXTRA_KEY + uid, JSON.stringify({
+          ...getExtra(uid),
           fullName: demoCredentials.fullName,
           selectedPlan: demoCredentials.selectedPlan,
           checkoutReady: true,
           isDemo: true,
           createdAt: "2026-04-11T00:00:00.000Z"
-        });
-      }
-    } catch {}
-    localStorage.setItem(DEMO_ENSURED_KEY, "1");
+        }));
+      } catch {}
+    }
+    return result;
   }
 
   async function writeLastSeen(uid) {
@@ -318,7 +326,11 @@
 
   async function authenticate(email, password) {
     try {
-      const result = await firebaseAuth.signInWithEmailAndPassword(email, password);
+      // La demo no se autentica con contraseña: quien escribe su correo entra con un token del servidor
+      // (la cuenta es pública y de solo lectura, así que no hay nada que proteger con la contraseña).
+      const result = isDemoEmail(email)
+        ? await signInDemo()
+        : await firebaseAuth.signInWithEmailAndPassword(email, password);
       markFreshLogin();
       await syncFromFirestore(result.user.uid);
       writeLastSeen(result.user.uid);
@@ -336,6 +348,9 @@
       }
       if (c === "auth/user-disabled") {
         return { ok: false, error: "Esta cuenta está deshabilitada. Escríbenos para ayudarte." };
+      }
+      if (c === "demo/unavailable") {
+        return { ok: false, error: "La demo no está disponible por ahora. Intenta de nuevo en un momento." };
       }
       return { ok: false, error: "No se pudo iniciar sesión. Intenta de nuevo." };
     }
