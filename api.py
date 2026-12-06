@@ -17,7 +17,7 @@ from persistence import (
     require_2fa_billing,
     UserAlert, UserNotification, AnalyticsEvent,
     current_ai_user, consume_ai_quota, ai_cache_get, ai_cache_put, ensure_writable_account,
-    is_demo_account, ADMIN_EMAILS, PROFILE_SECRET_KEYS, require_verified_email,
+    is_demo_account, ADMIN_EMAILS, PROFILE_SECRET_KEYS, require_verified_email, require_verified_session,
 )
 import hashlib
 import math
@@ -57,7 +57,7 @@ if not _bp_logger.handlers:
 # /health, /api/prices, /api/chart/{symbol}, /api/logo/{symbol} (va en un <img>, sin
 # cabeceras) y /api/public/portfolio/{token}. Va en `dependencies=` del decorador: no
 # toca la firma de la función, que slowapi necesita con `request: Request`.
-_REQUIRE_LOGIN = [Depends(verify_firebase_user)]
+_REQUIRE_LOGIN = [Depends(require_verified_session)]
 
 # ── Import perezoso de librerías pesadas (pandas/numpy/yfinance ≈250 MB) ───────
 # Sólo se usan en endpoints de mercado. Cargarlas al primer acceso (no al boot)
@@ -1627,8 +1627,11 @@ _PROFILE_CLIENT_KEYS = {
 _PROFILE_MAX_BYTES = 16 * 1024
 _PROFILE_MAX_STR = 200
 
+# Con require_2fa y no solo verify_firebase_user: quien comprometiera únicamente la contraseña (sin superar el
+# TOTP) podía leer el perfil —incluido el cuestionario de inversionista— y sobrescribir nombre, avatar y perfil.
+# También respeta la beta cerrada. El correo verificado NO se exige: el alta escribe el perfil antes de verificarlo.
 @app.get("/api/account/profile")
-def account_profile(token: dict = Depends(verify_firebase_user), session=Depends(get_session)):
+def account_profile(token: dict = Depends(require_2fa), session=Depends(get_session)):
     user = upsert_user(session, token)
     session.commit()
     data = {k: v for k, v in (user.profile_data or {}).items() if k not in _PROFILE_SECRET_KEYS}
@@ -1644,7 +1647,7 @@ def account_profile(token: dict = Depends(verify_firebase_user), session=Depends
 @app.patch("/api/account/profile")
 def account_profile_patch(
     body: dict = Body(default={}),
-    token: dict = Depends(verify_firebase_user),
+    token: dict = Depends(require_2fa),
     session=Depends(get_session),
 ):
     ensure_writable_account(token)

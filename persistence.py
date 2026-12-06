@@ -1215,6 +1215,27 @@ def require_verified_email(token: dict[str, Any] = Depends(require_2fa)) -> dict
     raise HTTPException(status_code=403, detail="email_verification_required")
 
 
+def require_verified_session(
+    token: dict[str, Any] = Depends(verify_firebase_user),
+    session: Session = Depends(get_session),
+) -> dict[str, Any]:
+    """Sesión de Firebase + correo verificado + beta abierta (o correo en la allowlist).
+
+    Es el guardia de las rutas de datos de mercado (_REQUIRE_LOGIN en la API), varias de las
+    cuales gastan cuota de proveedores de pago (RapidAPI, Pexels, Banxico). Con la API key
+    pública de Firebase cualquiera crea cuentas desechables en segundos; sin este guardia
+    cada una podía consumir esas cuotas sin verificar siquiera su correo ni estar en la beta.
+
+    NO exige el segundo factor, a propósito: el 2FA protege los datos de la cuenta y estas
+    rutas devuelven datos públicos de mercado; Campo las llama solo con el Bearer de Firebase
+    (sin X-2FA-Token) y exigírselo las apagaría para todo usuario con 2FA."""
+    if not (token.get("email_verified") or (token.get("email") or "").lower() in _VERIFY_EXEMPT_EMAILS):
+        raise HTTPException(status_code=403, detail="email_verification_required")
+    if not is_beta_allowed(session, token.get("email")):
+        raise HTTPException(status_code=403, detail="beta_closed")
+    return token
+
+
 def require_plan(*allowed_plans: str) -> Callable:
     allowed = {normalize_plan(plan) for plan in allowed_plans}
 

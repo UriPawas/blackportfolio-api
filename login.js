@@ -233,7 +233,9 @@ googleLoginBtn.addEventListener("click", async () => {
 
   // Usuario NUEVO con Google: que elija plan. Si es de pago, el selector redirige
   // a Stripe (no regresa). Si es gratis, continúa al alta normal (gate 2FA).
+  // profileSynced === false: el perfil no se pudo leer antes del código 2FA; NO se toma como "nunca eligió plan"
   const needsPlanSelection = result.isNew || (
+    result.profileSynced !== false &&
     !result.user.planSelectionCompleted &&
     result.user.selectedPlan === "Explorer" &&
     result.user.billingStatus !== "active"

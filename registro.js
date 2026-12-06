@@ -461,6 +461,7 @@ if (googleSignupBtn) {
     if (redeemed) { window.location.href = 'main.html'; return; }
     window.setTimeout(async () => {
       const needsPlanSelection = result.isNew || (
+        result.profileSynced !== false &&
         !result.user.planSelectionCompleted &&
         result.user.selectedPlan === 'Explorer' &&
         result.user.billingStatus !== 'active'

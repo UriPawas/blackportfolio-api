@@ -47,9 +47,13 @@
     try { idToken = await user.getIdToken(); }
     catch { return { _status: 0, detail: "no_token" }; }
     try {
+      // X-2FA-Token: el perfil (GET/PATCH /account/profile) exige el segundo factor cuando la cuenta lo tiene
+      // activo. Los endpoints /2fa/* lo ignoran, así que mandarlo siempre es inofensivo.
+      let t2 = null;
+      try { t2 = localStorage.getItem(TWOFA_TOKEN_KEY) || sessionStorage.getItem(TWOFA_TOKEN_KEY); } catch {}
       const res = await fetch(API_BASE + path, {
         method,
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${idToken}` },
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${idToken}`, ...(t2 ? { "X-2FA-Token": t2 } : {}) },
         body: body ? JSON.stringify(body) : undefined,
       });
       const data = await res.json().catch(() => ({}));
@@ -130,12 +134,14 @@
   // Al iniciar sesión: trae el perfil del backend (Postgres) y lo sincroniza al
   // cache local. Si el servidor aún no tiene perfil (usuario previo a la migración),
   // sube el blob local — preservando los datos existentes.
+  // Devuelve true si el perfil del servidor se pudo leer. Con 2FA activo y sin token vivo (dispositivo nuevo, antes
+  // del código) el servidor responde 403: el llamador no debe tratar un perfil sin sincronizar como "vacío".
   async function syncFromFirestore(uid) {
     const cur = firebaseAuth.currentUser;
-    if (!cur || cur.uid !== uid) return;
+    if (!cur || cur.uid !== uid) return false;
     try {
       const r = await _2faApi("/account/profile", "GET");
-      if (r._status !== 200) return;
+      if (r._status !== 200) return false;
       const { _status, plan, selectedPlan, ...profile } = r;
       const serverPlan = normalizePlan(selectedPlan || plan);
       const local = getExtra(uid);
@@ -152,7 +158,8 @@
         selectedPlan: serverPlan,
         checkoutReady: profile.billingStatus === "active"
       }));
-    } catch (_) {}
+      return true;
+    } catch (_) { return false; }
   }
 
   function buildSession(user) {
@@ -384,6 +391,7 @@
       markFreshLogin();
       const user = result.user;
       const isNew = result.additionalUserInfo?.isNewUser;
+      let profileSynced = true;
       if (isNew) {
         const googleUserData = {
           fullName: user.displayName,
@@ -397,10 +405,10 @@
         try { localStorage.setItem(EXTRA_KEY + user.uid, JSON.stringify(googleUserData)); } catch {}
         await _2faApi("/account/profile", "PATCH", googleUserData);
       } else {
-        await syncFromFirestore(user.uid);
+        profileSynced = await syncFromFirestore(user.uid);
       }
       writeLastSeen(user.uid);
-      return { ok: true, user: buildSession(user), isNew };
+      return { ok: true, user: buildSession(user), isNew, profileSynced };
     } catch (err) {
       const c = err.code;
       if (c === "auth/popup-closed-by-user" || c === "auth/cancelled-popup-request") {
@@ -528,6 +536,9 @@
     const r = await _2faApi("/2fa/verify", "POST", { code: token });
     if (r._status === 200 && r.valid) {
       if (r.token) localStorage.setItem(TWOFA_TOKEN_KEY, r.token);
+      // en un dispositivo nuevo el perfil no se pudo sincronizar antes del código (el servidor lo exige): ahora sí
+      const cur = firebaseAuth.currentUser;
+      if (cur) { try { await syncFromFirestore(cur.uid); } catch {} }
       return {
         valid: true,
         usedBackupCode: r.usedBackupCode === true,
