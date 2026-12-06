@@ -1,141 +1,99 @@
 <!DOCTYPE html>
-<html lang="es">
+<html lang="es" data-theme="light">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Pago exitoso | Portify</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Suscripción activa | Portify</title>
+  <meta name="description" content="Confirmación de tu suscripción a Portify.">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#fafafa" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#09090b" media="(prefers-color-scheme: dark)">
   <link rel="icon" href="favicon.svg?v=3" type="image/svg+xml">
   <link rel="icon" href="favicon-32.png?v=3" sizes="32x32" type="image/png">
   <link rel="apple-touch-icon" href="apple-touch-icon.png?v=3">
+
   <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="styles.css">
-  <script>
-    (function(){
-      var s=localStorage.getItem('bp-theme');
-      var d=window.matchMedia('(prefers-color-scheme:dark)').matches;
-      document.documentElement.setAttribute('data-theme', s || (d ? 'dark' : 'light'));
-    })();
-  </script>
-  <style>
-    body { display:flex; align-items:center; justify-content:center; min-height:100vh; margin:0; }
-    .success-card {
-      text-align:center; max-width:420px; padding:3rem 2.5rem;
-      background:var(--surface, rgba(255,255,255,0.04));
-      border:1px solid rgba(50,214,162,0.3); border-radius:24px;
-      box-shadow:0 32px 80px rgba(0,0,0,0.4);
-    }
-    .success-icon { font-size:3.5rem; display:block; margin-bottom:1.25rem; }
-    .success-card h1 { font-size:1.6rem; margin:0 0 0.5rem; letter-spacing:-0.03em; }
-    .success-card p { color:var(--muted); line-height:1.6; margin-bottom:2rem; }
-    .success-actions { display:flex; flex-direction:column; gap:0.75rem; }
-    .badge {
-      display:inline-block; padding:0.25rem 0.75rem; border-radius:999px;
-      font-size:0.75rem; font-weight:600; letter-spacing:0.05em;
-      background:rgba(50,214,162,0.15); color:#32d6a2;
-      border:1px solid rgba(50,214,162,0.3); margin-bottom:1.5rem;
-    }
-    .plan-badge {
-      display:inline-block; padding:0.2rem 0.6rem; border-radius:6px;
-      font-size:0.8rem; font-weight:600;
-      background:rgba(111,134,255,0.15); color:#6f86ff;
-      border:1px solid rgba(111,134,255,0.3);
-    }
-    /* El color del texto sale de --text: --warning no se redefine en el tema
-       claro y el ámbar sobre tarjeta blanca queda ilegible. El ámbar se queda
-       en el fondo y el borde, que sí funcionan en ambos temas. */
-    .confirm-notice {
-      margin:1rem 0 0; padding:0.75rem 1rem; border-radius:8px;
-      font-size:0.88rem; line-height:1.5; text-align:left;
-      background:rgba(255,181,71,0.12); color:var(--text, #f5f7fb);
-      border:1px solid rgba(255,181,71,0.45);
-    }
-    .confirm-notice[hidden] { display:none; }
-  </style>
-</head>
-<body>
-  <div class="background-orb orb-one"></div>
-  <div class="background-orb orb-two"></div>
-  <div class="grid-overlay"></div>
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400..800&family=DM+Serif+Display&family=JetBrains+Mono:wght@400..600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="campo-base.css?v=2">
+  <link rel="stylesheet" href="campo-exito.css?v=1">
 
-  <div class="success-card">
-    <span class="success-icon">✅</span>
-    <span class="badge">PAGO CONFIRMADO</span>
-    <h1>¡Suscripción activada!</h1>
-    <p>Tu plan <span class="plan-badge" id="activePlan">Portify</span> está activo. Ya puedes acceder a todas las funciones incluidas en tu suscripción.</p>
-    <p class="confirm-notice" id="confirmNotice" hidden></p>
-    <div class="success-actions">
-      <a class="button primary" href="main.html">Ir al dashboard →</a>
-      <a class="button secondary" href="index.html">Volver a la landing</a>
-    </div>
-  </div>
-
-  <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-app-compat.js"></script>
-  <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-auth-compat.js"></script>
-  <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore-compat.js"></script>
-  <script src="auth.js?v=9"></script>
   <script>
+    /* Antes del primer pintado: tema (clave bp-theme; sin clave = el del sistema) y capacidad de movimiento. */
     (function () {
-      const _IS_LOCAL = location.hostname === "127.0.0.1" || location.hostname === "localhost";
-      const API_BASE = _IS_LOCAL
-        ? "http://127.0.0.1:8000"
-        : "https://blackportfolio-api-production.up.railway.app";
-
-      firebase.auth().onAuthStateChanged(async function (user) {
-        if (!user) return;
-
-        const auth = window.BlackPortfolioAuth;
-        const planEl = document.getElementById("activePlan");
-        let plan = auth?.getSession()?.selectedPlan || "Portify";
-        let confirmed = false;
-        let detalle = "";
-
-        // Confirma el pago server-side (Railway) y fija el plan en Postgres.
-        const sessionId = new URLSearchParams(location.search).get("session_id");
-        if (sessionId) {
-          try {
-            const idToken = await user.getIdToken();
-            // El backend exige el segundo factor en facturación: sin esta
-            // cabecera, una cuenta con 2FA activo recibe 403 justo después de
-            // pagar y se queda sin plan.
-            const twofa = localStorage.getItem("bp-2fa-token");
-            const res = await fetch(`${API_BASE}/api/billing/stripe/confirm`, {
-              method: "POST",
-              headers: {
-                "Content-Type": "application/json",
-                Authorization: `Bearer ${idToken}`,
-                ...(twofa ? { "X-2FA-Token": twofa } : {})
-              },
-              body: JSON.stringify({ sessionId })
-            });
-            if (res.ok) {
-              const data = await res.json();
-              if (data.plan) {
-                plan = data.plan;
-                auth?.setPlan?.(data.plan);
-                confirmed = true;
-              }
-            } else {
-              // Un cobro cobrado que no se pudo confirmar no puede quedar en un
-              // "pendiente" mudo: el webhook de Stripe aplica el plan de todas
-              // formas, y hay que decirle al usuario qué hacer si no aparece.
-              const err = await res.json().catch(() => ({}));
-              detalle = err.detail || "";
-            }
-          } catch (_) {}
-        }
-
-        if (confirmed) auth?.markCheckoutReady?.();
-        if (planEl) planEl.textContent = confirmed ? plan : "Confirmación pendiente";
-        const avisoEl = document.getElementById("confirmNotice");
-        if (avisoEl && !confirmed && sessionId) {
-          avisoEl.textContent = detalle
-            ? detalle
-            : "Tu pago se registró. Si el plan no aparece en unos minutos, vuelve a entrar a la app o escríbenos.";
-          avisoEl.hidden = false;
-        }
-      });
+      var root = document.documentElement;
+      try {
+        var saved = localStorage.getItem('bp-theme');
+        var prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+        root.setAttribute('data-theme', saved === 'light' || saved === 'dark' ? saved : (prefersDark ? 'dark' : 'light'));
+      } catch (e) { /* almacenamiento bloqueado */ }
+      root.classList.add('js');
+      if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) root.classList.add('motion-ok');
     })();
   </script>
+</head>
+<body class="ex">
+
+<a class="skip" href="#exMain">Saltar al contenido</a>
+
+<header class="ex-top">
+  <a class="brand" href="index.html" aria-label="Portify, volver al inicio"><svg class="logo" viewBox="0 0 24 24" aria-hidden="true"><rect x="1" y="1" width="22" height="22" rx="6" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="9" cy="9.5" r="3.2" fill="currentColor"/><circle cx="16" cy="15.5" r="2.2" fill="var(--accent)"/></svg><span>Portify</span></a>
+  <button class="icon-btn" id="themeToggle" type="button" aria-pressed="false" aria-label="Tema oscuro">
+    <svg class="ic t-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.6v2.2M12 19.2v2.2M2.6 12h2.2M19.2 12h2.2M5.4 5.4l1.6 1.6M17 17l1.6 1.6M18.6 5.4 17 7M7 17l-1.6 1.6"/></svg>
+    <svg class="ic t-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.5 14.5A8.6 8.6 0 0 1 9.5 3.5a8.6 8.6 0 1 0 11 11z"/></svg>
+  </button>
+</header>
+
+<main class="ex-main" id="exMain" tabindex="-1" aria-busy="true">
+  <section class="ex-card" id="exCard" data-state="loading" aria-labelledby="exTitle">
+
+    <div class="ex-seal ex-rise" style="--i:0" aria-hidden="true">
+      <svg class="g-spin" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" pathLength="100"/></svg>
+      <svg class="g-check" viewBox="0 0 24 24"><path pathLength="1" d="m5.5 12.5 4.2 4.2L18.5 7.5"/></svg>
+      <svg class="g-info" viewBox="0 0 24 24"><path d="M12 11v5.5"/><path d="M12 7.6h.01"/></svg>
+    </div>
+
+    <p class="ex-eyebrow ex-rise" style="--i:1" id="exEyebrow">Confirmando</p>
+    <h1 class="ex-title ex-rise" style="--i:2" id="exTitle" tabindex="-1">Confirmando tu pago…</h1>
+    <p class="ex-lede ex-rise" style="--i:3" id="exLede">Estamos verificando el cobro con Stripe y activando tu plan. Toma unos segundos.</p>
+
+    <div class="ex-skel" id="exSkel" aria-hidden="true"><i></i><i></i><i></i></div>
+
+    <div class="ex-plan ex-rise" style="--i:4" id="exPlan" hidden>
+      <div class="ex-plan__head">
+        <span class="ex-plan__name" id="exPlanName"></span>
+        <span class="ex-plan__tag" id="exPlanTag" hidden></span>
+      </div>
+      <p class="ex-plan__price" id="exPlanPrice" hidden></p>
+      <dl class="ex-incl" id="exIncl" hidden></dl>
+      <p class="ex-renew" id="exRenew" hidden></p>
+    </div>
+
+    <p class="ex-note" id="exNote" hidden></p>
+    <noscript><p class="ex-note">Activa JavaScript para confirmar tu suscripción. Tu pago ya quedó registrado.</p></noscript>
+
+    <div class="ex-actions ex-rise" style="--i:5">
+      <!-- La acción principal de cada estado va primero en el DOM (y por tanto en el orden de tabulación). -->
+      <button class="btn btn-primary btn-lg" id="exRetry" type="button" hidden>Reintentar confirmación</button>
+      <a class="btn btn-primary btn-lg" id="exLogin" href="login.html" hidden>Iniciar sesión</a>
+      <a class="btn btn-primary btn-lg" id="exPlans" href="planes.html" hidden>Ver los planes</a>
+      <a class="btn btn-primary btn-lg" id="exGo" href="main.html" hidden>Ir a mi portafolio <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></a>
+      <a class="btn btn-secondary btn-lg" id="exSub" href="main.html#ajustes/plan" hidden>Ver mi suscripción</a>
+      <a class="btn btn-ghost" id="exHome" href="index.html" hidden>Volver al inicio</a>
+    </div>
+  </section>
+  <p class="ex-fine">Portify · monitoreo y análisis de inversiones; no constituye asesoría financiera personalizada.</p>
+</main>
+
+<div class="ex-sr" id="exLive" role="status" aria-live="polite" aria-atomic="true"></div>
+
+<script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore-compat.js"></script>
+<script src="theme-v4.js"></script>
+<script src="campo-landing-data.js?v=1"></script>
+<script src="auth.js?v=17"></script>
+<script src="campo-exito.js?v=1"></script>
 </body>
 </html>
