@@ -156,10 +156,24 @@ if (betaInput) {
 
 let _billingCycle = 'monthly';
 
+// Precio mensual equivalente del ciclo anual (api.py PLAN_PRICES: 18000 / 56400 / 123600 centavos al año ÷ 12).
+// Quien llega desde /planes con "Anual" tiene que ver en las tarjetas lo que va a pagar, no el precio mensual.
+const YEARLY_MONTHLY_USD = { 'Investor': 15, 'Advisor Pro': 47, 'Wealth Desk': 103 };
+function showYearlyPrices() {
+  document.querySelectorAll('#planPicker .plan').forEach((label) => {
+    const usd = YEARLY_MONTHLY_USD[label.querySelector('input')?.value];
+    const price = label.querySelector('.plan__price');
+    if (usd && price) price.innerHTML = `$${usd} <small>USD/mes · facturado anual</small>`;
+  });
+  const foot = document.querySelector('#planPicker .plans__foot');
+  if (foot) foot.textContent = 'Ciclo anual: se cobra una sola vez al año (≈ 20 % menos que pagar mes a mes). Puedes cambiar o cancelar el plan después desde el portal de facturación.';
+}
+
 (function prefillFromUrl() {
   const params = new URLSearchParams(window.location.search);
   // Ciclo elegido en /planes (?cycle=yearly). Cualquier otro valor se cobra mensual.
   _billingCycle = params.get('cycle') === 'yearly' ? 'yearly' : 'monthly';
+  if (_billingCycle === 'yearly') showYearlyPrices();
   const plan = params.get('plan');
   if (plan) {
     const radio = document.querySelector(`#planPicker input[name="plan"][value="${CSS.escape(plan)}"]`);

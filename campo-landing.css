@@ -36,7 +36,9 @@ section[id], .anchor { scroll-margin-top: calc(var(--nav-h) + 12px); }
 .sec { max-width: var(--maxw); margin: 0 auto; padding: var(--s-8) var(--pad-r) 0 var(--pad-l); } /* con muesca (iPhone horizontal): nunca bajo el área insegura */
 .sec-head { margin-bottom: var(--s-5); max-width: 62ch; position: relative; }
 .sec-head.row { max-width: none; display: flex; align-items: end; justify-content: space-between; gap: var(--s-4); flex-wrap: wrap; }
-.sec-head h2 { font-size: clamp(1.9rem, 1.4rem + 1.9vw, 2.9rem); line-height: 1.08; letter-spacing: -0.02em; margin-bottom: 10px; }
+/* 16 px y no 10: el subrayado dibujado a mano (campo-motion.js, .mo-ul) mide 14 px y se coloca 4 px por encima del borde de la palabra,
+   así que con 10 px de margen en pantallas angostas rozaba la primera línea del subtítulo (#mercados y #producto en 390 px) */
+.sec-head h2 { font-size: clamp(1.9rem, 1.4rem + 1.9vw, 2.9rem); line-height: 1.08; letter-spacing: -0.02em; margin-bottom: 16px; }
 .sec-head p { color: var(--text-2); }
 .panel { background: var(--s1); border-radius: var(--r-lg); padding: var(--s-5); box-shadow: var(--sh-1); border: 1px solid var(--line); position: relative; }
 .note { font-size: 13.5px; color: var(--text-3); text-wrap: pretty; }
@@ -119,16 +121,17 @@ body.intro .hero-copy > * { animation: rise 720ms var(--ease-expo) backwards; an
 .mkc[aria-pressed="true"] { border-color: color-mix(in srgb, var(--accent) 55%, transparent); box-shadow: var(--sh-glow); }
 @media (hover: hover) and (pointer: fine) { .mkc:hover { transform: translateY(-2px); box-shadow: var(--sh-hover); } .mkc[aria-pressed="true"]:hover { box-shadow: var(--sh-glow), var(--sh-hover); } }
 .mkc-top { display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%; }
-.mkc-name { font-size: 13px; font-weight: 500; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-/* tarjetas angostas: el nombre baja a dos líneas limpias en vez de cortarse ("Dólar (USD/MX…", "Nasdaq Composite…") */
-@media (max-width: 860px) {
-  .mkc-top { align-items: flex-start; }
-  .mkc-name { white-space: normal; line-height: 1.25; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; min-height: 2.5em; text-wrap: balance; }
-}
+/* el nombre baja a dos líneas limpias a CUALQUIER ancho en vez de cortarse con puntos suspensivos ("Dólar (USD/MX…", "Bono 10a EE. U…"):
+   con siete tarjetas en una banda de ~1220 px cada una mide ~166 px y 106 px de texto no alcanzan para "Dólar (USD/MXN)". min-height de
+   dos líneas: así todas las cifras arrancan a la misma altura aunque unos nombres ocupen una línea y otros dos. */
+.mkc-top { align-items: flex-start; }
+.mkc-name { font-size: 13px; font-weight: 500; color: var(--text-2); white-space: normal; line-height: 1.25; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; min-width: 0; min-height: 2.5em; text-wrap: balance; }
 .mkt-px { display: inline-flex; align-items: baseline; font-variant-numeric: tabular-nums; }
 .mkt-px b { font-weight: 700; letter-spacing: -0.02em; }
 .mkc .mkt-px b { font-size: 17px; }
-.mkc .mkt-px { margin-top: 4px; }
+/* si precio + unidad ("3,651.70 USD/oz") no caben, la unidad baja a su línea en vez de tocar el borde derecho de la tarjeta */
+.mkc .mkt-px { margin-top: 4px; flex-wrap: wrap; max-width: 100%; column-gap: 3px; }
+.mkc .mkt-px .u { margin-left: 0; white-space: nowrap; }
 .mkc .delta { font-size: 12.5px; }
 .mkc .na { color: var(--text-3); font-size: 12.5px; }
 .mkt-main { margin-top: var(--s-4); }

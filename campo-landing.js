@@ -848,7 +848,7 @@
        principio. Con el inset rectangular de antes, a medio camino el eje se veía cortado (+3, +2, +1). El polígono es el área
        barrida más la franja del eje, unidas por el borde inferior (sin área entre ambas). */
     on($('#lpChart .cv-wrap'), function (el) {
-      var ax = 'calc(100% - 50px)', poly = function (a) { return 'polygon(0 0, ' + a + ' 0, ' + a + ' 100%, ' + ax + ' 100%, ' + ax + ' 0, 100% 0, 100% 100%, 0 100%)'; };
+      var ax = 'calc(100% - 58px)', poly = function (a) { return 'polygon(0 0, ' + a + ' 0, ' + a + ' 100%, ' + ax + ' 100%, ' + ax + ' 0, 100% 0, 100% 100%, 0 100%)'; };
       run(el, [{ clipPath: poly('0px') }, { clipPath: poly(ax) }], { d: 1100, delay: 100 }, 'clip-path');
     });
     on($('.caps'), function (c) {
@@ -947,6 +947,11 @@
     function syncG() { gs.forEach(function (g) { g.open = wide.matches; }); }
     syncG(); wide.addEventListener('change', syncG);
     gs.forEach(function (g) { $('summary', g).addEventListener('click', function (e) { if (wide.matches) e.preventDefault(); }); });
+    /* aria-expanded explícito en cada <summary> y sincronizado con el estado real (en >= 600 px quedan siempre abiertos): lo exponen
+       los lectores de pantalla y las auditorías que no leen el estado implícito de <details> */
+    function syncExp(g) { var s = $('summary', g); if (s) s.setAttribute('aria-expanded', String(g.open)); }
+    gs.forEach(function (g) { syncExp(g); g.addEventListener('toggle', function () { syncExp(g); }); });
+    wide.addEventListener('change', function () { gs.forEach(syncExp); });
     /* sin interpolate-size (Safari, Firefox): ya no se anima height (layout en cada cuadro). Abre en su sitio y el contenido
        entra con opacity + transform; cerrar es inmediato. */
     if (!(window.CSS && CSS.supports && CSS.supports('interpolate-size', 'allow-keywords')) && Element.prototype.animate) {

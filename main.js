@@ -4598,7 +4598,7 @@ function getFundFamilyDomain(fundFamily) {
 
 async function loadCompanyInfo(symbol) {
   const content = document.getElementById("companyInfoContent");
-  content.innerHTML = '<div class="company-info-animation"><iframe src="Resourses/Finance Loader.html" frameborder="0" scrolling="no" title="Cargando información financiera"></iframe></div>';
+  content.innerHTML = '<div class="company-info-animation"><iframe src="assets/finance-loader.html" frameborder="0" scrolling="no" title="Cargando información financiera"></iframe></div>';
 
   try {
     const res = await bpAuthFetch(`${API_BASE_URL}/info/${encodeURIComponent(symbol)}`);
@@ -4659,7 +4659,7 @@ async function loadCompanyInfo(symbol) {
           <h3>Top 10 Holdings</h3>
         </div>
         <div id="etfHoldingsContent" class="etf-holdings-content">
-          <div class="company-info-animation small"><iframe src="Resourses/Finance Loader.html" frameborder="0" scrolling="no" title="Cargando holdings"></iframe></div>
+          <div class="company-info-animation small"><iframe src="assets/finance-loader.html" frameborder="0" scrolling="no" title="Cargando holdings"></iframe></div>
         </div>
       </div>
       ` : `
@@ -4681,7 +4681,7 @@ async function loadCompanyInfo(symbol) {
           </div>
         </div>
         <div id="financialsContent" class="financials-content">
-          <div class="company-info-animation small"><iframe src="Resourses/Finance Loader.html" frameborder="0" scrolling="no" title="Cargando estados financieros"></iframe></div>
+          <div class="company-info-animation small"><iframe src="assets/finance-loader.html" frameborder="0" scrolling="no" title="Cargando estados financieros"></iframe></div>
         </div>
       </div>
       `}
@@ -4857,7 +4857,7 @@ async function loadDividends(symbol) {
   const container = document.getElementById("financialsContent");
   if (!container) return;
 
-  container.innerHTML = '<div class="company-info-animation small"><iframe src="Resourses/Finance Loader.html" frameborder="0" scrolling="no" title="Cargando dividendos"></iframe></div>';
+  container.innerHTML = '<div class="company-info-animation small"><iframe src="assets/finance-loader.html" frameborder="0" scrolling="no" title="Cargando dividendos"></iframe></div>';
 
   if (dividendsSymbol === symbol && dividendsCache) {
     renderDividends(dividendsCache);
@@ -4933,7 +4933,7 @@ function renderDividends(data) {
 async function loadSeasonality(symbol) {
   const container = document.getElementById("financialsContent");
   if (!container) return;
-  container.innerHTML = '<div class="company-info-animation small"><iframe src="Resourses/Finance Loader.html" frameborder="0" scrolling="no" title="Cargando estacionales"></iframe></div>';
+  container.innerHTML = '<div class="company-info-animation small"><iframe src="assets/finance-loader.html" frameborder="0" scrolling="no" title="Cargando estacionales"></iframe></div>';
   if (seasonalitySymbol === symbol && seasonalityCache) {
     renderSeasonality(seasonalityCache);
     return;
@@ -5509,7 +5509,7 @@ async function loadBondInfo(isin) {
   companyInfoVisible = true;
   if (btn) btn.classList.add("active");
 
-  content.innerHTML = '<div class="company-info-animation"><iframe src="Resourses/Finance Loader.html" frameborder="0" scrolling="no" title="Cargando bono"></iframe></div>';
+  content.innerHTML = '<div class="company-info-animation"><iframe src="assets/finance-loader.html" frameborder="0" scrolling="no" title="Cargando bono"></iframe></div>';
 
   const isMexican = isin.toUpperCase().startsWith("MX");
   const endpoint = isMexican

@@ -61,7 +61,10 @@ jobs:
               "**/*firebase-adminsdk*.json", "**/serviceAccount*.json", "**/*.txt",
               "**/*.bpbackup", "**/*.db", "**/*.sqlite*", "**/*.sql", "**/*.pem",
               "**/*.key", "**/*.env*", "**/portfolio-previo-*.json",
-              "deployment_monitor/**", "docs/**"
+              "deployment_monitor/**", "docs/**",
+              "landing-v2.*", "landing-v3.*", "landing-v4.html", "landing-v4.js", "login-v4.html", "registro-v4.*",
+              "planes-v4.*", "privacidad-v4.html", "terminos-v4.html", "app-sections-v4.js",
+              "assets/landing-v4/make-guilloche.mjs", "assets/landing-v4/credits.json"
             ];
             const faltan = exigidos.filter(p => !ig.includes(p));
             if (faltan.length) {
@@ -124,4 +127,15 @@ jobs:
           [ "$codigo" = "200" ] || { echo "FALLO: /login no responde 200 ($codigo)"; exit 1; }
           codigo=$(curl -s -o /dev/null -w '%{http_code}' https://portify-6467f.web.app/login.html)
           [ "$codigo" = "301" ] || { echo "FALLO: /login.html no redirige a /login ($codigo)"; exit 1; }
+          # Prototipos y herramientas internas: NO deben estar publicados (landing-v2/v3/v4, *-v4.html, scripts de
+          # diseño, creditos). `cleanUrls` sirve /landing-v4 sin .html, asi que se prueban ambas formas.
+          for ruta in /landing-v2 /landing-v3 /landing-v4 /login-v4 /registro-v4 /planes-v4 /privacidad-v4 /terminos-v4                       /landing-v4.html /app-sections-v4.js /assets/landing-v4/make-guilloche.mjs /assets/landing-v4/credits.json                       /assets/landing-v2/credits.json /assets/landing-v3/credits.json; do
+            codigo=$(curl -s -o /dev/null -w '%{http_code}' "https://portify-6467f.web.app$ruta")
+            if [ "$codigo" = "200" ]; then echo "FALLO: prototipo publicado: $ruta (HTTP 200)"; exit 1; fi
+          done
+          # Y lo que SI usa produccion de esa misma familia tiene que seguir publicado (guardia contra ignorar de mas).
+          for ruta in /landing-v4.css /login-v4.css /legal-v4.css /legal-v4.js /theme-v4.js /main-v4-shell.css                       /assets/landing-v4/guilloche.svg /assets/landing-v4/torre.jpg /assets/finance-loader.html; do
+            codigo=$(curl -s -o /dev/null -w '%{http_code}' "https://portify-6467f.web.app$ruta")
+            if [ "$codigo" != "200" ]; then echo "FALLO: recurso de produccion no publicado: $ruta ($codigo)"; exit 1; fi
+          done
           echo "Sitio publicado y verificado."

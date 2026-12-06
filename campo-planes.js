@@ -235,11 +235,23 @@
     });
     onScroll();
 
+    /* preguntas frecuentes (<details> nativos): aria-expanded explícito y sincronizado */
+    $$('.pl-faq details').forEach(function (d) {
+      var s = $('summary', d); if (!s) return;
+      var sync = function () { s.setAttribute('aria-expanded', String(d.open)); };
+      sync(); d.addEventListener('toggle', sync);
+    });
+
     /* acordeones: abiertos a >= 600 px, cerrados por defecto en móvil */
     var gs = $$('.sf-g', foot), wide = matchMedia('(min-width: 600px)');
     function syncG() { gs.forEach(function (g) { g.open = wide.matches; }); }
     syncG(); wide.addEventListener('change', syncG);
     gs.forEach(function (g) { $('summary', g).addEventListener('click', function (e) { if (wide.matches) e.preventDefault(); }); });
+    /* aria-expanded explícito en cada <summary> y sincronizado con el estado real (en >= 600 px quedan siempre abiertos): lo exponen
+       los lectores de pantalla y las auditorías que no leen el estado implícito de <details> */
+    function syncExp(g) { var s = $('summary', g); if (s) s.setAttribute('aria-expanded', String(g.open)); }
+    gs.forEach(function (g) { syncExp(g); g.addEventListener('toggle', function () { syncExp(g); }); });
+    wide.addEventListener('change', function () { gs.forEach(syncExp); });
     if (!(window.CSS && CSS.supports && CSS.supports('interpolate-size', 'allow-keywords')) && Element.prototype.animate) {
       gs.forEach(function (g) {
         var body = $('.sf-gb', g);
