@@ -53,13 +53,13 @@ service cloud.firestore {
     // PostgreSQL (/api/account/profile), que ignora todo lo que no esté en su lista blanca.
     match /users/{userId} {
 
-      // Lectura: solo el propio usuario, o el administrador con el correo VERIFICADO
-      // (sin email_verified, quien registrara ese correo en otro proveedor sin verificarlo
-      // heredaba el acceso de administrador).
+      // Lectura: solo el propio usuario, o un administrador. El administrador se reconoce por el custom
+      // claim `admin: true`, que SOLO puede poner el servidor (Admin SDK, scripts/grant_admin_claim.py) y
+      // viaja firmado en el ID token. Antes aquí estaba escrito el correo personal del dueño: en un
+      // repositorio público, y sin forma de cambiarlo sin editar y volver a publicar las reglas.
       allow read: if request.auth != null
         && (request.auth.uid == userId
-            || (request.auth.token.email == 'furielpacheco@gmail.com'
-                && request.auth.token.email_verified == true));
+            || request.auth.token.get('admin', false) == true);
 
       // Sin creación ni borrado desde el cliente.
       allow create, delete: if false;

@@ -11,6 +11,36 @@
   if (!firebase.apps.length) {
     firebase.initializeApp(FIREBASE_CONFIG);
   }
+
+  // ── Firebase App Check ─────────────────────────────────────────────────────
+  // La API key de Firebase es pública por diseño: sin App Check cualquiera puede llamar directo a Identity
+  // Toolkit (altas masivas) o a Firestore. App Check hace que Firebase pida a cada petición un token que solo
+  // emite esta app. INERTE mientras APPCHECK_SITE_KEY esté vacía. Para activarlo:
+  //   1) Consola de Firebase → App Check → registrar esta app web con reCAPTCHA v3 (o Enterprise) y copiar la
+  //      CLAVE DE SITIO (pública) aquí; 2) desplegar; 3) mirar en la consola las métricas de peticiones
+  //      verificadas; 4) solo entonces "Aplicar" en Authentication y Firestore. Debe activarse ANTES de usar
+  //      firebase.auth()/firestore(). No se activa en localhost (haría falta un token de depuración).
+  const APPCHECK_SITE_KEY = "";
+  let appCheck = null;
+  if (APPCHECK_SITE_KEY && typeof firebase.appCheck === "function"
+      && !/^(127\.0\.0\.1|localhost)$/.test(location.hostname)) {
+    try {
+      appCheck = firebase.appCheck();
+      appCheck.activate(APPCHECK_SITE_KEY, true);   // true = renovar el token solo
+    } catch (err) {
+      appCheck = null;
+      console.warn("App Check no se pudo activar:", err);
+    }
+  }
+  // Cabecera para NUESTRA API (el SDK ya adjunta el token a las peticiones de Firebase por su cuenta).
+  async function appCheckHeaders() {
+    if (!appCheck) return {};
+    try {
+      const r = await appCheck.getToken();
+      return r && r.token ? { "X-Firebase-AppCheck": r.token } : {};
+    } catch { return {}; }
+  }
+
   const firebaseAuth = firebase.auth();
   const db = (typeof firebase !== "undefined" && firebase.firestore) ? firebase.firestore() : null;
 
@@ -295,7 +325,7 @@
     const fail = (code) => Object.assign(new Error(code), { code });
     let res, data = {};
     try {
-      res = await fetch(API_BASE + "/demo/session", { method: "POST" });
+      res = await fetch(API_BASE + "/demo/session", { method: "POST", headers: await appCheckHeaders() });
       data = await res.json().catch(() => ({}));
     } catch { throw fail("auth/network-request-failed"); }
     if (res.status === 429) throw fail("auth/too-many-requests");
@@ -714,6 +744,7 @@
   window.BlackPortfolioAuth = {
     firebaseAuth,
     db,
+    appCheckHeaders,
     paymentConfig,
     buildSession,
     getSession,

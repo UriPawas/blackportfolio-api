@@ -18,7 +18,7 @@ from persistence import (
     UserAlert, UserNotification, AnalyticsEvent,
     current_ai_user, consume_ai_quota, ai_cache_get, ai_cache_put, ensure_writable_account,
     is_demo_account, ADMIN_EMAILS, PROFILE_SECRET_KEYS, require_verified_email, require_verified_session,
-    ensure_demo_quant_universe, has_verified_email,
+    ensure_demo_quant_universe, has_verified_email, is_admin_token,
 )
 import hashlib
 import math
@@ -1644,7 +1644,8 @@ def start_digest_scheduler() -> bool:
 def require_admin(token: dict = Depends(require_2fa)) -> dict:
     # email_verified: el admin se decide por correo, así que además exigimos que
     # Firebase haya verificado ese correo (Google sign-in ya llega verificado).
-    if (token.get("email") or "").lower() not in ADMIN_EMAILS or not token.get("email_verified"):
+    # claim `admin: true` (solo lo pone el servidor) o correo verificado de ADMIN_EMAILS: ver is_admin_token.
+    if not is_admin_token(token):
         raise HTTPException(status_code=403, detail="Acceso restringido a administradores.")
     return token
 
@@ -1833,7 +1834,9 @@ def admin_set_plan(
     user.plan = body.plan
     session.add(SecurityActivity(
         firebase_uid=uid, event="plan_changed_by_admin",
-        detail=f"plan={body.plan}; by={token.get('email')}", created_at=utc_now(),
+        # El actor NO se escribe (antes iba su correo): `detail` sale tal cual en la exportación de datos
+        # del usuario afectado (/api/account/export) y le revelaba el correo del administrador.
+        detail=f"plan={body.plan}; by=admin", created_at=utc_now(),
     ))
     session.commit()
     return {"ok": True, "plan": body.plan}

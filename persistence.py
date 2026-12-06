@@ -5,6 +5,7 @@ import ipaddress
 import json
 import logging
 import os
+import re
 import secrets
 import struct
 import threading
@@ -15,6 +16,7 @@ from urllib.parse import quote
 
 import firebase_admin
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from firebase_admin import app_check as firebase_app_check
 from firebase_admin import auth as firebase_auth
 from firebase_admin import credentials
 from pydantic import BaseModel
@@ -708,9 +710,15 @@ def sanitize_portfolios(portfolios: list[Any]) -> list[Any]:
 # un `role` editado a mano en la base y un correo fuera de ADMIN_EMAILS daban dos
 # respuestas. Ahora la lista del entorno manda y `role` se DERIVA de ella en cada
 # upsert: ningún endpoint la escribe, y un cambio manual en la base no sobrevive.
+#
+# La lista sale SOLO de la variable de entorno ADMIN_EMAILS (sin valor por defecto: antes el
+# correo personal del dueño estaba escrito aquí, en un repositorio público). La otra vía es el
+# custom claim de Firebase `admin: true`, que únicamente puede poner el servidor con el Admin SDK
+# (scripts/grant_admin_claim.py) y viaja firmado dentro del ID token. Sin ninguna de las dos
+# no hay administradores: el panel queda cerrado, que es el fallo seguro.
 ADMIN_EMAILS = {
     e.strip().lower()
-    for e in os.environ.get("ADMIN_EMAILS", "furielpacheco@gmail.com").split(",")
+    for e in os.environ.get("ADMIN_EMAILS", "").split(",")
     if e.strip()
 }
 
@@ -718,6 +726,12 @@ ADMIN_EMAILS = {
 def is_admin_identity(email: str | None, email_verified: bool) -> bool:
     """Admin = correo en ADMIN_EMAILS Y verificado por Firebase (como exige require_admin)."""
     return bool(email_verified) and (email or "").strip().lower() in ADMIN_EMAILS
+
+
+def is_admin_token(token: dict[str, Any]) -> bool:
+    """Admin = claim `admin: true` (solo el servidor puede ponerlo) O correo verificado de ADMIN_EMAILS.
+    Es el único criterio del panel /api/admin/*, de la exención de topes de cartera y de la beta."""
+    return token.get("admin") is True or is_admin_identity(token.get("email"), bool(token.get("email_verified")))
 
 
 # Claves de profile_data que NUNCA llegan al cliente ni salen en la exportación de datos:
@@ -735,7 +749,7 @@ def upsert_user(session: Session, token: dict[str, Any]) -> AppUser:
     uid = token["uid"]
     current_time = utc_now()
     user = session.get(AppUser, uid)
-    role = "admin" if is_admin_identity(token.get("email"), bool(token.get("email_verified"))) else "user"
+    role = "admin" if is_admin_token(token) else "user"
     if user is None:
         user = AppUser(
             firebase_uid=uid,
@@ -1017,6 +1031,39 @@ def _encrypt_legacy_totp_secrets() -> None:
         session.close()
 
 
+# El actor de una acción administrativa (`; by=<correo>`) no debe llegar al usuario afectado: `detail`
+# sale tal cual en /api/account/export. Las filas nuevas ya no lo llevan; esto cubre las que quedaron.
+_ACTOR_RE = re.compile(r";\s*by=[^;]*")
+
+
+def _public_activity_detail(detail: str | None) -> str | None:
+    """`detail` de SecurityActivity sin el actor, para mostrarlo al propio usuario."""
+    return _ACTOR_RE.sub("", detail) if detail else detail
+
+
+def _scrub_actor_from_activity() -> None:
+    """Reescribe una vez las filas históricas con el correo del administrador en `detail`. Idempotente."""
+    scope = get_session()
+    session = next(scope)
+    try:
+        cambiadas = 0
+        for row in session.execute(
+            select(SecurityActivity).where(SecurityActivity.detail.like("%by=%"))
+        ).scalars().all():
+            limpio = _public_activity_detail(row.detail)
+            if limpio != row.detail:
+                row.detail = limpio
+                cambiadas += 1
+        if cambiadas:
+            session.commit()
+            logger.warning("[admin] %s registro(s) de actividad sin el correo del administrador.", cambiadas)
+    except Exception as exc:  # noqa: BLE001
+        session.rollback()
+        logger.error("[admin] no se pudo limpiar el actor del historial (%s).", exc_label(exc))
+    finally:
+        session.close()
+
+
 def _hotp(secret: str, counter: int) -> str | None:
     key = _b32_decode(secret)
     if not key:
@@ -1186,15 +1233,15 @@ BETA_CLOSED = os.environ.get("BETA_CLOSED", "1").strip().lower() not in ("0", "f
 _BETA_EXEMPT_EMAILS = {
     e.strip().lower()
     for e in (
-        os.environ.get("ADMIN_EMAILS", "furielpacheco@gmail.com")
+        os.environ.get("ADMIN_EMAILS", "")
         + "," + os.environ.get("EMAIL_VERIFY_EXEMPT_EMAILS", "demo@blackportfolio.ai")
     ).split(",")
     if e.strip()
 }
 
 
-def is_beta_allowed(session: Session, email: str | None) -> bool:
-    if not BETA_CLOSED:
+def is_beta_allowed(session: Session, email: str | None, is_admin: bool = False) -> bool:
+    if not BETA_CLOSED or is_admin:   # un administrador (claim o correo de ADMIN_EMAILS) nunca queda fuera
         return True
     em = (email or "").strip().lower()
     if not em:
@@ -1222,7 +1269,7 @@ def require_2fa(
     un token de sesión 2FA válido. Cuentas sin 2FA pasan sin fricción. Además, si
     la beta está cerrada, exige que el correo esté en la allowlist."""
     _enforce_2fa(session, token, x_2fa_token)
-    if not is_beta_allowed(session, token.get("email")):
+    if not is_beta_allowed(session, token.get("email"), is_admin_token(token)):
         raise HTTPException(status_code=403, detail="beta_closed")
     return token
 
@@ -1281,7 +1328,7 @@ def require_verified_session(
     (sin X-2FA-Token) y exigírselo las apagaría para todo usuario con 2FA."""
     if not (token.get("email_verified") or (token.get("email") or "").lower() in _VERIFY_EXEMPT_EMAILS):
         raise HTTPException(status_code=403, detail="email_verification_required")
-    if not is_beta_allowed(session, token.get("email")):
+    if not is_beta_allowed(session, token.get("email"), is_admin_token(token)):
         raise HTTPException(status_code=403, detail="beta_closed")
     return token
 
@@ -2162,7 +2209,7 @@ def account_export(
         "securityActivity": [
             {
                 "event": a.event,
-                "detail": a.detail,
+                "detail": _public_activity_detail(a.detail),
                 "createdAt": a.created_at.isoformat() if a.created_at else None,
             }
             for a in activity
@@ -2454,7 +2501,41 @@ def _rotate_demo_password(uid: str) -> None:
         logger.warning("[demo] no se pudo rotar la contraseña de la cuenta demo (%s).", exc_label(exc))
 
 
-@demo_router.post("/session")
+# ── Firebase App Check ───────────────────────────────────────────────────────
+# App Check prueba que la petición sale de la app legítima y no de un script que usa la API key pública
+# de Firebase (que es pública por diseño). La protección de Identity Toolkit y Firestore se activa en la
+# consola de Firebase ("aplicar"); aquí solo se verifica el token en NUESTRA API, y por ahora en la ruta
+# pública que emite tokens de sesión (/api/demo/session).
+#   APPCHECK_MODE=off      (por defecto) no verifica nada.
+#   APPCHECK_MODE=monitor  verifica y deja un aviso en el log si falta o no es válido, pero deja pasar.
+#   APPCHECK_MODE=enforce  rechaza con 401 `app_check_required` lo que no traiga un token válido.
+APPCHECK_MODE = os.environ.get("APPCHECK_MODE", "off").strip().lower()
+_appcheck_misses = {"n": 0}
+
+
+def verify_app_check(
+    request: Request,
+    x_firebase_appcheck: str | None = Header(default=None, alias="X-Firebase-AppCheck"),
+) -> None:
+    mode = APPCHECK_MODE
+    if mode not in ("monitor", "enforce"):
+        return
+    if x_firebase_appcheck:
+        try:
+            initialize_firebase_admin()
+            firebase_app_check.verify_token(x_firebase_appcheck)
+            return
+        except Exception:  # noqa: BLE001 — token caducado, de otra app o mal firmado
+            pass
+    _appcheck_misses["n"] += 1
+    if _appcheck_misses["n"] == 1 or _appcheck_misses["n"] % 100 == 0:   # sin inundar el log
+        logger.warning("[appcheck] %s sin token válido en %s (%s en total, modo %s).",
+                       "petición", request.url.path, _appcheck_misses["n"], mode)
+    if mode == "enforce":
+        raise HTTPException(status_code=401, detail="app_check_required")
+
+
+@demo_router.post("/session", dependencies=[Depends(verify_app_check)])
 @limiter.limit("10/minute")
 def demo_session(request: Request):
     """Custom token de Firebase para la cuenta demo. Sin autenticación (es la puerta de entrada),
@@ -2491,6 +2572,11 @@ def install_persistence(app) -> None:
         if DATABASE_URL or _is_production():
             require_totp_encryption()
             require_twofa_secret()
+        if not ADMIN_EMAILS:
+            # Sin correo en ADMIN_EMAILS el panel solo se abre con el claim `admin: true` de Firebase
+            # (scripts/grant_admin_claim.py). No es un error: es el fallo seguro, pero conviene saberlo.
+            logger.warning("[admin] ADMIN_EMAILS está vacío: solo entran como administrador las cuentas con el claim admin.")
         if DATABASE_URL:
             create_tables()
             _encrypt_legacy_totp_secrets()
+            _scrub_actor_from_activity()
