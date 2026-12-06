@@ -11,13 +11,25 @@ import api
 
 
 class _Res:
-    def __init__(self, status_code=200, payload=None, content=b""):
+    def __init__(self, status_code=200, payload=None, content=b"", content_type="image/jpeg"):
         self.status_code = status_code
         self._payload = payload if payload is not None else {}
         self.content = content
+        self.headers = {"Content-Type": content_type}
 
     def json(self):
         return self._payload
+
+    # el endpoint descarga la foto en streaming (with … as r; r.iter_content)
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def iter_content(self, chunk_size=65536):
+        for i in range(0, len(self.content), chunk_size):
+            yield self.content[i:i + chunk_size]
 
 
 class _FakeSession:
@@ -151,15 +163,43 @@ def test_photo_solo_acepta_urls_del_cdn_de_pexels(client, monkeypatch):
     assert all("169.254" not in url for url, _ in fake.calls)
 
 
-def test_photo_tamano_invalido_cae_a_large(client, monkeypatch):
-    fake = _FakeSession({
-        "https://api.pexels.com/v1/photos/": _Res(200, {"src": {"large": "https://images.pexels.com/p/1.jpg"}}),
-        "https://images.pexels.com/": _Res(200, content=b"jpeg"),
-    })
+def test_photo_tamano_invalido_se_rechaza(client, monkeypatch):
+    """Antes caía a `large`; ahora la validación global de parámetros lo corta con 400 y no sale a la red."""
+    fake = _FakeSession({})
     monkeypatch.setattr(api, "PEXELS_KEY", "k")
     monkeypatch.setattr(api, "_HTTP_SESSION", fake)
 
-    assert client.get("/api/report/photo/1?size=../../etc/passwd").status_code == 200
+    assert client.get("/api/report/photo/1?size=../../etc/passwd").status_code == 400
+    assert fake.calls == []
+
+
+def test_photo_id_no_positivo_se_rechaza(client, monkeypatch):
+    monkeypatch.setattr(api, "PEXELS_KEY", "k")
+    monkeypatch.setattr(api, "_HTTP_SESSION", _FakeSession({}))
+    assert client.get("/api/report/photo/0").status_code == 400
+    assert client.get("/api/report/photo/-5").status_code == 400
+
+
+def test_photo_no_sigue_redirecciones_y_exige_imagen(client, monkeypatch):
+    fake = _FakeSession({
+        "https://api.pexels.com/v1/photos/": _Res(200, {"src": {"large": "https://images.pexels.com/p/1.jpg"}}),
+        "https://images.pexels.com/": _Res(200, content=b"<html>no soy una imagen</html>", content_type="text/html"),
+    })
+    monkeypatch.setattr(api, "PEXELS_KEY", "k")
+    monkeypatch.setattr(api, "_HTTP_SESSION", fake)
+    assert client.get("/api/report/photo/9").status_code == 502
+    assert all(kw.get("allow_redirects") is False for _, kw in fake.calls)
+
+
+def test_photo_con_cuerpo_gigante_se_corta_en_streaming(client, monkeypatch):
+    monkeypatch.setattr(api, "_REPORT_IMG_MAX_BYTES", 1000)
+    fake = _FakeSession({
+        "https://api.pexels.com/v1/photos/": _Res(200, {"src": {"large": "https://images.pexels.com/p/1.jpg"}}),
+        "https://images.pexels.com/": _Res(200, content=b"x" * 5000),
+    })
+    monkeypatch.setattr(api, "PEXELS_KEY", "k")
+    monkeypatch.setattr(api, "_HTTP_SESSION", fake)
+    assert client.get("/api/report/photo/10").status_code == 502
 
 
 def test_photo_cachea_los_bytes(client, monkeypatch):

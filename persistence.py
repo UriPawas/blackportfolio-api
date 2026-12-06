@@ -7,6 +7,7 @@ import logging
 import os
 import secrets
 import struct
+import threading
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
@@ -610,6 +611,9 @@ def initialize_firebase_admin() -> None:
 _TOKEN_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 _TOKEN_CACHE_TTL = 60
 _TOKEN_CACHE_MAX = 512
+# El pool atiende peticiones en ~32 hilos que mutaban este dict (get/pop/barrido/clear) sin candado:
+# iterar `.items()` mientras otro hilo inserta lanza "dictionary changed size during iteration".
+_token_cache_lock = threading.Lock()
 
 
 def verify_firebase_user(authorization: str | None = Header(default=None)) -> dict[str, Any]:
@@ -618,22 +622,25 @@ def verify_firebase_user(authorization: str | None = Header(default=None)) -> di
     raw_token = authorization[7:]
     cache_key = hashlib.sha256(raw_token.encode()).hexdigest()
     now = time.time()
-    cached = _TOKEN_CACHE.get(cache_key)
+    with _token_cache_lock:
+        cached = _TOKEN_CACHE.get(cache_key)
     if cached and now - cached[0] < _TOKEN_CACHE_TTL:
         return cached[1]
     try:
         initialize_firebase_admin()
         decoded = firebase_auth.verify_id_token(raw_token, check_revoked=True)
     except Exception:
-        _TOKEN_CACHE.pop(cache_key, None)
+        with _token_cache_lock:
+            _TOKEN_CACHE.pop(cache_key, None)
         raise HTTPException(status_code=401, detail="Sesion invalida o expirada.")
-    if len(_TOKEN_CACHE) >= _TOKEN_CACHE_MAX:
-        cutoff = now - _TOKEN_CACHE_TTL
-        for k in [k for k, v in _TOKEN_CACHE.items() if v[0] < cutoff]:
-            _TOKEN_CACHE.pop(k, None)
+    with _token_cache_lock:
         if len(_TOKEN_CACHE) >= _TOKEN_CACHE_MAX:
-            _TOKEN_CACHE.clear()
-    _TOKEN_CACHE[cache_key] = (now, decoded)
+            cutoff = now - _TOKEN_CACHE_TTL
+            for k in [k for k, v in _TOKEN_CACHE.items() if v[0] < cutoff]:
+                _TOKEN_CACHE.pop(k, None)
+            if len(_TOKEN_CACHE) >= _TOKEN_CACHE_MAX:
+                _TOKEN_CACHE.clear()
+        _TOKEN_CACHE[cache_key] = (now, decoded)
     return decoded
 
 
@@ -1025,14 +1032,37 @@ def _hotp(secret: str, counter: int) -> str | None:
     return f"{code:06d}"
 
 
-def _verify_totp(secret: str, token: str) -> bool:
+# Anti-replay del TOTP: un código ya usado no vale otra vez dentro de su ventana de ~90 s (±1 paso de
+# 30 s). Sin esto, quien viera el código en un hombro/captura/log podía reutilizarlo. Guarda el último
+# paso aceptado por cuenta y propósito, EN MEMORIA (una sola instancia en Railway): un reinicio reabre
+# la ventana de 90 s. Persistirlo en Postgres (columna last_step) lo haría resistente a reinicios y a
+# varias instancias; queda como siguiente paso.
+_totp_last_step: dict[str, int] = {}
+_totp_state_lock = threading.Lock()
+_TOTP_LAST_STEP_MAX = 20_000
+
+
+def _verify_totp(secret: str, token: str, uid: str | None = None, purpose: str = "main") -> bool:
     token = (token or "").strip()
     if len(token) != 6 or not token.isdigit():
         return False
     counter = int(time.time() // 30)
     for drift in (-1, 0, 1):  # tolera reloj desfasado ±30 s
-        expected = _hotp(secret, counter + drift)
+        step = counter + drift
+        expected = _hotp(secret, step)
         if expected and hmac.compare_digest(expected, token):
+            if uid is None:
+                return True
+            # La clave incluye una huella del SECRETO: dar de alta un autenticador nuevo (otro secreto) en
+            # el mismo paso de 30 s que el anterior no es un replay y no debe rechazarse.
+            key = f"{uid}|{purpose}|{hashlib.sha256(secret.encode()).hexdigest()[:12]}"
+            with _totp_state_lock:
+                if step <= _totp_last_step.get(key, -1):
+                    return False  # replay: este paso (o uno posterior) ya se aceptó
+                _totp_last_step.pop(key, None)
+                _totp_last_step[key] = step
+                while len(_totp_last_step) > _TOTP_LAST_STEP_MAX:  # cota de memoria: sale el más antiguo
+                    _totp_last_step.pop(next(iter(_totp_last_step)))
             return True
     return False
 
@@ -1222,6 +1252,11 @@ _VERIFY_EXEMPT_EMAILS = {
 }
 
 
+def has_verified_email(token: dict[str, Any]) -> bool:
+    """¿El correo está verificado (o es una cuenta exenta: demo, soporte)? Sin lanzar nada."""
+    return bool(token.get("email_verified")) or (token.get("email") or "").lower() in _VERIFY_EXEMPT_EMAILS
+
+
 def require_verified_email(token: dict[str, Any] = Depends(require_2fa)) -> dict[str, Any]:
     """Como require_2fa, pero además exige que el correo esté verificado. Bloquea
     las escrituras y funciones premium hasta confirmar el email (anti-spam/abuso)."""
@@ -1399,11 +1434,12 @@ _totp_failures: dict[str, list[float]] = {}
 
 def _totp_guard(uid: str) -> None:
     now = time.time()
-    fails = [t for t in _totp_failures.get(uid, []) if now - t < _TOTP_WINDOW_SECONDS]
-    if fails:
-        _totp_failures[uid] = fails
-    else:
-        _totp_failures.pop(uid, None)
+    with _totp_state_lock:
+        fails = [t for t in _totp_failures.get(uid, []) if now - t < _TOTP_WINDOW_SECONDS]
+        if fails:
+            _totp_failures[uid] = fails
+        else:
+            _totp_failures.pop(uid, None)
     if len(fails) >= _TOTP_MAX_FAILURES:
         raise HTTPException(
             status_code=429,
@@ -1411,14 +1447,32 @@ def _totp_guard(uid: str) -> None:
         )
 
 
+_TOTP_FAILURES_MAX_ENTRIES = 10_000
+
+
 def _totp_fail(uid: str) -> None:
-    if len(_totp_failures) > 10_000:  # cota de memoria ante abuso masivo
-        _totp_failures.clear()
-    _totp_failures.setdefault(uid, []).append(time.time())
+    now = time.time()
+    with _totp_state_lock:
+        if len(_totp_failures) >= _TOTP_FAILURES_MAX_ENTRIES:  # cota de memoria ante abuso masivo
+            # Antes se hacía `.clear()`: bastaba llenar la tabla con 10 000 cuentas para BORRAR los
+            # bloqueos activos de todas (incluida la víctima de un ataque en curso). Ahora salen primero
+            # las entradas cuya ventana ya expiró y, si hace falta, las de menos fallos y más antiguas;
+            # los bloqueos vigentes (>= _TOTP_MAX_FAILURES) son lo último que se expulsa.
+            for k in [k for k, v in _totp_failures.items() if not v or now - v[-1] >= _TOTP_WINDOW_SECONDS]:
+                _totp_failures.pop(k, None)
+            if len(_totp_failures) >= _TOTP_FAILURES_MAX_ENTRIES:
+                order = sorted(
+                    _totp_failures,
+                    key=lambda k: (len(_totp_failures[k]) >= _TOTP_MAX_FAILURES, _totp_failures[k][-1]),
+                )
+                for k in order[: max(1, _TOTP_FAILURES_MAX_ENTRIES // 10)]:
+                    _totp_failures.pop(k, None)
+        _totp_failures.setdefault(uid, []).append(now)
 
 
 def _totp_ok(uid: str) -> None:
-    _totp_failures.pop(uid, None)
+    with _totp_state_lock:
+        _totp_failures.pop(uid, None)
 
 
 twofa_router = APIRouter(prefix="/api/2fa", tags=["2fa"])
@@ -1493,7 +1547,7 @@ def twofa_verify_setup(
         raise HTTPException(status_code=409, detail=_TWOFA_ALREADY_ON)  # defensa en profundidad: nunca reemplaza un secreto activo
     if not cred or not cred.pending_secret:
         raise HTTPException(status_code=400, detail="Sin proceso de activación pendiente. Reinícialo.")
-    if not _verify_totp(_totp_decrypt(cred.pending_secret), body.code):
+    if not _verify_totp(_totp_decrypt(cred.pending_secret), body.code, uid, "setup"):
         _totp_fail(uid)
         raise HTTPException(status_code=400, detail="Código incorrecto. Intenta de nuevo.")
     _totp_ok(uid)
@@ -1523,7 +1577,7 @@ def twofa_verify(
     cred = session.get(TotpCredential, uid)
     if not cred or not cred.enabled or not cred.secret:
         raise HTTPException(status_code=400, detail="2FA no está activo en esta cuenta.")
-    if _verify_totp(_totp_decrypt(cred.secret), body.code):
+    if _verify_totp(_totp_decrypt(cred.secret), body.code, uid):
         _totp_ok(uid)
         return {"valid": True, "token": issue_2fa_token(uid)}
     # Plan B: código de respaldo de un solo uso (recuperación sin autenticador).
@@ -1557,7 +1611,7 @@ def twofa_disable(
     cred = session.get(TotpCredential, uid)
     if not cred or not cred.enabled or not cred.secret:
         raise HTTPException(status_code=400, detail="No hay 2FA activo.")
-    if not (_verify_totp(_totp_decrypt(cred.secret), body.code) or _consume_backup_code(session, uid, body.code)):
+    if not (_verify_totp(_totp_decrypt(cred.secret), body.code, uid) or _consume_backup_code(session, uid, body.code)):
         _totp_fail(uid)
         raise HTTPException(status_code=400, detail="Código incorrecto. Intenta de nuevo.")
     _totp_ok(uid)
@@ -1589,7 +1643,7 @@ def twofa_regenerate_backup_codes(
     cred = session.get(TotpCredential, uid)
     if not cred or not cred.enabled or not cred.secret:
         raise HTTPException(status_code=400, detail="2FA no está activo en esta cuenta.")
-    if not _verify_totp(_totp_decrypt(cred.secret), body.code):
+    if not _verify_totp(_totp_decrypt(cred.secret), body.code, uid):
         _totp_fail(uid)
         raise HTTPException(status_code=400, detail="Código incorrecto. Intenta de nuevo.")
     _totp_ok(uid)
@@ -1696,13 +1750,50 @@ def account_bootstrap(
     }
 
 
+# Forma máxima de un snapshot de portafolios. `sanitize_portfolios` es fail-open a propósito (no rechaza
+# esquemas viejos), así que sin esto un cliente podía guardar JSON de 12 000 niveles de profundidad o
+# millones de nodos dentro del tope de bytes, y cada lectura/escritura posterior lo recorría entero.
+_PF_MAX_PORTFOLIOS = 200
+_PF_MAX_POSITIONS = 5000        # por portafolio
+_PF_MAX_TRANSACTIONS = 20000    # por portafolio
+_PF_MAX_DEPTH = 12
+_PF_MAX_NODES = 200_000
+
+
+def _check_portfolio_shape(portfolios: list[Any]) -> None:
+    def too_complex():
+        return HTTPException(status_code=413, detail="El portafolio es demasiado grande o complejo para guardarse.")
+
+    if len(portfolios) > _PF_MAX_PORTFOLIOS:
+        raise too_complex()
+    for p in portfolios:
+        if isinstance(p, dict):
+            if len(p.get("positions") or []) > _PF_MAX_POSITIONS or len(p.get("transactions") or []) > _PF_MAX_TRANSACTIONS:
+                raise too_complex()
+    # Recorrido iterativo (no recursivo: la profundidad es justo lo que se limita).
+    stack: list[tuple[Any, int]] = [(portfolios, 0)]
+    nodes = 0
+    while stack:
+        node, depth = stack.pop()
+        nodes += 1
+        if nodes > _PF_MAX_NODES or depth > _PF_MAX_DEPTH:
+            raise too_complex()
+        if isinstance(node, dict):
+            stack.extend((v, depth + 1) for v in node.values())
+        elif isinstance(node, list):
+            stack.extend((v, depth + 1) for v in node)
+
+
 @router.put("/portfolios")
+@limiter.limit("60/minute")
 def replace_portfolios(
+    request: Request,
     payload: PortfolioWrite,
     token: dict[str, Any] = Depends(require_verified_email),
     session: Session = Depends(get_session),
 ):
     ensure_writable_account(token)
+    _check_portfolio_shape(payload.portfolios)
     encoded_size = len(json.dumps(payload.portfolios, ensure_ascii=False).encode("utf-8"))
     if encoded_size > 5 * 1024 * 1024:
         raise HTTPException(status_code=413, detail="El portafolio excede el limite de 5 MB.")
@@ -1807,7 +1898,9 @@ def _find_portfolio(session: Session, uid: str, portfolio_id: str):
 
 
 @router.post("/portfolios/{portfolio_id}/share")
+@limiter.limit("30/minute")
 def create_share(
+    request: Request,
     portfolio_id: str,
     token: dict[str, Any] = Depends(require_verified_email),
     session: Session = Depends(get_session),

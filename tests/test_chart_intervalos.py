@@ -151,10 +151,17 @@ def test_exact_respeta_el_intervalo_de_binance(client, http, yahoo_iv, binance_i
     assert params["symbol"] == "BTCUSDT"
 
 
-def test_exact_intervalo_desconocido_cae_a_1d(client, http):
+def test_exact_intervalo_desconocido_se_rechaza(client, http):
+    """Antes caía a 1d; ahora la validación global de parámetros lo corta con 400 y no sale a ningún proveedor.
+    El respaldo a 1d de _binanceus_klines_exact queda como defensa en profundidad."""
     http.binance_series = _serie(5, 86_400_000)
-    client.get("/api/chart/BTC-USD", params={"range": "1y", "interval": "7x", "exact": 1})
-    assert http.binance_llamadas()[0][1]["interval"] == "1d"
+    r = client.get("/api/chart/BTC-USD", params={"range": "1y", "interval": "7x", "exact": 1})
+    assert r.status_code == 400
+    assert http.binance_llamadas() == []
+
+
+def test_todos_los_intervalos_del_mapa_cripto_pasan_la_validacion():
+    assert set(api._YAHOO_IV_TO_BINANCE) <= api._CHART_INTERVALS
 
 
 def test_exact_recorta_a_las_velas_del_rango(client, http):
