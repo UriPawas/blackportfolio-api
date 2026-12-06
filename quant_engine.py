@@ -24,6 +24,7 @@ from __future__ import annotations
 import importlib
 import math
 import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import Callable, Optional
 from urllib.parse import quote
 
@@ -298,6 +299,20 @@ def yahoo_daily(session, sym: str, years: int = 15, interval: str = "1d"):
         return [], np.array([])
 
 
+def yahoo_many(session, syms, years: int, interval: str, workers: int = 6) -> dict:
+    """{símbolo: (fechas, cierres)} de varias emisoras, descargadas EN PARALELO (6 a la vez).
+
+    portfolio_inputs y vol_forecast pedían las emisoras una por una: 10-40 s con el hilo del pool
+    ocupado todo el tiempo. En paralelo tardan lo que la más lenta, y ese hilo se libera ~5 veces
+    antes. El orden de las claves es el de `syms`; `yahoo_daily` ya devuelve vacío si falla."""
+    syms = list(syms)
+    if len(syms) <= 1:
+        return {s: yahoo_daily(session, s, years, interval) for s in syms}
+    with ThreadPoolExecutor(max_workers=min(workers, len(syms)), thread_name_prefix="yahoo") as pool:
+        results = list(pool.map(lambda s: yahoo_daily(session, s, years, interval), syms))
+    return dict(zip(syms, results))
+
+
 def _align(series: dict, dates):
     """Serie → arreglo alineado a `dates` con arrastre del último valor (NaN antes del primero)."""
     out = {}
@@ -443,7 +458,7 @@ def _calibrate_extras(out, session, banxico):
 def portfolio_inputs(session, tickers, years: int = 5):
     """Por emisora: GJR-GARCH semanal, volatilidad de 5 años (anual) y correlación de 5 años en su moneda, más el USD/MXN."""
     syms = [t for t in dict.fromkeys(tickers)][:60] + ["MXN=X"]
-    raw = {s: yahoo_daily(session, s, years, "1wk") for s in syms}
+    raw = yahoo_many(session, syms, years, "1wk")
     allw = sorted({d for s in syms for d in raw[s][0]})
     al = _align({s: raw[s] for s in syms if len(raw[s][0])}, allw)
     R = {}
@@ -680,7 +695,7 @@ def vol_forecast(session, tickers, weights, ccys, base="MXN", years=12):
     # cruces a pesos que hacen falta: Yahoo cotiza USD en "MXN=X" y las demás divisas en "<DIV>MXN=X" (EURMXN=X…). Con ellos
     # cualquier moneda se lleva a cualquier base (antes solo USD↔MXN: en base EUR la serie ni se convertía)
     legs = sorted({c for c in ccy_of + [base] if c not in ("MXN", "USD") and len(c) == 3 and c.isalpha()})
-    raw = {s: yahoo_daily(session, s, years, "1d") for s in syms + ["^VIX", "MXN=X"] + [f"{c}MXN=X" for c in legs]}
+    raw = yahoo_many(session, syms + ["^VIX", "MXN=X"] + [f"{c}MXN=X" for c in legs], years, "1d")
     dates = sorted({d for s in syms for d in raw[s][0]})
     if len(dates) < 800:
         return None

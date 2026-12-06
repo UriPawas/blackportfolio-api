@@ -8,6 +8,7 @@ from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
 from starlette.responses import PlainTextResponse
+from starlette.concurrency import run_in_threadpool
 from persistence import (
     install_persistence, verify_firebase_user, require_2fa, get_session,
     AppUser, PortfolioSnapshot, SecurityActivity, BillingEvent, Feedback,
@@ -21,6 +22,8 @@ from persistence import (
 import hashlib
 import math
 import requests
+import threading
+from requests.adapters import HTTPAdapter
 import os
 import json
 import secrets
@@ -82,40 +85,76 @@ np = _LazyModule("numpy")
 pd = _LazyModule("pandas")
 
 # ── HTTP session singleton (connection pool reutilizado entre requests) ────────
+class _TimeoutAdapter(HTTPAdapter):
+    """Adaptador con tiempo límite POR DEFECTO.
+
+    `requests` no pone ninguno: una llamada sin `timeout=` a un proveedor que acepta la
+    conexión TCP y no contesta (Yahoo, Banxico, RapidAPI) deja ese hilo del pool bloqueado
+    para siempre, y con 32 hilos bastan 32 llamadas así para congelar la API entera. Las
+    llamadas que sí traen su `timeout=` lo conservan; a las demás se les aplica (3 s para
+    conectar, 12 s para leer)."""
+
+    def __init__(self, *args, timeout=(3, 12), **kwargs):
+        self._default_timeout = timeout
+        super().__init__(*args, **kwargs)
+
+    def send(self, request, **kwargs):
+        if kwargs.get("timeout") is None:
+            kwargs["timeout"] = self._default_timeout
+        return super().send(request, **kwargs)
+
+
 _HTTP_SESSION = requests.Session()
 _HTTP_SESSION.headers.update({"User-Agent": "Mozilla/5.0"})
+# El pool de conexiones por defecto es de 10 por host y casi todo el tráfico va a Yahoo: con
+# 32 hilos atendiendo, el resto abría conexiones nuevas (y las tiraba) en cada llamada.
+for _scheme in ("https://", "http://"):
+    _HTTP_SESSION.mount(_scheme, _TimeoutAdapter(pool_connections=32, pool_maxsize=64))
 
 # ── LRU cache con TTL ─────────────────────────────────────────────────────────
 class _TTLCache:
+    """LRU con TTL, seguro entre hilos.
+
+    Los endpoints `def` corren en un pool de hilos y comparten estas cachés: sin candado,
+    un `purge_expired()` (que recorre el diccionario) mientras otro hilo hace `set()` lanza
+    `RuntimeError: OrderedDict mutated during iteration`, y `move_to_end`/`popitem` a la vez
+    pueden corromper el orden."""
+
     def __init__(self, maxsize: int, ttl: int):
         self._store: OrderedDict = OrderedDict()
         self._maxsize = maxsize
         self._ttl = ttl
+        self._lock = threading.RLock()
 
     def get(self, key):
-        entry = self._store.get(key)
-        if not entry:
-            return None
-        if _time_module.time() - entry["ts"] > self._ttl:
-            self._store.pop(key, None)
-            return None
-        self._store.move_to_end(key)
-        return entry["data"]
+        with self._lock:
+            entry = self._store.get(key)
+            if not entry:
+                return None
+            if _time_module.time() - entry["ts"] > self._ttl:
+                self._store.pop(key, None)
+                return None
+            self._store.move_to_end(key)
+            return entry["data"]
 
     def set(self, key, data):
-        if key in self._store:
-            self._store.move_to_end(key)
-        elif len(self._store) >= self._maxsize:
-            self._store.popitem(last=False)
-        self._store[key] = {"ts": _time_module.time(), "data": data}
+        with self._lock:
+            if key in self._store:
+                self._store.move_to_end(key)
+            elif len(self._store) >= self._maxsize:
+                self._store.popitem(last=False)
+            self._store[key] = {"ts": _time_module.time(), "data": data}
 
     def purge_expired(self):
-        now = _time_module.time()
-        expired = [k for k, v in self._store.items() if now - v["ts"] > self._ttl]
-        for k in expired:
-            self._store.pop(k, None)
+        with self._lock:
+            now = _time_module.time()
+            expired = [k for k, v in self._store.items() if now - v["ts"] > self._ttl]
+            for k in expired:
+                self._store.pop(k, None)
 
-_CHART_CACHE          = _TTLCache(maxsize=100, ttl=300)    # 5 min
+# 250 y no 500: una respuesta de gráfica pesa decenas de KB y esto corre con la RAM justa
+# (ver la optimización de memoria). Cabe la cartera de un usuario grande y algo más.
+_CHART_CACHE          = _TTLCache(maxsize=250, ttl=300)    # 5 min
 _CHART_ALL_CACHE      = _TTLCache(maxsize=16,  ttl=1800)   # 30 min — range=all (respuestas de hasta ~1.3 MB)
 _SEASONALITY_CACHE_V2 = _TTLCache(maxsize=50,  ttl=86400) # 24 h
 _CALENDAR_CACHE_V2    = _TTLCache(maxsize=30,  ttl=3600)  # 1 h
@@ -124,7 +163,7 @@ _SEARCH_CACHE         = _TTLCache(maxsize=200, ttl=120)   # 2 min — autocomple
 _INFO_CACHE           = _TTLCache(maxsize=100, ttl=900)   # 15 min — ticker info
 _FINANCIALS_CACHE     = _TTLCache(maxsize=50,  ttl=86400) # 24 h — datos trimestrales
 _HOLDINGS_CACHE       = _TTLCache(maxsize=50,  ttl=86400) # 24 h — composición fondos
-_DIVIDENDS_CACHE      = _TTLCache(maxsize=100, ttl=3600)  # 1 h
+_DIVIDENDS_CACHE      = _TTLCache(maxsize=300, ttl=3600)  # 1 h — listas de pocas filas por emisora
 _NEWS_CACHE           = _TTLCache(maxsize=100, ttl=900)   # 15 min
 _NEWS_FAIL_CACHE      = _TTLCache(maxsize=100, ttl=60)    # 1 min — proveedor caído: no martillarlo
 # Imágenes del reporte: metadatos diminutos y de larga vida; bytes pocos y de
@@ -621,7 +660,7 @@ def search(request: Request, q: str):
     if cached is not None:
         return cached
     url = f"https://query1.finance.yahoo.com/v1/finance/search?q={q}&quotesCount=8&newsCount=0"
-    res = _HTTP_SESSION.get(url)
+    res = _HTTP_SESSION.get(url, timeout=(3, 12))
     data = res.json()
 
     # Inject Binance crypto matches at the top of results
@@ -2137,7 +2176,7 @@ def banxico_bond(request: Request, isin: str):
 
     ids_str = ",".join(s["id"] for s in series_list)
     url = f"{BANXICO_BASE}/series/{ids_str}/datos/oportuno"
-    res = _HTTP_SESSION.get(url, headers={"Bmx-Token": BANXICO_TOKEN})
+    res = _HTTP_SESSION.get(url, headers={"Bmx-Token": BANXICO_TOKEN}, timeout=(3, 12))
 
     if res.status_code != 200:
         raise HTTPException(status_code=res.status_code, detail="Error al consultar Banxico SIE")
@@ -2167,7 +2206,7 @@ def bond_info(request: Request, isin: str):
     res = _HTTP_SESSION.get(url, params={"ISIN": isin}, headers={
         "x-rapidapi-key": RAPIDAPI_KEY,
         "x-rapidapi-host": RAPIDAPI_BOND_HOST,
-    })
+    }, timeout=(3, 12))
     if res.status_code != 200:
         raise HTTPException(status_code=res.status_code, detail="Error al consultar datos del bono")
     data = res.json()
@@ -3231,7 +3270,11 @@ def _chart_has_usable_closes(data) -> bool:
 
 
 @app.get("/api/chart/{symbol}")
-@limiter.limit("30/minute")
+# 120/min por IP: la app pide UNA gráfica por emisora al abrir (más los índices y cruces de
+# divisa), así que una cartera de ~20 emisoras en frío ya pasaba de 30 en unos segundos y el
+# usuario recibía 429; lo mismo en una oficina o red compartida. La caché de 5 min absorbe lo
+# repetido; esto solo es el techo contra el abuso.
+@limiter.limit("120/minute")
 def chart(request: Request, symbol: str, range: str = "1d", interval: str = "5m", exact: int = 0):
     # Crypto: separate CoinGecko cache — never serve stale Yahoo Finance fallback
     if _is_crypto(symbol):
@@ -3283,7 +3326,7 @@ def chart(request: Request, symbol: str, range: str = "1d", interval: str = "5m"
             url_cg = (f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}"
                       f"?range={range}&interval={interval}"
                       f"&includePrePost=false&events=div%2Csplits")
-        res_cg = _HTTP_SESSION.get(url_cg)
+        res_cg = _HTTP_SESSION.get(url_cg, timeout=(3, 12))
         if res_cg.status_code != 200:
             raise HTTPException(status_code=res_cg.status_code, detail="Error de Yahoo Finance")
         yf_data = res_cg.json()
@@ -3326,7 +3369,7 @@ def chart(request: Request, symbol: str, range: str = "1d", interval: str = "5m"
         url = (f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}"
                f"?range={range}&interval={interval}"
                f"&includePrePost=false&events=div%2Csplits")
-    res = _HTTP_SESSION.get(url)
+    res = _HTTP_SESSION.get(url, timeout=(3, 12))
     if res.status_code != 200:
         raise HTTPException(status_code=res.status_code, detail="Error de Yahoo Finance")
     data = res.json()
@@ -3646,6 +3689,13 @@ async def stripe_webhook(request: Request, session=Depends(get_session)):
         raise HTTPException(status_code=503, detail="Webhook no configurado")
     payload = await request.body()
     sig_header = request.headers.get("stripe-signature", "")
+    # `async def` corre en el hilo ÚNICO del event loop: el resto (firma, consultas a PostgreSQL,
+    # commit) es síncrono y, hecho aquí, congelaba todas las demás peticiones mientras duraba.
+    # Solo se espera el cuerpo en el loop; el trabajo va a un hilo del pool.
+    return await run_in_threadpool(_process_stripe_webhook, payload, sig_header, session)
+
+
+def _process_stripe_webhook(payload: bytes, sig_header: str, session):
     try:
         event = stripe.Webhook.construct_event(payload, sig_header, STRIPE_WEBHOOK_SECRET)
     except ValueError:
@@ -3780,7 +3830,10 @@ class CheckoutRequest(BaseModel):
     billingCycle: str = "monthly"
 
 @app.post("/api/billing/stripe/create-checkout-session")
-async def stripe_create_session(
+# `def`, no `async def`: dentro hay consultas síncronas a PostgreSQL y varias llamadas HTTPS a
+# Stripe (retrieve/list/create, de 0.3 a 2 s cada una). En `async def` bloqueaban el event loop;
+# como `def` corren en el pool de hilos, igual que /confirm y /portal.
+def stripe_create_session(
     request: Request,
     body: CheckoutRequest,
     token: dict = Depends(require_2fa_billing),
