@@ -23,7 +23,8 @@
     chev: '<path d="m9 6 6 6-6 6"/>', back: '<path d="m15 6-6 6 6 6"/>', plus: '<path d="M12 5v14M5 12h14"/>',
     pen: '<path d="M4 20h4L19 9l-4-4L4 16v4Z"/>', down: '<path d="M12 4v11M7.5 11 12 15.5 16.5 11M5 20h14"/>',
     trash: '<path d="M5 7h14M10 11v6M14 11v6M7 7l1 12h8l1-12M9.5 7V4.5h5V7"/>', x: '<path d="M6 6l12 12M18 6 6 18"/>',
-    up: '<path d="M12 20V9M7.5 13 12 8.5 16.5 13M5 4h14"/>'
+    up: '<path d="M12 20V9M7.5 13 12 8.5 16.5 13M5 4h14"/>',
+    link: '<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>'
   };
   function ic(n, c) { var fill = (n === 'grip' || n === 'more') ? 'currentColor' : 'none'; return '<svg class="tkl-ic' + (c ? ' ' + c : '') + '" viewBox="0 0 24 24" fill="' + fill + '" stroke="' + (fill === 'none' ? 'currentColor' : 'none') + '" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + ICON[n] + '</svg>'; }
 
@@ -198,13 +199,15 @@
   }
   function openMenu(btn, id) {
     var p = getP(id); if (!p) return;
-    var m = openPop(btn, '<button role="menuitem" type="button" data-m="ren" data-first>' + ic('pen') + 'Renombrar</button>' + (T.canWrite ? '<button role="menuitem" type="button" data-m="edit">' + ic('pen') + 'Editar portafolio…</button>' : '') + '<button role="menuitem" type="button" data-m="csv">' + ic('down') + 'Exportar CSV</button><button role="menuitem" type="button" data-m="del" class="is-danger">' + ic('trash') + 'Eliminar</button>', 'Acciones de ' + p.name);
+    var ro = !!T.readonly; /* demo: solo lectura, Renombrar/Editar/Eliminar solo se rechazaban; queda lo que sí funciona */
+    var m = openPop(btn, (ro ? '' : '<button role="menuitem" type="button" data-m="ren" data-first>' + ic('pen') + 'Renombrar</button>') + (T.canWrite && !ro ? '<button role="menuitem" type="button" data-m="edit">' + ic('pen') + 'Editar portafolio…</button>' : '') + '<button role="menuitem" type="button" data-m="csv"' + (ro ? ' data-first' : '') + '>' + ic('down') + 'Exportar CSV</button>' + (T.canWrite && !ro && window.CAMPO_REAL && window.CAMPO_REAL.send ? '<button role="menuitem" type="button" data-m="share">' + ic('link') + 'Compartir enlace…</button>' : '') + (ro ? '' : '<button role="menuitem" type="button" data-m="del" class="is-danger">' + ic('trash') + 'Eliminar</button>'), 'Acciones de ' + p.name);
     m.addEventListener('click', function (e) {
       var b = e.target.closest('[data-m]'); if (!b) return;
       var a = b.dataset.m;
       if (a === 'ren') { closePop(false); startRename(id); }
       else if (a === 'edit') { closePop(true); openEdit(id); }
       else if (a === 'csv') { closePop(true); exportCSV(p); }
+      else if (a === 'share') { closePop(false); openShare(id); }
       else if (a === 'del') confirmDelete(btn, id);
     });
   }
@@ -232,8 +235,46 @@
       if (b.dataset.c === 'no') closePop(true); else { closePop(false); removeRow(id); }
     });
   }
+  /* Compartir: enlace público de solo lectura (p.html?t=…) con la API que ya existía (crear, ver, dejar de compartir). */
+  function shareUrl(tok) { try { return new URL('p.html?t=' + encodeURIComponent(tok), location.href).href; } catch (e) { return 'p.html?t=' + tok; } }
+  function openShare(id) {
+    var p = getP(id), R = window.CAMPO_REAL; if (!p || !R || !R.send) return;
+    var path = '/account/portfolios/' + encodeURIComponent(id) + '/share';
+    var sh = openSheet('Compartir «' + esc(p.name) + '»', '<div class="tkl-form" data-share><p class="tkl-lead">Consultando…</p></div>'), box = $('[data-share]', sh.el);
+    function why(r) {
+      var d = r && r.json && r.json.detail;
+      return !r || r.status === 0 ? 'Sin conexión. Inténtalo de nuevo.' : r.status === 403 && d === 'email_verification_required' ? 'Verifica tu correo para compartir.' : r.status === 403 && d === '2fa_required' ? 'Falta tu segundo factor: cierra sesión, entra de nuevo e inténtalo otra vez.'
+        : r.status === 404 ? 'Este portafolio todavía no se guarda en tu cuenta. Inténtalo en un momento.' : r.status === 429 ? 'Demasiados intentos. Espera un momento.' : typeof d === 'string' && d && r.status !== 500 ? d : 'No se pudo (' + r.status + '). Inténtalo de nuevo.';
+    }
+    function setErr(m) { var e = $('[data-e]', box); if (e) e.textContent = m || ''; }
+    function none() {
+      box.innerHTML = '<p class="tkl-lead">Cualquiera con el enlace verá este portafolio en una página de solo lectura: su nombre, el tuyo, los activos y su peso. Sin importes en dinero. Puedes dejar de compartirlo cuando quieras.</p><p class="tkl-err" role="alert" data-e></p>' +
+        '<div class="tkl-mact"><button type="button" class="btn btn-ghost btn-sm" data-mclose>Cerrar</button><button type="button" class="btn btn-primary btn-sm" data-sh="mk">Crear enlace</button></div>';
+    }
+    function has(tok) {
+      box.innerHTML = '<p class="tkl-lead">Este enlace es público: lo ve cualquiera que lo tenga.</p><div class="tkl-fld"><label for="tklShU">Enlace</label><input id="tklShU" readonly value="' + esc(shareUrl(tok)) + '"></div><p class="tkl-lead" data-inc></p><p class="tkl-err" role="alert" data-e></p>' +
+        '<div class="tkl-mact"><button type="button" class="btn btn-ghost btn-sm" data-sh="off">Dejar de compartir</button><button type="button" class="btn btn-primary btn-sm" data-sh="cp">Copiar enlace</button></div>';
+      var u = $('#tklShU', box); if (u) { u.focus({ preventScroll: true }); u.select(); }
+      /* lo que de verdad muestra el enlace (lo dice el servidor): cantidades solo si se activaron en la versión anterior */
+      if (R.api) R.api('/public/portfolio/' + encodeURIComponent(tok)).then(function (j) { var el = $('[data-inc]', box); if (el && j) el.textContent = j.includesAmounts ? 'Este enlace incluye cantidades y precios de compra (se activó antes, en la versión anterior de la app).' : 'No incluye importes en dinero: solo los activos y su peso.'; });
+    }
+    R.send(path, 'GET').then(function (r) { if (r.status !== 200) { none(); setErr(why(r)); return; } if (r.json && r.json.token) has(r.json.token); else none(); });
+    box.addEventListener('click', function (e) {
+      var b = e.target.closest('[data-sh]'); if (!b) return; var k = b.dataset.sh, tok = ($('#tklShU', box) || {}).value;
+      if (k === 'mk') { b.disabled = true; setErr(''); R.send(path, 'POST').then(function (r) { if (r.status === 200 && r.json && r.json.token) { has(r.json.token); toast('Enlace creado'); live('Enlace de portafolio creado'); } else { b.disabled = false; setErr(why(r)); } }); }
+      else if (k === 'cp') {
+        var done = function () { toast('Enlace copiado'); live('Enlace copiado'); }, inp = $('#tklShU', box);
+        if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(inp.value).then(done, function () { inp.select(); setErr('Selecciónalo y cópialo a mano.'); });
+        else { inp.select(); try { doc.execCommand('copy'); done(); } catch (x) { setErr('Selecciónalo y cópialo a mano.'); } }
+      } else if (k === 'off') {
+        if (!b.dataset.sure) { b.dataset.sure = '1'; b.textContent = '¿Seguro? El enlace deja de funcionar'; return; }
+        b.disabled = true; setErr(''); R.send(path, 'DELETE').then(function (r) { if (r.status === 200) { none(); toast('Dejaste de compartir'); live('Portafolio dejó de compartirse'); } else { b.disabled = false; setErr(why(r)); } });
+      }
+    });
+  }
   function exportCSV(p) {
-    var q = function (v) { v = String(v == null ? '' : v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
+    /* texto que empieza con = + - @ se lee como fórmula en Excel: se le antepone ' (los números se quedan numéricos) */
+    var q = function (v) { v = String(v == null ? '' : v); if (/^[=+\-@\t\r]/.test(v) && !/^[-+]?\d+(\.?\d+)?$/.test(v)) v = "'" + v; return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
     var lines = ['ticker,nombre,cantidad,costo_promedio,precio,moneda'];
     (p.positions || []).forEach(function (x) { lines.push([x.ticker, x.name, x.qty, x.avg, x.price, x.currency].map(q).join(',')); });
     var fn = String(p.name).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'portafolio';
@@ -245,6 +286,7 @@
     var r = rowEl(id), p = getP(id), name = p ? p.name : '';
     function done() {
       var r = T.remove(id);
+      if (r === false) { render(); return; } /* rechazado (solo lectura): el aviso ya lo dio tracker.js; no se anuncia un borrado que no ocurrió */
       if (r && typeof r.then === 'function') { /* producción: se borra en el servidor; si falla, vuelve a aparecer */
         r.then(function (x) { if (x && x.error) { toast(x.error); render(); } else { toast('Eliminaste «' + name + '»'); live('Portafolio ' + name + ' eliminado'); } });
         return;
@@ -273,7 +315,8 @@
       var v = inp.value.trim(); editing = false;
       if (commit && v && v !== p.name) {
         var rr = null; try { rr = T.rename(id, v); } catch (e) { }
-        if (rr && typeof rr.then === 'function') rr.then(function (x) { if (x && x.error) toast(x.error); else { toast('Renombrado a «' + v + '»'); live('Portafolio renombrado a ' + v); } });
+        if (rr === false) { /* rechazado (solo lectura): sin toast de éxito */ }
+        else if (rr && typeof rr.then === 'function') rr.then(function (x) { if (x && x.error) toast(x.error); else { toast('Renombrado a «' + v + '»'); live('Portafolio renombrado a ' + v); } });
         else { toast('Renombrado a «' + v + '»'); live('Portafolio renombrado a ' + v); }
       }
       inp.remove(); btn.style.display = ''; li.removeAttribute('data-edit');

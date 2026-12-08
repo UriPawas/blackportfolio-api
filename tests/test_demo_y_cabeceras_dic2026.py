@@ -61,7 +61,7 @@ def test_la_demo_no_borra_alertas_ni_enlaces(demo_client):
 
 
 def test_la_demo_no_toca_el_2fa(demo_client):
-    for ruta in ("/api/2fa/verify-setup", "/api/2fa/disable", "/api/2fa/backup-codes/regenerate"):
+    for ruta in ("/api/2fa/verify-setup", "/api/2fa/disable", "/api/2fa/recovery/request", "/api/2fa/recovery/confirm"):
         assert demo_client.post(ruta, json={"code": "123456"}).status_code == 403, ruta
 
 

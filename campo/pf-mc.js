@@ -27,6 +27,8 @@
   function fN(v, d) { if (!nfc[d]) nfc[d] = new Intl.NumberFormat('es-MX', { minimumFractionDigits: d, maximumFractionDigits: d }); return nfc[d].format(v); }
   function BS() { var t = window.CampoTracker; return (t && t.base) || 'MXN'; }
   function SYM() { var d = window.PORTIFY_DEMO; return d && d.fmt && d.fmt.sym ? d.fmt.sym() : '$'; }
+  /* un monto pensado en PESOS, en la moneda de la vista y redondeado a 2 cifras (5,000 MXN ≈ 280 USD): los valores por defecto no asumen pesos */
+  function mxs(v) { var t = window.CampoTracker, f = t && t.rate ? t.rate('MXN') : 1; if (!(f > 0) || Math.abs(f - 1) < 1e-9) return v; var x = v * f, p = Math.pow(10, Math.floor(Math.log10(Math.max(x, 1))) - 1); return Math.max(1, Math.round(x / p) * p); }
   function fM(v) { var a = Math.round(Math.abs(v)); return (v < 0 && a > 0 ? '−' : '') + (D && D.fmt ? D.fmt.mxn(a) : SYM() + fN(a, 0)); }
   function fPu(v, d) { return fN(Math.abs(v) < 0.5 * Math.pow(10, -d) ? 0 : v, d).replace('-', '−') + ' %'; }
   function fS(v, d) { var z = Math.abs(v) < 0.5 * Math.pow(10, -d); return (z ? '' : v < 0 ? '−' : '+') + fN(Math.abs(v), d) + ' %'; }
@@ -324,7 +326,7 @@
     var TR = Mod.tier ? Mod.tier() : { regime: false, retire: false, tails: false }, BASE = BS();
     var foreign = inp.assets.some(function (a) { return (a.lc || a.ccy || BASE) !== BASE; });
     var wd0 = Math.max(500, Math.round(inp.value * 0.04 / 12 / 500) * 500); /* regla del 4 % como punto de partida */
-    var P = { years: 10, monthly: 5000, goal: 0, real: true, dist: TR.regime ? 'regime' : 'normal', drift: 'blend', reb: 'annual', fee: 0, tc: 0.29, tax: false, indexed: false, unc: true,
+    var P = { years: 10, monthly: mxs(5000), goal: 0, real: true, dist: TR.regime ? 'regime' : 'normal', drift: 'blend', reb: 'annual', fee: 0, tc: 0.29, tax: false, indexed: false, unc: true,
       mode: 'acc', wd: wd0, gk: false, fx: 'unhedged', infl: 'variable' };
     var YEARS = [1, 3, 5, 10, 20, 30];
     function $(s, r) { return (r || mount).querySelector(s); }
@@ -360,7 +362,8 @@
       '<div class="pmc-cks">' + chk('tax', 'Descontar el ISR al rebalancear', P.tax) + '<span data-accw>' + chk('indexed', 'Aportes indexados a la inflación', P.indexed) + '</span>' + chk('unc', 'Incertidumbre de parámetros', P.unc) +
         (TR.retire ? '<span data-retw hidden>' + chk('gk', 'Ajustar el retiro si el mercado cae o sube mucho (Guyton-Klinger)', P.gk) + '</span>' : '') + '</div>' +
       '<p class="pmc-hint" data-engnote></p>' +
-      (TR.ai ? '<div class="pmc-ai" data-ai><label class="pmc-l" for="' + id + '-ai">Probar una hipótesis con IA</label>' +
+      (TR.ai && window.CAMPO_REAL && window.CAMPO_REAL.demo ? '<div class="pmc-ai"><span class="pmc-l">Probar una hipótesis con IA</span><p class="pmc-hint">La cuenta demo no usa IA (es de solo lectura). Disponible al crear tu cuenta.</p></div>' : '') +
+      (TR.ai && !(window.CAMPO_REAL && window.CAMPO_REAL.demo) ? '<div class="pmc-ai" data-ai><label class="pmc-l" for="' + id + '-ai">Probar una hipótesis con IA</label>' +
         '<div class="pmc-aiq"><input type="text" id="' + id + '-ai" maxlength="600" autocomplete="off" placeholder="Ej. Si el peso se va a $22 y la bolsa de EE. UU. cae 15 %…" data-aiq><button type="button" class="pmc-aib" data-aigo>Traducir</button></div>' +
         '<p class="pmc-hint" data-aist role="status">La IA solo traduce tu idea a supuestos que puedes editar; los cálculos los hace el motor (Black-Litterman).</p>' +
         '<ul class="pmc-aiv" data-aiv hidden></ul><div class="pmc-aia" data-aia hidden><button type="button" class="pmc-aib" data-aiapply>Aplicar a la proyección</button><button type="button" class="pmc-air" data-aioff hidden>Quitar hipótesis</button></div></div>' : '') +

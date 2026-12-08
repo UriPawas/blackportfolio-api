@@ -319,3 +319,18 @@ html.st-lock { overflow: hidden; scrollbar-gutter: stable; }
   .st-undo, .st-undo[data-on] { transform: translateX(-50%); }
   .st-sp { animation-duration: 1.6s; }
 }
+
+/* cuenta: formularios dentro de tarjetas y ventanas (settings-account.js). El input ya hereda el estilo base de campo.css. */
+.st-card form, .st-mbody form { display: grid; gap: 12px; }
+.st-card .field, .st-mbody .field { margin-bottom: 0; }
+.st-card select, .st-card textarea, .st-mbody select, .st-mbody textarea { width: 100%; font: inherit; font-size: 16px; color: var(--text); background: var(--bg); border: 1px solid var(--line-strong); border-radius: var(--r-md); transition: border-color 150ms var(--ease-out), box-shadow 150ms var(--ease-out); }
+.st-card select, .st-mbody select { min-height: 52px; padding: 0 16px; }
+.st-card textarea, .st-mbody textarea { min-height: 104px; padding: 12px 16px; resize: vertical; line-height: 1.5; }
+.st-card select:focus-visible, .st-card textarea:focus-visible, .st-mbody select:focus-visible, .st-mbody textarea:focus-visible { outline: none; border-color: var(--accent); box-shadow: var(--ring); }
+.st-card .st-mact { margin-top: 4px; }
+.st-chip[data-k="warn"] { color: var(--loss); }
+.st-qr { display: grid; place-items: center; min-height: 200px; }
+.st-qr img { display: block; padding: 8px; background: #fff; border-radius: var(--r-md); }
+.st-mbody code { font-family: var(--mono); font-size: 13.5px; letter-spacing: 0.04em; overflow-wrap: anywhere; user-select: all; }
+.st-hold[disabled] { opacity: 0.45; cursor: not-allowed; }
+.st-hold > span:first-child { position: relative; }

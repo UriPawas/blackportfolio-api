@@ -29,7 +29,7 @@
     if (/WTI|PETROLEO|^CL=F$/.test(n)) return { cls: 'cmdty', k: 't', t: 'WTI' };
     if (/^\^/.test(n)) return { cls: 'idx', k: 't', t: n.replace(/[^A-Z0-9]/g, '').slice(0, 3) || '·' };
     if (/=X$/.test(n)) return { cls: 'fx', k: 'fx' };
-    if (/=F$/.test(n)) return { cls: 'cmdty', k: 't', t: n.replace(/=F$/, '').slice(0, 3) };
+    if (/=F$/.test(n)) return { cls: 'cmdty', k: 't', t: n.replace(/=F$/, '').replace(/[^A-Z0-9]/g, '').slice(0, 3) || '·' }; /* sin < > & " ': el texto llega a innerHTML */
     var letter = (n.match(/[A-Z0-9]/) || ['?'])[0];
     if (/^ETF/.test(c) || ETF_RE.test(n)) return { cls: 'etf', k: 't', t: 'ETF' };
     if (/^ACCION/.test(c)) return { cls: 'stock', k: 't', t: letter };

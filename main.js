@@ -37,7 +37,17 @@ function renderAvatarInto(el, session) {
   if (!el) return;
   if (session.photoURL) {
     el.style.background = "none";
-    el.innerHTML = `<img src="${session.photoURL}" alt="" style="width:100%;height:100%;border-radius:50%;object-fit:cover;">`;
+    // La URL de la foto viene de Google/Firebase pero se trata como no confiable: nada de interpolarla en innerHTML (una comilla
+    // cerraba el atributo) y solo https.
+    el.textContent = "";
+    let safePhoto = "";
+    try { const pu = new URL(session.photoURL); if (pu.protocol === "https:") safePhoto = pu.href; } catch {}
+    if (safePhoto) {
+      const img = document.createElement("img");
+      img.alt = ""; img.referrerPolicy = "no-referrer"; img.src = safePhoto;
+      img.style.cssText = "width:100%;height:100%;border-radius:50%;object-fit:cover;";
+      el.appendChild(img);
+    }
   } else {
     const preset = getAvatarPreset(session.avatarId);
     el.style.background = `linear-gradient(135deg, ${preset.colors[0]}, ${preset.colors[1]})`;
@@ -4548,12 +4558,13 @@ function extractDomain(website) {
   try { return new URL(website).hostname.replace(/^www\./, ""); } catch { return null; }
 }
 
-function logoImgHtml(domain) {
-  if (!domain) return "";
-  // El hostname de `new URL()` admite comillas y paréntesis: se escapa para que no cierre el atributo.
-  const primary = escHtml(`https://logo.clearbit.com/${encodeURIComponent(domain)}?size=64`);
-  const fallback = escHtml(`https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=128`);
-  return `<img class="company-logo" src="${primary}" data-fb="${fallback}" onerror="var f=this.getAttribute('data-fb');if(f){this.removeAttribute('data-fb');this.src=f;}else{this.style.display='none';}" alt="">`;
+// El logo lo sirve nuestro propio API (/api/logo/<ticker>), como en el Tracker: pedirlo directo a Clearbit (ya desaparecido) o a Google le
+// revelaba a un tercero qué empresa estás mirando. Sin logo conocido, la imagen se oculta.
+function logoImgHtml(symbol) {
+  const sym = String(symbol || "").split(".")[0];
+  if (!/^[A-Za-z0-9^=-]{1,12}$/.test(sym)) return "";
+  const src = escHtml(`${API_BASE_URL}/logo/${encodeURIComponent(sym)}`);
+  return `<img class="company-logo" src="${src}" loading="lazy" onerror="this.style.display='none'" alt="">`;
 }
 
 function getFundFamilyDomain(fundFamily) {
@@ -4637,7 +4648,7 @@ async function loadCompanyInfo(symbol) {
     content.innerHTML = `
       <div class="company-info-header">
         <div class="company-title-row">
-          ${logoImgHtml(domain)}
+          ${logoImgHtml(symbol)}
           <h2>${escHtml(data.longName || data.shortName || symbol)}</h2>
         </div>
         <div class="company-meta">
@@ -17555,11 +17566,10 @@ function _bpWireBackupActions(codes, copyBtn, downloadBtn) {
         }
       } catch {}
       statusEl.innerHTML = '<span style="color:var(--success)">● Activo</span> — Tu cuenta está protegida con Google Authenticator.' + remainingNote;
+      // Los códigos de respaldo se retiraron: quien pierde el autenticador lo recupera por correo desde la pantalla de acceso.
       actionsEl.innerHTML =
-        '<button id="regenBackupBtn" class="button secondary" type="button">Regenerar códigos de respaldo</button>'
-        + '<button id="disable2FABtn" class="button secondary" type="button" style="color:#ff8ca4;border-color:#ff8ca4">Desactivar 2FA</button>';
+        '<button id="disable2FABtn" class="button secondary" type="button" style="color:#ff8ca4;border-color:#ff8ca4">Desactivar 2FA</button>';
       document.getElementById("disable2FABtn").addEventListener("click", openDisableModal);
-      document.getElementById("regenBackupBtn").addEventListener("click", openRegenModal);
     } else {
       statusEl.innerHTML = '<span style="color:var(--warning)">● Inactivo</span> — Tu cuenta no tiene verificación en dos pasos.';
       actionsEl.innerHTML = '<button id="enable2FABtn" class="button primary" type="button">Activar Google Authenticator</button>';

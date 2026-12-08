@@ -55,15 +55,18 @@
   function cashDrag(L, s, e) {
     if (!L || !L.cashAt) return null;
     s = Math.max(0, s || 0); e = e == null ? LAST : e;
-    var parts = L.parts || [L], lost = 0, cashSum = 0, valSum = 0, n = 0, t, names = {};
+    var parts = L.parts || [L], lost = 0, cashSum = 0, valSum = 0, n = 0, t, names = {}, yearNow = 0, cashParts = 0;
     parts.forEach(function (P) {
       var rt = T.rates(P.pfCcy || T.base || 'MXN'); names[rt.rfName] = 1;
       for (t = s + 1; t <= e; t++) { var c = Math.max(0, P.cashAt[t - 1]); if (c > 0) lost += c * (Math.pow(1 + rt.rfAt(t), days(t) / 365) - 1); }
+      /* la proyección usa la tasa de la MISMA moneda que el historial: el efectivo de un portafolio en dólares rinde T-Bill aunque
+         se vea en pesos (antes, con la tasa de la base de la vista, un portafolio en USD visto en MXN salía ~1.5-1.8× más caro) */
+      var cn = Math.max(0, P.cashAt[e]); cashParts += cn; yearNow += cn * rt.rf;
     });
     for (t = s + 1; t <= e; t++) { cashSum += Math.max(0, L.cashAt[t - 1]); valSum += Math.max(0, L.V[t - 1]); n++; }
     var rtB = T.rates(T.base || 'MXN');
     return { s: s, e: e, from: T.dates[s], to: T.dates[e], lost: lost, idleAvg: n ? cashSum / n : 0, share: valSum > 0 ? cashSum / valSum : 0, cashNow: Math.max(0, L.cashAt[e]),
-      rfNow: rtB.rf, rfName: Object.keys(names).join(' · '), yearNow: Math.max(0, L.cashAt[e]) * rtB.rf };
+      rfNow: cashParts > 0 ? yearNow / cashParts : rtB.rf, rfName: Object.keys(names).join(' · '), yearNow: cashParts > 0 ? yearNow : Math.max(0, L.cashAt[e]) * rtB.rf };
   }
   /* Cada posición que tienes hoy, desde que la tienes (dentro de la ventana): su rendimiento en la moneda de la vista contra la tasa
      libre de riesgo de esa moneda en las mismas fechas, el Sharpe (exceso anualizado ÷ volatilidad) y la t del exceso medio: con un
@@ -151,18 +154,25 @@
     var syms = { '^GSPC': 1, 'MXN=X': 1 }; rows.forEach(function (r) { syms[r.ticker] = 1; var c = normCcy(r.lc || r.ccy); if (c && c !== 'MXN' && c !== 'USD') syms[fxSym(c)] = 1; });
     if (B !== 'MXN' && B !== 'USD') syms[fxSym(B)] = 1;
     var rfSym = B === 'MXN' ? 'CETES28' : B === 'USD' ? '^IRX' : null; if (rfSym) syms[rfSym] = 1;
+    /* la deuda (Cetes, fondos de deuda) no tiene historia mensual en Yahoo: se compone con la tasa libre de riesgo de SU moneda en vez
+       de omitirla (antes 60 % VOO / 40 % Cetes se simulaba como 100 % VOO, con ~67 % más de riesgo y rendimiento) */
+    var proxy = {}; rows.forEach(function (r) { if (/Deuda/.test(r.cls || '')) { var c = normCcy(r.lc || r.ccy); proxy[r.ticker] = c; if (c === 'MXN') syms.CETES28 = 1; else if (c === 'USD') syms['^IRX'] = 1; } });
     return RL.historyMonthly(Object.keys(syms)).then(function (H) {
       function map(s) { var o = {}; ((H[s] && H[s].points) || []).forEach(function (p) { o[p[0]] = +p[1]; }); return o; }
       var fx = { MXN: null, USD: map('MXN=X') };
       function mxn(c, m) { c = normCcy(c); if (c === 'MXN') return 1; if (!fx[c]) fx[c] = map(fxSym(c)); return fx[c][m]; }
       function toB(c, m) { var a = mxn(c, m), b = mxn(B, m); return a > 0 && b > 0 ? a / b : NaN; }
       var bench = map('^GSPC'), months = Object.keys(bench).sort().slice(-121), rf = rfSym ? map(rfSym) : {};
-      var assets = rows.map(function (r) { var h = H[r.ticker] || {}; return { tk: r.ticker, w: r.mv / tot, ccy: normCcy(h.ccy || r.lc || r.ccy), p: map(r.ticker) }; });
-      var out = { base: B, months: [], ret: [], bench: [], rf: [], cov: [], assets: assets.map(function (a) { return { ticker: a.tk, w: a.w, first: Object.keys(a.p).sort()[0] || null }; }) };
+      var assets = rows.map(function (r) { var h = H[r.ticker] || {}, p = map(r.ticker), px = !Object.keys(p).length && proxy[r.ticker]; return { tk: r.ticker, w: r.mv / tot, ccy: normCcy(h.ccy || px || r.lc || r.ccy), p: p, proxy: px || null }; });
+      var out = { base: B, months: [], ret: [], bench: [], rf: [], cov: [], assets: assets.map(function (a) { return { ticker: a.tk, w: a.w, first: Object.keys(a.p).sort()[0] || null, proxy: !!a.proxy }; }) };
+      var cetes = map('CETES28'), irx = map('^IRX');
+      /* rendimiento mensual de una posición de deuda en su moneda: la tasa del mes (Cetes 28 / ^IRX) o la de referencia de la moneda */
+      function debtRet(c, m0, m1) { var t = c === 'MXN' ? cetes : c === 'USD' ? irx : null, y = t ? (t[m1] != null ? t[m1] : t[m0]) : null; return Math.pow(1 + (y != null && isFinite(y) ? y / 100 : T.rates(c).rf), 1 / 12) - 1; }
       for (var k = 1; k < months.length; k++) {
         var m0 = months[k - 1], m1 = months[k], sw = 0, sr = 0;
         assets.forEach(function (a) {
           var p0 = a.p[m0], p1 = a.p[m1], f0 = toB(a.ccy, m0), f1 = toB(a.ccy, m1);
+          if (a.proxy) { if (f0 > 0 && f1 > 0) { sw += a.w; sr += a.w * ((1 + debtRet(a.ccy, m0, m1)) * f1 / f0 - 1); } return; }
           if (p0 > 0 && p1 > 0 && f0 > 0 && f1 > 0) { sw += a.w; sr += a.w * (p1 * f1 / (p0 * f0) - 1); }
         });
         var b0 = bench[m0] * toB('USD', m0), b1 = bench[m1] * toB('USD', m1), y = rf[m1] != null ? rf[m1] : rf[m0];
@@ -231,6 +241,7 @@
       var n = yrs * 12, s = histStats(Hs, 'ret', n), sb = histStats(Hs, 'bench', n), avail = Hs.ret.filter(function (x) { return x != null; }).length;
       if (!s) { body.innerHTML = '<p class="an-note">No hay suficiente historia de tus posiciones para este periodo.</p>'; return; }
       var short = avail < n, cov = Hs.assets.filter(function (a) { return a.first && a.first > Hs.months[Math.max(0, Hs.months.length - n)]; });
+      var prx = Hs.assets.filter(function (a) { return a.proxy; }), mis = Hs.assets.filter(function (a) { return !a.first && !a.proxy; });
       body.innerHTML = '<dl class="an-dl an-dl3">' +
         '<div><dt>Rendimiento anualizado</dt><dd class="num ' + (s.ann >= 0 ? 'gain' : 'loss') + '">' + pct(s.ann) + '</dd><span>' + (sb ? 'S&amp;P 500 en ' + esc(Hs.base) + ': ' + pct(sb.ann) : '') + '</span></div>' +
         '<div><dt>Volatilidad</dt><dd class="num">' + pct(s.vol).replace('+', '') + '</dd><span>Sharpe ' + (s.sharpe == null ? '—' : D.fmt.num(s.sharpe, 2)) + (sb && sb.sharpe != null ? ' · S&amp;P ' + D.fmt.num(sb.sharpe, 2) : '') + '</span></div>' +
@@ -240,6 +251,8 @@
         '<div><dt>Sharpe de 36 meses, hoy</dt><dd class="num">' + (function () { var h = histStats(Hs, 'ret', 36); return h && h.sharpe != null ? D.fmt.num(h.sharpe, 2) : '—'; })() + '</dd><span>De 12 meses: ' + (function () { var h = histStats(Hs, 'ret', 12); return h && h.sharpe != null ? D.fmt.num(h.sharpe, 2) : '—'; })() + '</span></div></dl>' +
         chart(n) + heat(n) +
         '<p class="an-note">' + (short ? 'Solo hay ' + avail + ' meses con al menos la mitad de tu mezcla cotizando. ' : '') + (cov.length ? 'Empiezan después: ' + cov.map(function (a) { return esc(a.ticker) + ' (' + a.first.slice(0, 4) + ')'; }).join(', ') + '; mientras no cotizaban, su peso se repartió entre las demás. ' : '') +
+        (prx.length ? esc(prx.map(function (a) { return a.ticker; }).join(', ')) + ' (deuda) se calculó con la tasa libre de riesgo de su moneda, sin historia de precios. ' : '') +
+        (mis.length ? 'Sin historia en Yahoo, y por eso fuera de este cálculo (' + Math.round(mis.reduce(function (t, a) { return t + a.w; }, 0) * 100) + ' % del portafolio): ' + esc(mis.map(function (a) { return a.ticker; }).join(', ')) + '. ' : '') +
         'Cierres mensuales ajustados por dividendos y splits; Sharpe contra ' + (Hs.base === 'MXN' ? 'Cetes 28' : Hs.base === 'USD' ? 'el T-Bill (^IRX)' : 'la tasa de hoy') + ' de cada mes.</p>';
     }
     function load() {

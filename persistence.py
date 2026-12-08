@@ -505,6 +505,9 @@ class AiCache(Base):
     model: Mapped[str | None] = mapped_column(String(120))
     text: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    # De quién es la respuesta (la clave es un hash y no lo dice): sin esto no se podía borrar al eliminar la cuenta ni exportarla.
+    # Las filas anteriores quedan sin dueño y caducan solas por AI_CACHE_TTL_SECONDS.
+    firebase_uid: Mapped[str | None] = mapped_column(String(128), index=True, nullable=True)
 
 
 # Hosts a los que NO se exige TLS: la propia máquina y la red privada de Railway
@@ -570,6 +573,7 @@ def create_tables() -> None:
     engine = get_engine()
     Base.metadata.create_all(engine)
     _widen_totp_secret_columns(engine)
+    _add_ai_cache_owner(engine)
 
 
 def _widen_totp_secret_columns(engine) -> None:
@@ -586,6 +590,19 @@ def _widen_totp_secret_columns(engine) -> None:
                 ))
     except Exception as exc:
         logger.warning("[2fa] no se pudo ampliar totp_credentials (%s).", exc_label(exc, with_message=True))
+
+
+def _add_ai_cache_owner(engine) -> None:
+    """create_all no agrega columnas a una tabla que ya existe: ai_cache.firebase_uid (idempotente; SQLite la trae de origen)."""
+    if engine.dialect.name != "postgresql":
+        return
+    from sqlalchemy import text
+    try:
+        with engine.begin() as conn:
+            conn.execute(text("ALTER TABLE ai_cache ADD COLUMN IF NOT EXISTS firebase_uid VARCHAR(128)"))
+            conn.execute(text("CREATE INDEX IF NOT EXISTS ix_ai_cache_firebase_uid ON ai_cache (firebase_uid)"))
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[ai] no se pudo agregar ai_cache.firebase_uid (%s).", exc_label(exc, with_message=True))
 
 
 def get_session():
@@ -644,6 +661,35 @@ def verify_firebase_user(authorization: str | None = Header(default=None)) -> di
                 _TOKEN_CACHE.clear()
         _TOKEN_CACHE[cache_key] = (now, decoded)
     return decoded
+
+
+# La demo es PÚBLICA: cualquier script puede pedir un token (POST /api/demo/session) y con él llamar a las rutas que gastan cuota
+# de pago (RapidAPI, Banxico, Pexels). Todas las sesiones demo son la MISMA cuenta, así que el tope es compartido: una ventana
+# de 1 h con un máximo de llamadas a esas rutas (DEMO_PAID_CALLS_PER_HOUR, por defecto 1500: de sobra para ver la demo, nada
+# para drenar la cuota), y los bonos (que la demo no tiene) quedan cerrados.
+DEMO_PAID_CALLS_PER_HOUR = int(os.environ.get("DEMO_PAID_CALLS_PER_HOUR", "1500") or 1500)
+_demo_budget: dict[str, float] = {"t0": 0.0, "n": 0}
+_demo_budget_lock = threading.Lock()
+
+
+def demo_paid_budget(token: dict[str, Any] = Depends(verify_firebase_user)) -> None:
+    """Dependencia de las rutas que gastan una clave de pago: cuenta las llamadas de la cuenta demo y corta al pasar el tope."""
+    if not is_demo_account(token):
+        return
+    now = time.time()
+    with _demo_budget_lock:
+        if now - _demo_budget["t0"] > 3600:
+            _demo_budget["t0"], _demo_budget["n"] = now, 0
+        _demo_budget["n"] += 1
+        over = _demo_budget["n"] > DEMO_PAID_CALLS_PER_HOUR
+    if over:
+        raise HTTPException(status_code=429, detail="La demo alcanzó su límite por hora. Crea tu cuenta para seguir explorando.")
+
+
+def demo_no_paid_lookup(token: dict[str, Any] = Depends(verify_firebase_user)) -> None:
+    """Consultas de bonos (RapidAPI / Banxico): la cuenta demo no tiene bonos, así que no las necesita."""
+    if is_demo_account(token):
+        raise HTTPException(status_code=403, detail="La cuenta demo no consulta bonos. Crea tu cuenta para usar esta función.")
 
 
 def utc_now() -> datetime:
@@ -742,6 +788,7 @@ def is_admin_token(token: dict[str, Any]) -> bool:
 PROFILE_SECRET_KEYS = (
     "totpSecret", "totpPendingSecret", "totpEnabled",
     "stripeCustomerId", "stripeSubscriptionId", "pendingCheckout",
+    "twofaRecovery",   # hash + caducidad del enlace de recuperación del 2FA (api.py): nunca sale ni se escribe desde el cliente
 )
 
 
@@ -1114,60 +1161,8 @@ def _verify_totp(secret: str, token: str, uid: str | None = None, purpose: str =
     return False
 
 
-# ── Códigos de respaldo (recuperación si se pierde el autenticador) ───────────
-_BACKUP_CODE_COUNT = 10
-
-
-def _hash_backup_code(code: str) -> str:
-    norm = (code or "").strip().lower().replace(" ", "").replace("-", "")
-    return hashlib.sha256(norm.encode("utf-8")).hexdigest()
-
-
-def _generate_backup_codes(n: int = _BACKUP_CODE_COUNT) -> list[str]:
-    codes: list[str] = []
-    for _ in range(n):
-        s = base64.b32encode(os.urandom(5)).decode("ascii").rstrip("=").lower()[:8]
-        codes.append(f"{s[:4]}-{s[4:8]}")
-    return codes
-
-
-def _store_backup_codes(session: Session, uid: str, codes: list[str]) -> None:
-    session.execute(delete(TotpBackupCode).where(TotpBackupCode.firebase_uid == uid))
-    now = utc_now()
-    for c in codes:
-        session.add(TotpBackupCode(
-            firebase_uid=uid, code_hash=_hash_backup_code(c), used=False, created_at=now,
-        ))
-
-
-def _consume_backup_code(session: Session, uid: str, code: str) -> bool:
-    """Si `code` coincide con un código de respaldo sin usar, lo marca usado y
-    devuelve True. Un solo uso. NO hace commit (lo hace el endpoint)."""
-    code = (code or "").strip()
-    if not code or len(code.replace("-", "").replace(" ", "")) < 6:
-        return False
-    row = session.execute(
-        select(TotpBackupCode).where(
-            TotpBackupCode.firebase_uid == uid,
-            TotpBackupCode.code_hash == _hash_backup_code(code),
-            TotpBackupCode.used == False,  # noqa: E712
-        )
-    ).scalars().first()
-    if not row:
-        return False
-    row.used = True
-    row.used_at = utc_now()
-    session.add(row)
-    return True
-
-
-def _backup_codes_remaining(session: Session, uid: str) -> int:
-    return len(session.execute(
-        select(TotpBackupCode.id).where(
-            TotpBackupCode.firebase_uid == uid,
-            TotpBackupCode.used == False,  # noqa: E712
-        )
-    ).scalars().all())
+# Los códigos de respaldo descargables se retiraron: quien pierde el autenticador lo recupera por correo (api.py, /api/2fa/recovery/*).
+# La tabla totp_backup_codes queda solo con filas heredadas, que ya no se aceptan en ningún sitio y se borran al desactivar el 2FA.
 
 
 # Token de sesión "2FA verificado": prueba que el usuario pasó el segundo factor.
@@ -1240,15 +1235,61 @@ _BETA_EXEMPT_EMAILS = {
 }
 
 
-def is_beta_allowed(session: Session, email: str | None, is_admin: bool = False) -> bool:
+# Estados de suscripción con derecho vivo al producto (los mismos que _LIVE_SUBSCRIPTION_STATES de la API).
+_PAID_BILLING_STATES = {"active", "trialing", "past_due"}
+
+
+def has_paid_entitlement(user: "AppUser | None") -> bool:
+    """¿Tiene un plan de pago VIVO? El plan manda en Postgres (lo escribe /confirm o el webhook firmado de Stripe, nunca el
+    cliente) y un acceso de beta con caducidad (billingStatus="beta") no cuenta: ese entra por la allowlist."""
+    if user is None or normalize_plan(user.plan) == "Explorer":
+        return False
+    return (user.profile_data or {}).get("billingStatus") in _PAID_BILLING_STATES
+
+
+def is_beta_allowed(session: Session, email: str | None, is_admin: bool = False, uid: str | None = None) -> bool:
     if not BETA_CLOSED or is_admin:   # un administrador (claim o correo de ADMIN_EMAILS) nunca queda fuera
         return True
     em = (email or "").strip().lower()
-    if not em:
-        return False
-    if em in _BETA_EXEMPT_EMAILS:
-        return True
-    return session.get(BetaAllowlist, em) is not None
+    if em:
+        if em in _BETA_EXEMPT_EMAILS:
+            return True
+        if session.get(BetaAllowlist, em) is not None:
+            return True
+    # Quien PAGA es cliente, no invitado: cobrarle y luego devolverle 403 beta_closed al entrar (BLK-1 de la auditoría) era
+    # peor que no cobrar. El correo no basta para encontrarlo (puede cambiar en Firebase); la cuenta sí.
+    return bool(uid) and has_paid_entitlement(session.get(AppUser, uid))
+
+
+def allow_paying_customer(session: Session, email: str | None, plan: str | None = None) -> None:
+    """Da de alta a un cliente de pago en la allowlist (idempotente, sin commit: lo hace quien llama). Complementa a
+    has_paid_entitlement: si la suscripción termina, el cliente conserva el acceso a SU portafolio (exportar, borrar la
+    cuenta) en vez de quedar fuera de la app con sus datos adentro."""
+    em = (email or "").strip().lower()
+    if not em or em in _BETA_EXEMPT_EMAILS:
+        return
+    values = {
+        "email": em, "added_by": "stripe", "created_at": utc_now(),
+        "note": f"cliente de pago ({plan})"[:200] if plan else "cliente de pago",
+    }
+    dialect = session.get_bind().dialect.name
+    if dialect in ("postgresql", "sqlite"):
+        # ON CONFLICT DO NOTHING: /confirm y el webhook llegan casi a la vez y ambos insertarían la misma clave.
+        insert = _pg_insert if dialect == "postgresql" else _sqlite_insert
+        session.execute(insert(BetaAllowlist).values(**values).on_conflict_do_nothing(index_elements=["email"]))
+    elif session.get(BetaAllowlist, em) is None:
+        session.add(BetaAllowlist(**values))
+
+
+def _release_connection(session: Session) -> None:
+    """Las dependencias de autenticación solo LEEN (allowlist, credencial TOTP). Un Session.get abre una transacción y la
+    sesión se queda con la conexión del pool hasta cerrarse, o sea hasta que TERMINA la respuesta: en una ruta de mercado de
+    10-20 s, 30 peticiones lentas dejaban el pool de 30 conexiones «idle in transaction» y bloqueaban login, Stripe y 2FA.
+    rollback() la devuelve al pool ya; la sesión sigue usable (la siguiente consulta abre otra transacción)."""
+    try:
+        session.rollback()
+    except Exception:  # noqa: BLE001 — soltar la conexión es una mejora, nunca debe tumbar la petición
+        pass
 
 
 def _enforce_2fa(session: Session, token: dict[str, Any], x_2fa_token: str | None) -> None:
@@ -1269,7 +1310,9 @@ def require_2fa(
     un token de sesión 2FA válido. Cuentas sin 2FA pasan sin fricción. Además, si
     la beta está cerrada, exige que el correo esté en la allowlist."""
     _enforce_2fa(session, token, x_2fa_token)
-    if not is_beta_allowed(session, token.get("email"), is_admin_token(token)):
+    allowed = is_beta_allowed(session, token.get("email"), is_admin_token(token), token.get("uid"))
+    _release_connection(session)
+    if not allowed:
         raise HTTPException(status_code=403, detail="beta_closed")
     return token
 
@@ -1287,6 +1330,7 @@ def require_2fa_billing(
     a cancelarla; bloquearlo ahí lo dejaría pagando sin forma de parar.
     """
     _enforce_2fa(session, token, x_2fa_token)
+    _release_connection(session)   # el resto de la ruta habla con Stripe: sin conexión retenida mientras tanto
     return token
 
 
@@ -1328,7 +1372,9 @@ def require_verified_session(
     (sin X-2FA-Token) y exigírselo las apagaría para todo usuario con 2FA."""
     if not (token.get("email_verified") or (token.get("email") or "").lower() in _VERIFY_EXEMPT_EMAILS):
         raise HTTPException(status_code=403, detail="email_verification_required")
-    if not is_beta_allowed(session, token.get("email"), is_admin_token(token)):
+    allowed = is_beta_allowed(session, token.get("email"), is_admin_token(token), token.get("uid"))
+    _release_connection(session)   # las rutas de mercado esperan a Yahoo/RapidAPI: no se retiene la conexión durante la espera
+    if not allowed:
         raise HTTPException(status_code=403, detail="beta_closed")
     return token
 
@@ -1448,15 +1494,17 @@ def ai_cache_get(session: Session, cache_key: str) -> dict[str, Any] | None:
     return {"text": row.text, "model": row.model}
 
 
-def ai_cache_put(session: Session, cache_key: str, model: str | None, text: str) -> None:
+def ai_cache_put(session: Session, cache_key: str, model: str | None, text: str, uid: str | None = None) -> None:
     now = utc_now()
     row = session.get(AiCache, cache_key)
     if row is None:
-        session.add(AiCache(cache_key=cache_key, model=(model or "")[:120], text=text, created_at=now))
+        session.add(AiCache(cache_key=cache_key, model=(model or "")[:120], text=text, created_at=now, firebase_uid=uid))
     else:
         row.model = (model or "")[:120]
         row.text = text
         row.created_at = now
+        if uid:
+            row.firebase_uid = uid
     session.commit()
 
 
@@ -1531,11 +1579,7 @@ def twofa_status(
     session: Session = Depends(get_session),
 ):
     cred = session.get(TotpCredential, token["uid"])
-    enabled = bool(cred and cred.enabled)
-    return {
-        "enabled": enabled,
-        "backupCodesRemaining": _backup_codes_remaining(session, token["uid"]) if enabled else 0,
-    }
+    return {"enabled": bool(cred and cred.enabled)}
 
 
 _TWOFA_ALREADY_ON = "El 2FA ya está activo en esta cuenta. Para cambiar de autenticador, desactívalo primero con un código."
@@ -1554,7 +1598,7 @@ def twofa_setup(
     # Con 2FA ya activo NO se puede iniciar otro alta: /setup + /verify-setup solo piden la sesión de
     # Firebase, así que con solo la contraseña se reemplazaba el autenticador del dueño y se obtenía un
     # token 2FA nuevo (bypass total, auditoría nov-2026). Para cambiar de autenticador: /disable (pide
-    # código o código de respaldo) y luego alta nueva.
+    # código o código del autenticador, o el enlace por correo si lo perdió) y luego alta nueva.
     if cred is not None and cred.enabled:
         raise HTTPException(status_code=409, detail=_TWOFA_ALREADY_ON)
     secret = _generate_totp_secret()
@@ -1605,10 +1649,9 @@ def twofa_verify_setup(
     session.add(SecurityActivity(
         firebase_uid=uid, event="2fa_enabled", detail="totp", created_at=utc_now(),
     ))
-    codes = _generate_backup_codes()
-    _store_backup_codes(session, uid, codes)
+    session.execute(delete(TotpBackupCode).where(TotpBackupCode.firebase_uid == uid))   # restos de la época de los códigos
     session.commit()
-    return {"ok": True, "token": issue_2fa_token(uid), "backupCodes": codes}
+    return {"ok": True, "token": issue_2fa_token(uid)}
 
 
 @twofa_router.post("/verify")
@@ -1627,19 +1670,6 @@ def twofa_verify(
     if _verify_totp(_totp_decrypt(cred.secret), body.code, uid):
         _totp_ok(uid)
         return {"valid": True, "token": issue_2fa_token(uid)}
-    # Plan B: código de respaldo de un solo uso (recuperación sin autenticador).
-    if _consume_backup_code(session, uid, body.code):
-        _totp_ok(uid)
-        session.add(SecurityActivity(
-            firebase_uid=uid, event="2fa_backup_used", detail="login", created_at=utc_now(),
-        ))
-        session.commit()
-        return {
-            "valid": True,
-            "token": issue_2fa_token(uid),
-            "usedBackupCode": True,
-            "backupCodesRemaining": _backup_codes_remaining(session, uid),
-        }
     _totp_fail(uid)
     return {"valid": False}
 
@@ -1658,7 +1688,7 @@ def twofa_disable(
     cred = session.get(TotpCredential, uid)
     if not cred or not cred.enabled or not cred.secret:
         raise HTTPException(status_code=400, detail="No hay 2FA activo.")
-    if not (_verify_totp(_totp_decrypt(cred.secret), body.code, uid) or _consume_backup_code(session, uid, body.code)):
+    if not _verify_totp(_totp_decrypt(cred.secret), body.code, uid):
         _totp_fail(uid)
         raise HTTPException(status_code=400, detail="Código incorrecto. Intenta de nuevo.")
     _totp_ok(uid)
@@ -1672,35 +1702,6 @@ def twofa_disable(
     ))
     session.commit()
     return {"ok": True}
-
-
-@twofa_router.post("/backup-codes/regenerate")
-@limiter.limit("5/minute")
-def twofa_regenerate_backup_codes(
-    request: Request,
-    body: TotpCodeBody,
-    token: dict[str, Any] = Depends(verify_firebase_user),
-    session: Session = Depends(get_session),
-):
-    """Genera un juego nuevo de códigos de respaldo (invalida los anteriores).
-    Requiere un código TOTP válido del autenticador para autorizar."""
-    ensure_writable_account(token)
-    uid = token["uid"]
-    _totp_guard(uid)
-    cred = session.get(TotpCredential, uid)
-    if not cred or not cred.enabled or not cred.secret:
-        raise HTTPException(status_code=400, detail="2FA no está activo en esta cuenta.")
-    if not _verify_totp(_totp_decrypt(cred.secret), body.code, uid):
-        _totp_fail(uid)
-        raise HTTPException(status_code=400, detail="Código incorrecto. Intenta de nuevo.")
-    _totp_ok(uid)
-    codes = _generate_backup_codes()
-    _store_backup_codes(session, uid, codes)
-    session.add(SecurityActivity(
-        firebase_uid=uid, event="2fa_backup_regenerated", detail="totp", created_at=utc_now(),
-    ))
-    session.commit()
-    return {"ok": True, "backupCodes": codes}
 
 
 @twofa_router.post("/migrate")
@@ -2126,13 +2127,36 @@ def mark_notifications_read(
 # hace idempotente al webhook de Stripe); no guarda datos del portafolio.
 _USER_OWNED_MODELS = (
     PortfolioSnapshot, SecurityActivity, Feedback, TotpCredential, TotpBackupCode,
-    PortfolioShare, UserAlert, UserNotification, AnalyticsEvent, AiUsage,
+    PortfolioShare, UserAlert, UserNotification, AnalyticsEvent, AiUsage, AiCache,
 )
 
 
-def _erase_user_rows(session: Session, uid: str) -> None:
+def _forget_cached_tokens(uid: str) -> None:
+    """Saca de la caché de tokens verificados (60 s) los de esta cuenta: tras borrarla, un token aún vivo no debe seguir pasando."""
+    with _token_cache_lock:
+        for k in [k for k, v in _TOKEN_CACHE.items() if (v[1] or {}).get("uid") == uid]:
+            _TOKEN_CACHE.pop(k, None)
+
+
+# El aviso de privacidad (§9) promete que los eventos de analítica de uso se eliminan a los 12 meses. Sin esta purga la promesa era falsa.
+ANALYTICS_RETENTION_DAYS = max(30, int(os.environ.get("ANALYTICS_RETENTION_DAYS", "365") or 365))
+
+
+def purge_old_analytics(session: Session, days: int | None = None) -> int:
+    """Borra los eventos de analítica más viejos que `days` (def. ANALYTICS_RETENTION_DAYS). Devuelve cuántos."""
+    cutoff = utc_now() - timedelta(days=days or ANALYTICS_RETENTION_DAYS)
+    removed = session.execute(delete(AnalyticsEvent).where(AnalyticsEvent.created_at < cutoff)).rowcount or 0
+    session.commit()
+    return removed
+
+
+def _erase_user_rows(session: Session, uid: str, email: str | None = None) -> None:
     for model in _USER_OWNED_MODELS:
         session.execute(delete(model).where(model.firebase_uid == uid))
+    em = (email or "").strip().lower()
+    if em:   # el correo en la lista de la beta también es un dato personal que se queda
+        session.execute(delete(BetaAllowlist).where(BetaAllowlist.email == em))
+    _forget_cached_tokens(uid)
 
 
 # Estados de Stripe en los que la suscripción todavía puede cobrar.
@@ -2189,6 +2213,13 @@ def account_export(
         select(Feedback).where(Feedback.firebase_uid == uid)
         .order_by(Feedback.created_at.desc())
     ).scalars().all()
+    # Lo demás que se guarda de la persona (portabilidad: debe salir TODO lo que el borrado se lleva)
+    alerts = session.execute(select(UserAlert).where(UserAlert.firebase_uid == uid).order_by(UserAlert.created_at.desc())).scalars().all()
+    notes = session.execute(select(UserNotification).where(UserNotification.firebase_uid == uid).order_by(UserNotification.created_at.desc())).scalars().all()
+    shares = session.execute(select(PortfolioShare).where(PortfolioShare.firebase_uid == uid)).scalars().all()
+    usage = session.execute(select(AiUsage).where(AiUsage.firebase_uid == uid).order_by(AiUsage.day.desc())).scalars().all()
+    analytics = session.execute(select(AnalyticsEvent).where(AnalyticsEvent.firebase_uid == uid).order_by(AnalyticsEvent.created_at.desc()).limit(5000)).scalars().all()
+    ai_answers = session.execute(select(AiCache).where(AiCache.firebase_uid == uid).order_by(AiCache.created_at.desc())).scalars().all()
     return {
         "exportedAt": utc_now().isoformat(),
         "account": {
@@ -2223,7 +2254,31 @@ def account_export(
             }
             for f in feedback
         ],
+        "priceAlerts": [_alert_to_dict(a) for a in alerts],
+        "notifications": [
+            {"title": n.title, "body": n.body, "kind": n.kind, "read": n.read,
+             "createdAt": n.created_at.isoformat() if n.created_at else None}
+            for n in notes
+        ],
+        # el token de un enlace público es una credencial: se informa QUÉ portafolio se comparte y desde cuándo, no el enlace
+        "sharedPortfolios": [
+            {"portfolioId": s.portfolio_id, "sharedAt": s.created_at.isoformat() if s.created_at else None}
+            for s in shares
+        ],
+        "aiUsage": [{"day": u.day, "calls": u.count} for u in usage],
+        "aiAnswers": [
+            {"model": a.model, "text": a.text, "createdAt": a.created_at.isoformat() if a.created_at else None}
+            for a in ai_answers
+        ],
+        "productAnalytics": [
+            {"event": e.event, "path": e.path, "plan": e.plan, "props": e.props,
+             "createdAt": e.created_at.isoformat() if e.created_at else None}
+            for e in analytics
+        ],
     }
+
+
+DELETE_REAUTH_SECONDS = int(os.environ.get("DELETE_REAUTH_SECONDS", "600") or 600)
 
 
 @router.delete("")
@@ -2237,6 +2292,11 @@ def account_delete(
     Requiere 2FA si la cuenta lo tiene activo. Acción irreversible."""
     ensure_writable_account(token)
     uid = token["uid"]
+    # Acción irreversible: el ID token dura 1 h y la sesión de la app semanas. Exige un inicio de sesión reciente (auth_time),
+    # no solo un token válido: así un token robado o una pestaña olvidada en un equipo compartido no borran la cuenta.
+    auth_time = token.get("auth_time")
+    if not isinstance(auth_time, (int, float)) or time.time() - float(auth_time) > DELETE_REAUTH_SECONDS:
+        raise HTTPException(status_code=403, detail="reauth_required")
     user = session.get(AppUser, uid)
     # PRIMERO el cobro: borrar la cuenta sin cancelar la suscripción dejaba a Stripe
     # cobrando cada mes a alguien que ya no tiene cuenta ni forma de entrar al portal.
@@ -2252,16 +2312,19 @@ def account_delete(
                 detail="No pudimos cancelar tu suscripción de pago, así que tu cuenta sigue intacta. "
                        "Inténtalo de nuevo en unos minutos o cancela desde Ajustes → Plan y facturación.",
             )
-    _erase_user_rows(session, uid)
+    _erase_user_rows(session, uid, (user.email if user is not None else None) or token.get("email"))
     if user is not None:
         session.delete(user)
     session.commit()
-    # La cuenta de autenticación se borra al final (best-effort): los datos ya no existen.
+    _forget_cached_tokens(uid)
+    # La cuenta de autenticación se borra al final: los datos ya no existen. Si Firebase falla, la identidad queda viva y alguien
+    # tiene que saberlo (antes el error se tragaba en silencio).
     try:
         initialize_firebase_admin()
         firebase_auth.delete_user(uid)
-    except Exception:
-        pass
+    except Exception as exc:  # noqa: BLE001
+        logger.error("[delete] datos de %s borrados pero Firebase Auth no eliminó la identidad (%s): bórrala a mano.",
+                     uid, exc_label(exc, with_message=True))
     return {"ok": True}
 
 
@@ -2469,7 +2532,12 @@ demo_router = APIRouter(prefix="/api/demo", tags=["demo"])
 
 DEMO_LOGIN_EMAIL = "demo@blackportfolio.ai"
 DEMO_READONLY_EMAILS.add(DEMO_LOGIN_EMAIL)
+# Si en Railway se personaliza EMAIL_VERIFY_EXEMPT_EMAILS sin incluirla, la demo (creada con email_verified=False) dejaba de poder
+# entrar: la exención de verificación y de beta de la demo no depende de esa variable.
+_VERIFY_EXEMPT_EMAILS.add(DEMO_LOGIN_EMAIL)
+_BETA_EXEMPT_EMAILS.add(DEMO_LOGIN_EMAIL)
 _demo_state: dict[str, Any] = {"uid": None, "rotated": False}
+_demo_lock = threading.Lock()   # varias peticiones simultáneas no crean ni rotan la cuenta dos veces
 
 
 def _demo_firebase_user():
@@ -2542,18 +2610,20 @@ def demo_session(request: Request):
     con tope de tasa por IP. El token vive 1 h y la cuenta sigue siendo de solo lectura."""
     try:
         initialize_firebase_admin()
-        uid = _demo_state["uid"]
-        if not uid:
-            rec, created = _demo_firebase_user()
-            uid = _demo_state["uid"] = rec.uid
-            # ya rotada antes (claim en Firebase) o recién creada con contraseña aleatoria: no hay nada que rotar
-            if created or (getattr(rec, "custom_claims", None) or {}).get("pwRotated"):
-                _demo_state["rotated"] = True
+        with _demo_lock:
+            uid = _demo_state["uid"]
+            if not uid:
+                rec, created = _demo_firebase_user()
+                uid = _demo_state["uid"] = rec.uid
+                # ya rotada antes (claim en Firebase) o recién creada con contraseña aleatoria: no hay nada que rotar
+                if created or (getattr(rec, "custom_claims", None) or {}).get("pwRotated"):
+                    _demo_state["rotated"] = True
         custom = firebase_auth.create_custom_token(uid, {"demo": True})
     except Exception as exc:  # noqa: BLE001
         logger.warning("[demo] no se pudo emitir el token de la demo (%s).", exc_label(exc))
         raise HTTPException(status_code=503, detail="La demo no está disponible por ahora. Intenta de nuevo en un momento.")
-    _rotate_demo_password(uid)
+    with _demo_lock:
+        _rotate_demo_password(uid)
     return {"token": custom.decode() if isinstance(custom, bytes) else custom}
 
 

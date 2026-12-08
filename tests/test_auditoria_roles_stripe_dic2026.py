@@ -167,7 +167,7 @@ def test_checkout_usa_el_precio_fijo_del_catalogo(client, monkeypatch):
                     json={"plan": "Investor", "billingCycle": "yearly"})
     assert r.status_code == 200, r.text
     assert creadas[0]["line_items"] == [{"price": "price_inv_anual", "quantity": 1}]
-    assert creadas[0]["cancel_url"].endswith("/planes")
+    assert creadas[0]["cancel_url"].endswith("/planes?checkout=cancelled")
 
 
 def test_checkout_sin_catalogo_cae_a_precio_en_linea_con_la_marca_nueva(client, monkeypatch):

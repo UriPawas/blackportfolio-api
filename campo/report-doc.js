@@ -6,7 +6,8 @@
    Todos los textos fijos viven en STR.es. Textos fijos en STR.es. */
 (function () {
   'use strict';
-  function fxw() { var T = window.CampoTracker, b = (T && T.base) || 'MXN', f = (T && T.fx && T.fx.foreign) || (b === 'USD' ? 'MXN' : 'USD'); return { n: f === 'MXN' ? 'peso' : 'dólar', pl: f === 'MXN' ? 'pesos' : 'dólares', pair: f + '/' + b, bpl: b === 'MXN' ? 'pesos' : b === 'USD' ? 'dólares' : b }; }
+  var REPCUR = null; /* moneda base y "de fuera" del informe que se pinta (meta.ccy / meta.fxForeign): la base viva de la app ya no es la suya */
+  function fxw() { var T = window.CampoTracker, b = (REPCUR && REPCUR.b) || (T && T.base) || 'MXN', f = (REPCUR && REPCUR.f) || (T && T.fx && T.fx.foreign) || (b === 'USD' ? 'MXN' : 'USD'); return { n: f === 'MXN' ? 'peso' : 'dólar', pl: f === 'MXN' ? 'pesos' : 'dólares', pair: f + '/' + b, bpl: b === 'MXN' ? 'pesos' : b === 'USD' ? 'dólares' : b }; }
   var STR = {
     es: {
       brand: 'Portify', kicker: 'Informe del portafolio', sample: window.CAMPO_REAL ? 'Con tus datos' : 'Datos de muestra', generated: 'Generado el ', pageOf: function (n, N) { return 'Página ' + n + ' de ' + N; },
@@ -44,7 +45,7 @@
   var MINUS = '−';
   function esc(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
   function sgn(v, eps) { return v > (eps || 0.00005) ? 'up' : v < -(eps || 0.00005) ? 'dn' : ''; }
-  function symR() { var d = window.PORTIFY_DEMO; return d && d.fmt && d.fmt.sym ? d.fmt.sym() : '$'; }
+  function symR() { var d = window.PORTIFY_DEMO; return d && d.fmt && d.fmt.sym ? d.fmt.sym((REPCUR && REPCUR.b) || undefined) : '$'; }
   function cents(v) { var c = Math.round(Math.abs(v) * 100); return (v < 0 && c ? MINUS : '') + symR() + nf2.format(c / 100); }
   function centsAbs(c) { return symR() + nf2.format(Math.abs(c) / 100); }
   function pctAbs(v, d) { return (d === 2 ? nf2 : nf1).format(Math.abs(v) * 100) + ' %'; }
@@ -117,7 +118,7 @@
     return out.join('') + '</svg>';
   }
 
-  function RPfmt() { return window.CampoReport.fmt; }
+  function RPfmt() { var RP = window.CampoReport; return REPCUR && REPCUR.b && RP.fmtFor ? RP.fmtFor(REPCUR.b) : RP.fmt; } /* atado a la moneda del informe que se arma */
   function pc(v, d) { return RPfmt().pct(v, d) || (d === 2 ? '0.00 %' : '0.0 %'); }
   function ptsO(v) { return RPfmt().pts(v) || '0.0 pts'; }
 
@@ -130,6 +131,7 @@
   function td(v, cls, raw) { return '<td' + (cls ? ' class="' + cls + '"' : '') + '>' + (raw ? v : esc(v)) + '</td>'; }
 
   function build(R, opts) {
+    REPCUR = { b: R.meta && R.meta.ccy, f: R.meta && R.meta.fxForeign };
     var S = STR[(opts && opts.lang) || 'es'] || STR.es, F = RPfmt(), K = R.kpis, M = R.meta, per = M.period || {}, secN = 0, notes = [], blocks = [];
     function sec(title) { secN++; return '<header class="crd-sh" data-keep-with-next data-min-space="230" data-section="' + esc(title) + '"><span class="crd-sn">' + secN + '</span><h2>' + esc(title) + '</h2></header>'; }
     function p(t, cls) { return '<p class="crd-p' + (cls ? ' ' + cls : '') + '">' + esc(t) + '</p>'; }

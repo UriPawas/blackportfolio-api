@@ -20,11 +20,13 @@
   /* ---------- formato (para los textos generados; las vistas formatean sus cifras) ---------- */
   /* moneda extranjera frente a la base: USD cuando la base no es dólar, MXN cuando lo es */
   function FXW() { var b = T.base || 'MXN', f = (T.fx && T.fx.foreign) || (b === 'USD' ? 'MXN' : 'USD'); return { n: f === 'MXN' ? 'peso' : 'dólar', pl: f === 'MXN' ? 'pesos' : 'dólares', pair: f + '/' + b, b: b, vs: { MXN: 'al peso', USD: 'al dólar', EUR: 'al euro', GBP: 'a la libra', CAD: 'al dólar canadiense', BRL: 'al real' }[b] || 'a ' + b }; }
-  function SYM() { var d = window.PORTIFY_DEMO; return d && d.fmt && d.fmt.sym ? d.fmt.sym() : '$'; }
-  function money(v) { var a = Math.round(Math.abs(v)); return (v < 0 && a ? '−' : '') + SYM() + nf0.format(a); }
+  /* c: moneda del informe. Sin ella manda la base VIVA de la app, que al pintar ya no es la del informe (build() la restaura al
+     terminar): un informe en dólares se imprimía con el símbolo de pesos. Los renderizadores usan fmtFor(meta.ccy). */
+  function SYM(c) { var d = window.PORTIFY_DEMO; return d && d.fmt && d.fmt.sym ? d.fmt.sym(c || undefined) : '$'; }
+  function money(v, c) { var a = Math.round(Math.abs(v)); return (v < 0 && a ? '−' : '') + SYM(c) + nf0.format(a); }
   /* umbrales de "vale la pena mencionarlo" en PESOS convertidos a la moneda del informe (300 dólares no son 300 pesos) */
   function MXB() { return T.rate ? T.rate('MXN') : 1; }
-  function smoney(v) { var a = Math.round(Math.abs(v)); return (a ? (v < 0 ? '−' : '+') : '') + SYM() + nf0.format(a); }
+  function smoney(v, c) { var a = Math.round(Math.abs(v)); return (a ? (v < 0 ? '−' : '+') : '') + SYM(c) + nf0.format(a); }
   function pct(v, d) { var x = v * 100, f = d === 2 ? nf2 : nf1, a = Math.abs(x); return (a < (d === 2 ? 0.005 : 0.05) ? '' : x < 0 ? '−' : '+') + f.format(a) + ' %'; }
   function pts(v) { var a = Math.abs(v); return (a < 0.05 ? '' : v < 0 ? '−' : '+') + nf1.format(a) + ' pts'; }
   function isoMs(s) { return Date.parse(s + 'T12:00:00Z'); }
@@ -67,10 +69,10 @@
     for (var t = s + 1; t <= e; t++) { var den = C.den(V, F, t); if (!(den > 0)) continue; r.push((V[t] - V[t - 1] - F[t]) / den); rb.push(b[t] / b[t - 1] - 1); idx.push(t); }
     var n = r.length, mean = 0, mb = 0, i; for (i = 0; i < n; i++) { mean += r[i]; mb += rb[i]; } mean /= n || 1; mb /= n || 1;
     var v = 0, cov = 0, vb = 0; for (i = 0; i < n; i++) { v += (r[i] - mean) * (r[i] - mean); cov += (r[i] - mean) * (rb[i] - mb); vb += (rb[i] - mb) * (rb[i] - mb); }
-    /* anualización por el TIEMPO que cubren las observaciones, no por un número fijo: la rejilla es de días hábiles y en cripto
-       cada rendimiento del lunes ya trae el fin de semana. Con √365 sobre 251 rendimientos la volatilidad cripto salía ~20 % más
-       alta, y (1+TWR)^(365/251) elevaba un año completo a la 1.45. Misma base que Desempeño: años = días naturales / 365. */
-    var years = n ? (isoMs(dates[idx[n - 1]]) - isoMs(dates[idx[0] - 1])) / 864e5 / 365 : 0, ppy = years > 0 ? n / years : 252;
+    /* misma convención que Desempeño: √252 con la rejilla de días hábiles; solo en un portafolio de pura cripto se anualiza por el
+       TIEMPO que cubren las observaciones (el rendimiento del lunes ya trae el fin de semana: con √365 sobre 251 rendimientos la
+       volatilidad salía ~20 % más alta). Antes también la bolsa usaba n/años y la volatilidad no coincidía con la de Desempeño. */
+    var years = n ? (isoMs(dates[idx[n - 1]]) - isoMs(dates[idx[0] - 1])) / 864e5 / 365 : 0, ppy = crypto && years > 0 ? n / years : 252;
     var sd = n > 1 ? Math.sqrt(v / (n - 1)) : 0, vol = sd * Math.sqrt(ppy);
     var best = -1, worst = -1; for (i = 0; i < n; i++) { if (best < 0 || r[i] > r[best]) best = i; if (worst < 0 || r[i] < r[worst]) worst = i; }
     var g = C.twrSeries(V, F, s), pk = 100, pkI = s, mdd = 0, mp = s, mt = s;
@@ -228,7 +230,7 @@
     var name = isTodos(P) ? 'Todos los portafolios' : P.name;
     var dv = M.dividends(P), nextDiv = dv.projected.filter(function (x) { return x.date <= addDays(asOf, 45); });
     return {
-      meta: { portfolioId: isTodos(P) ? 'todos' : P.id, portfolioName: name, currency: T.base || 'MXN', period: per, periodLabel: per.label, periodName: per.name, generatedAt: asOf,
+      meta: { portfolioId: isTodos(P) ? 'todos' : P.id, portfolioName: name, currency: T.base || 'MXN', fxForeign: (T.fx && T.fx.foreign) || null, period: per, periodLabel: per.label, periodName: per.name, generatedAt: asOf,
         benchmark: bench.name || L.benchmark, lang: 'es', tone: 'campo', ccy: T.base || 'MXN', plan: T.limit && T.limit.plan, sessions: e - s, isRecent: isRecent, sample: !window.CAMPO_REAL },
       kpis: K, risk: risk, series: series,
       /* Ola 2: poder adquisitivo real y costo del efectivo del periodo (CampoAnalisis); null si el módulo no cargó */
@@ -237,14 +239,14 @@
       composition: { start: compS, end: compE }, fx: fx, markets: mkts,
       activity: { count: tx.length, deposits: dep, withdrawals: wd, buys: buys.length, sells: sells.length, dividends: divs.map(function (x) { return { date: x.date, ticker: x.tk, amount: x.mxn }; }), events: tx },
       upcoming: { dividends: nextDiv, earnings: contrib.reduce(function (a, x) { return a.concat(upcomingFor(x.ticker, asOf, 30)); }, []) },
-      highlights: highlights(K, risk, compS, mkts, contrib.filter(function (x) { return !x.cash; }), fx),
+      highlights: highlights(K, risk, compE, mkts, contrib.filter(function (x) { return !x.cash; }), fx),
       footnotes: [
         'Rendimiento ponderado por tiempo (TWR): encadena los rendimientos diarios y quita el efecto de cuándo aportaste o retiraste.',
         'Ganancia = valor final − valor inicial − aportaciones netas del periodo. Incluye dividendos, lo realizado y el tipo de cambio.',
         'Rendimiento ponderado por dinero: Dietz modificado del periodo; sí refleja el momento de tus aportaciones.',
         'Contribución: lo que cada posición aportó al TWR, en puntos; la suma de todas es el TWR.',
         'Efecto del ' + FXW().n + ': la parte del resultado de tus posiciones en ' + FXW().pl + ' que viene del ' + FXW().pair + ', a precio en ' + FXW().pl + ' de cada día.',
-        'Volatilidad anualizada según el tiempo que cubre el periodo (días naturales ÷ 365, igual en cripto y en bolsa); el Sharpe solo se reporta con 60 sesiones o más (tasa libre de riesgo ' + nf2.format(risk.rf * 100) + ' %' + (risk.rfName ? ', ' + risk.rfName : '') + ', promedio de la vigente en el periodo).',
+        'Volatilidad anualizada con √252 sesiones (un portafolio solo de cripto, por el tiempo que cubre el periodo), como en Desempeño; el Sharpe solo se reporta con 60 sesiones o más (tasa libre de riesgo ' + nf2.format(risk.rf * 100) + ' %' + (risk.rfName ? ', ' + risk.rfName : '') + ', promedio de la vigente en el periodo).',
         (window.CAMPO_REAL ? 'Este informe describe lo que pasó con tus datos; no es una recomendación de inversión.' : 'Datos de muestra. Este informe describe lo que pasó; no es una recomendación de inversión.')
       ]
     };
@@ -320,5 +322,7 @@
   }
   function buildIn(pf, per) { return inBase(pf, function (q) { return build(q, per); }); }
   window.CampoReport = { periods: periods, custom: custom, build: buildIn, brief: brief, lint: lint, BRIEF_PROMPT: BRIEF_PROMPT,
-    fmt: { money: money, smoney: smoney, pct: pct, pts: pts, dLong: dLong, dShort: dShort } };
+    fmt: { money: money, smoney: smoney, pct: pct, pts: pts, dLong: dLong, dShort: dShort },
+    /* formato atado a la moneda del informe (meta.ccy): lo que pinta un informe en dólares sale en dólares aunque la app esté en pesos */
+    fmtFor: function (c) { return { money: function (v) { return money(v, c); }, smoney: function (v) { return smoney(v, c); }, pct: pct, pts: pts, dLong: dLong, dShort: dShort }; } };
 })();

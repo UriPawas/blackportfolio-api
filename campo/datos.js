@@ -91,7 +91,7 @@
     var isDemo = isDemoUser(user), trusted = false;
     try {
       var ts = parseInt(localStorage.getItem('totp_trusted_' + user.uid) || '', 10);
-      trusted = isFinite(ts) && (Date.now() - ts) <= 3.5 * 24 * 60 * 60 * 1000 && !!localStorage.getItem('bp-2fa-token');
+      trusted = isFinite(ts) && (Date.now() - ts) <= 7 * 24 * 60 * 60 * 1000 && !!localStorage.getItem('bp-2fa-token'); /* 7 días, como login.js y el token del servidor: con 3.5 rebotaba al código entre el día 4 y el 7 */
     } catch (e) { }
     if (!isDemo && !trusted && await A().isTwoFactorEnabled(user.uid)) return false;
     sessionStorage.setItem('totp_verified', user.uid);
@@ -115,6 +115,7 @@
     if (url.indexOf(API + '/') !== 0 || PUBLIC_API.test(url.slice(API.length))) return null;
     try { var u = A().firebaseAuth.currentUser; return u ? 'Bearer ' + await u.getIdToken() : null; } catch (e) { return null; }
   }
+  var UNVERIFIED = false;
   async function getJSON(url, tries) {
     tries = tries || 2;
     for (var k = 0; k < tries; k++) {
@@ -126,6 +127,11 @@
         var r = await fetch(url, init); clearTimeout(to);
         if (r.status === 404) return null;
         if (r.ok) return await r.json();
+        if (r.status === 403) { /* correo sin verificar o beta cerrada: no se reintenta, y se avisa en vez de pasar por "sin resultados" */
+          var jb = await r.json().catch(function () { return {}; });
+          if (jb && jb.detail === 'email_verification_required') { UNVERIFIED = true; try { doc.dispatchEvent(new CustomEvent('campo:email-unverified')); } catch (e) { } }
+          return null;
+        }
         if (r.status === 429) await sleep(3000 * (k + 1));
       } catch (e) { /* red: reintenta */ }
       if (k < tries - 1) await sleep(900 * (k + 1));
@@ -657,6 +663,7 @@
     /* libros reales */
     var plan = (boot0.user && boot0.user.plan) || 'Explorer';
     ME = { plan: plan, admin: String((boot0.user && boot0.user.role) || '').toLowerCase() === 'admin', demo: isDemoUser(user, boot0) };
+    verifyBanner(user);
     RAW = JSON.parse(JSON.stringify(pfs)); VER = boot0.portfolioVersion || 0;
     var specs = pfs.map(function (P, k) { return specOf(P, k, warnings); });
     /* moneda del consolidado (Inicio, lista y "Todos"): la del portafolio que más pesa; el usuario puede cambiarla */
@@ -704,7 +711,7 @@
         { name: 'Explorer', usd: 0, usdYear: 0, mxn: 'No pide tarjeta', portfolios: '1', positions: '10', ai: 5, cta: 'Empezar gratis' },
         { name: 'Investor', usd: 19, usdYear: 15, mxn: '≈ $349 MXN', portfolios: '3', positions: '50', ai: 25, cta: 'Elegir Investor' },
         { name: 'Advisor Pro', usd: 59, usdYear: 47, mxn: '≈ $1,090 MXN', portfolios: 'Ilimitados', positions: 'Ilimitadas', ai: 60, cta: 'Elegir Advisor Pro' },
-        { name: 'Wealth Desk', usd: 129, usdYear: 103, mxn: '≈ $2,390 MXN', portfolios: 'Ilimitados', positions: 'Ilimitadas', ai: 120, cta: 'Hablar con nosotros' }
+        { name: 'Wealth Desk', usd: 129, usdYear: 103, mxn: '≈ $2,390 MXN', portfolios: 'Ilimitados', positions: 'Ilimitadas', ai: 120, cta: 'Elegir Wealth Desk' }
       ],
       user: { email: u.email || fu.email || '', name: u.displayName || fu.displayName || (fs.fullName && fs.fullName !== 'Usuario' ? fs.fullName : ''), photo: fs.photoURL || '', plan: plan, role: u.role || '', billing: u.billing || {} },
       fmt: {
@@ -725,7 +732,7 @@
       send: authSend,
       portfolios: specs, paths: ctx.paths, catalog: catalog, grid: grid, fx: fxS, warnings: warnings, version: boot0.portfolioVersion || 0,
       mxnPer: mxnPer, mxnAt: mxnAt, fxMissing: fxMissing, rebase: rebase, attribute: attribute, foreignOf: foreignOf, defaultCcy: defaultCcy, currencies: currencies, rates: rates,
-      replay: replay, historyMonthly: historyMonthly, api: function (path) { return getJSON(API + path, 2); },
+      replay: replay, historyMonthly: historyMonthly, api: function (path) { return getJSON(API + path, 2); }, emailBlocked: function () { return UNVERIFIED; },
       /* motor cuantitativo (Capa 2): régimen global y GARCH/volatilidades de 5 años por emisora; null si falla */
       quant: { regime: function () { return authGet('/quant/regime').catch(function () { return null; }); },
         inputs: function (tickers) { return authSend('/quant/portfolio-inputs', 'POST', { tickers: tickers }).then(function (r) { return r.status === 200 ? r.json : null; }); },
@@ -766,6 +773,28 @@
       var r = await fetch(API + path, { method: method, headers: h, body: JSON.stringify(body), cache: 'no-store' });
       var j = await r.json().catch(function () { return {}; }); return { status: r.status, json: j || {} };
     } catch (e) { return { status: 0, json: { detail: 'network' } }; }
+  }
+  /* correo sin verificar (alta con correo y contraseña): el servidor responde 403 email_verification_required en búsqueda, fundamentales y
+     escrituras. Antes se veía como "No encontramos «AAPL»" o "No tienes permiso"; ahora hay un aviso fijo con reenvío y comprobación. */
+  function verifyBanner(user) {
+    try {
+      if (!user || user.emailVerified || ME.demo || doc.getElementById('campoVerify')) return;
+      if ((user.providerData || []).some(function (p) { return p.providerId === 'google.com'; })) return;
+      var host = doc.querySelector('.app-main'); if (!host) return;
+      var b = doc.createElement('div'); b.id = 'campoVerify'; b.className = 'campo-verify'; b.setAttribute('role', 'status');
+      b.innerHTML = '<span class="cv-t">Falta verificar tu correo <b></b>. Hasta entonces no podrás buscar en Mercados ni guardar cambios.</span><span class="cv-a"><button type="button" class="btn btn-secondary btn-sm" data-vr="resend">Reenviar enlace</button><button type="button" class="btn btn-ghost btn-sm" data-vr="done">Ya lo verifiqué</button></span><span class="cv-m" aria-live="polite"></span>';
+      b.querySelector('b').textContent = user.email || '';
+      host.insertBefore(b, host.firstChild);
+      var msg = b.querySelector('.cv-m');
+      b.addEventListener('click', async function (e) {
+        var t = e.target.closest('[data-vr]'); if (!t) return; t.disabled = true;
+        try {
+          if (t.dataset.vr === 'resend') { var r = await A().resendEmailVerification(); msg.textContent = r.ok ? 'Enlace enviado. Si no llega en cinco minutos, revisa el correo no deseado.' : (r.error || 'No se pudo reenviar.'); }
+          else { await user.reload(); if (user.emailVerified) { await user.getIdToken(true); b.remove(); location.reload(); return; } msg.textContent = 'Todavía no vemos la confirmación. Abre el enlace del correo y vuelve a intentar.'; }
+        } catch (er) { msg.textContent = 'No se pudo comprobar. Inténtalo de nuevo.'; }
+        t.disabled = false;
+      });
+    } catch (e) { }
   }
   function errMsg(r) {
     var d = r.json && r.json.detail;
@@ -1192,15 +1221,17 @@
       return commit(function (arr) {
         var P = pfById(arr, id); if (!P) return { error: 'No encontramos ese portafolio.' };
         var TT = { COMPRA: 'buy', VENTA: 'sell', DIVIDENDO: 'div', DEPOSITO: 'dep', RETIRO: 'wd' }, key = function (t, d, tk, q, px) { return [t, d, up(tk || 'CASH'), (+q || 0).toFixed(6), (+px || 0).toFixed(6)].join('|'); };
-        var have = {}; (P.transactions || []).forEach(function (t) { if (t && TT[t.type]) have[key(TT[t.type], localDate(t.date), t.ticker, t.type === 'DEPOSITO' || t.type === 'RETIRO' ? 1 : t.quantity, t.price)] = 1; });
+        /* un dividendo se reconoce por su IMPORTE TOTAL (el archivo trae el monto; el movimiento guardado, dividendo por acción × títulos): antes se saltaba
+           la revisión y reimportar el mismo archivo lo duplicaba todo e inflaba el efectivo */
+        var have = {}; (P.transactions || []).forEach(function (t) { if (!t || !TT[t.type]) return; have[t.type === 'DIVIDENDO' ? key('div', localDate(t.date), t.ticker, 0, r2(t.net != null ? num(t.net) : num(t.price) * num(t.quantity))) : key(TT[t.type], localDate(t.date), t.ticker, t.type === 'DEPOSITO' || t.type === 'RETIRO' ? 1 : t.quantity, t.price)] = 1; });
         var list = (rows || []).slice().sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : (a.i || 0) - (b.i || 0); }), done = 0, skipped = 0;
         for (var k = 0; k < list.length; k++) {
           var r = list[k], u = { t: r.t, date: r.date, tk: r.tk, ccy: r.ccy };
           if (r.t === 'dep' || r.t === 'wd') u.amount = r.amount;
           else if (r.t === 'div') { var qd = qtyHeldOn(P, up(r.tk), r.date); u.px = qd > 0 ? r.amount / qd : 0; }
           else { u.qty = r.qty; u.px = r.px; u.comm = r.qty > 0 && r.px > 0 && r.fee > 0 ? r.fee / (r.qty * r.px) * 100 : 0; if (r.fx > 0) u.fx = r.fx; }
-          var kk = key(r.t, r.date, r.tk, r.t === 'dep' || r.t === 'wd' ? 1 : (r.t === 'div' ? 0 : r.qty), r.t === 'dep' || r.t === 'wd' ? r.amount : (r.t === 'div' ? 0 : r.px));
-          if (r.t !== 'div' && have[kk]) { skipped++; continue; }
+          var kk = key(r.t, r.date, r.tk, r.t === 'dep' || r.t === 'wd' ? 1 : (r.t === 'div' ? 0 : r.qty), r.t === 'div' ? r2(num(r.amount)) : r.t === 'dep' || r.t === 'wd' ? r.amount : r.px);
+          if (have[kk]) { skipped++; continue; }
           var res = txIntent(id, u)(arr);
           if (res && res.error) return { error: 'Fila ' + (r.line || k + 1) + ' (' + r.date + (r.tk ? ' · ' + r.tk : '') + '): ' + res.error, row: r.line || k + 1 };
           have[kk] = 1; done++;

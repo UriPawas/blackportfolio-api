@@ -583,9 +583,9 @@
     function frac(fn) { var c = 0; for (var q = 0; q < n; q++) if (fn(term[q])) c++; return c / n; }
     var fails = []; if (goal) for (p = 0; p < n; p++) if (term[p] < goal) fails.push(goal - term[p]);
     fails.sort(function (a, b) { return a - b; });
-    var nomK = P.real ? PiF[Math.min(M, PiF.length - 1)] : 1, flowsN = new Float64Array(M1);
+    var piEnd = PiF[Math.min(M, PiF.length - 1)], nomK = P.real ? piEnd : 1, flowsN = new Float64Array(M1);
     for (m = 1; m <= M; m++) { var pf2 = PiF[Math.min(m, PiF.length - 1)]; flowsN[m] = m <= P.accM ? P.c * (P.indexed ? pf2 : 1) : -(P.wd || 0) * pf2; }
-    function cagr(v) { if (P.wd > 0) return null; var r = irr(P.V0, flowsN, v * nomK, M); return r == null ? null : { nominal: r, real: (1 + r) / Math.pow(nomK, 12 / M) - 1 }; }
+    function cagr(v) { if (P.wd > 0) return null; var r = irr(P.V0, flowsN, v * nomK, M); return r == null ? null : { nominal: r, real: (1 + r) / Math.pow(piEnd, 12 / M) - 1 }; } /* real SIEMPRE deflactado con Π_M: con "valor de hoy" apagado nomK = 1 y real salía igual al nominal */
     /* cola: CVaR 95 % = promedio del peor 5 % del valor final; CDaR 95 % = promedio del peor 5 % de la caída máxima */
     var n5 = Math.max(1, Math.floor(0.05 * n)), cv = 0, cd = 0; for (p = 0; p < n5; p++) { cv += term[p]; cd += mdS[n - 1 - p]; } cv /= n5; cd /= n5;
     var uw = Float32Array.from(R.uwd).sort(), cens = 0; for (p = 0; p < n; p++) if (R.uwc[p]) cens++;

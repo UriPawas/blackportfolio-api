@@ -336,7 +336,7 @@ def _fx_mundo(monkeypatch, base, ccy):
     datos = {"AAA": camino(0.01, 100), "MXN=X": camino(0.005, 18), "EURMXN=X": camino(0.006, 20)}
     monkeypatch.setattr(qe, "yahoo_daily", lambda s, sym, y, i: (fechas, datos[sym]) if sym in datos else ([], np.array([])))
     cap = {}
-    monkeypatch.setattr(qe, "tactical_model", lambda r, vix: cap.setdefault("r", np.array(r)) is not None and {})
+    monkeypatch.setattr(qe, "tactical_model", lambda r, vix, ppy=252.0: cap.setdefault("r", np.array(r)) is not None and {})
     qe.vol_forecast(None, ["AAA"], [1.0], [ccy], base)
     return cap["r"], {k: np.diff(np.log(v)) for k, v in datos.items()}
 

@@ -339,7 +339,7 @@
     trades.forEach(function (t, i) {
       var a = as[i]; commT += t.commission;
       if (t.amount > 0) buys += t.amount;
-      if (t.amount < 0) { sells -= t.amount; var f = -t.amount / a.mv; t.gain = -t.amount - f * a.basis; if (a.ck === 'crypto') gCr += t.gain; else if (a.ck !== 'debt') gSec += t.gain; }
+      if (t.amount < 0) { sells -= t.amount; var f = -t.amount / a.mv; t.gain = -t.amount - t.commission - f * a.basis; /* la comisión (con IVA) de la venta es deducible: sin ella el ISR salía de más */ if (a.ck === 'crypto') gCr += t.gain; else if (a.ck !== 'debt') gSec += t.gain; }
       t.valueAfter = a.mv + t.amount;
     });
     var taxSec = Math.max(0, gSec) * A.isr, taxCr = Math.max(0, gCr) * A.isrCrypto;
@@ -451,12 +451,13 @@
     views.forEach(function (v) {
       if (/^factor:/.test(v.target || '') && v.kind !== 'relative') return;
       var t = viewRow(inp, v.target); if (!t) return;
-      var row = Float64Array.from(t.row);
-      /* el benchmark también lleva su signo (en base USD, "el dólar sube" resta a lo que está en pesos): sin él la vista relativa
-         sumaba lo que debía restar */
+      /* el signo vive en la FILA (objetivo y benchmark por igual): en base USD, "el dólar sube" resta a lo que está en pesos. Con
+         el signo en la fila, Q = P·Π + δ ya es la diferencia que pidió la hipótesis; antes el objetivo no lo llevaba en la fila
+         y se lo ponía a δ, así que "USDMXN le gana a VOO por 5 pp" empujaba a VOO hacia arriba en vez de hacia abajo */
+      var row = new Float64Array(k); for (i = 0; i < k; i++) row[i] = t.sign * t.row[i];
       if (v.kind === 'relative') { var b = viewRow(inp, v.benchmark); if (!b) return; for (i = 0; i < k; i++) row[i] -= b.sign * b.row[i]; }
       var pp = 0; for (i = 0; i < k; i++) pp += row[i] * Pi[i];
-      rows.push(row); Qv.push(pp + t.sign * clamp(+v.delta || 0, -0.35, 0.35)); cf.push(clamp(+v.confidence || 0.5, 0.1, 0.9));
+      rows.push(row); Qv.push(pp + clamp(+v.delta || 0, -0.35, 0.35)); cf.push(clamp(+v.confidence || 0.5, 0.1, 0.9));
     });
     var K = rows.length, Pf = new Float64Array(K * k); rows.forEach(function (r, j) { Pf.set(r, j * k); });
     var mu = K ? Q.blWoodbury(Pi, flat(inp.cov), Pf, Qv, cf, 1 / (inp.Y + A.kUnc), k, K) : Pi;
@@ -898,7 +899,7 @@
       return c === 'MXN' ? t.mx : t.intl;
     }
     /* e.roc: la emisora está marcada como reembolso de capital (datos.js, P.capitalReturn): no retiene ISR */
-    var rec = L.events.filter(function (e) { return e.t === 'div'; }).map(function (e) { var w = e.roc ? 0 : e.mxn * wh(e.tk, e.ccy); return { date: e.date, ticker: e.tk, name: e.name, qty: e.qty, dps: e.px, ccy: e.ccy, fx: e.fx, gross: e.mxn, withholding: w, net: e.mxn - w, roc: !!e.roc }; });
+    var rec = L.events.filter(function (e) { return e.t === 'div'; }).map(function (e) { var w = e.roc ? 0 : e.mxn * wh(e.tk, e.ccy); return { date: e.date, ticker: e.tk, name: e.name, qty: e.qty, dps: e.px, ccy: e.ccy, lc: lcOf[e.tk] || e.ccy, fx: e.fx, gross: e.mxn, withholding: w, net: e.mxn - w, roc: !!e.roc }; });
     var last = {}; rec.forEach(function (r) { if (!last[r.ticker] || r.date > last[r.ticker]) last[r.ticker] = r.date; });
     var proj = [], per = {};
     /* producción: sin tabla de dividendos fija. Se repite, un año después, cada pago que recibiste en los últimos 12 meses

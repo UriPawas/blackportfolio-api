@@ -8,7 +8,8 @@
   var F = RP.fmt, W = 1600, H = 900;
   var nf0 = new Intl.NumberFormat('es-MX', { maximumFractionDigits: 0 }), nf1 = new Intl.NumberFormat('es-MX', { minimumFractionDigits: 1, maximumFractionDigits: 1 }), nf2 = new Intl.NumberFormat('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
-  function fxw() { var T = window.CampoTracker, b = (T && T.base) || 'MXN', f = (T && T.fx && T.fx.foreign) || (b === 'USD' ? 'MXN' : 'USD'); return { n: f === 'MXN' ? 'peso' : 'dólar', pl: f === 'MXN' ? 'pesos' : 'dólares', pair: f + '/' + b, bpl: b === 'MXN' ? 'pesos' : b === 'USD' ? 'dólares' : b }; }
+  var REPCUR = null; /* moneda base y "de fuera" del informe que se pinta (meta.ccy / meta.fxForeign): la base viva de la app ya no es la suya */
+  function fxw() { var T = window.CampoTracker, b = (REPCUR && REPCUR.b) || (T && T.base) || 'MXN', f = (REPCUR && REPCUR.f) || (T && T.fx && T.fx.foreign) || (b === 'USD' ? 'MXN' : 'USD'); return { n: f === 'MXN' ? 'peso' : 'dólar', pl: f === 'MXN' ? 'pesos' : 'dólares', pair: f + '/' + b, bpl: b === 'MXN' ? 'pesos' : b === 'USD' ? 'dólares' : b }; }
   var STR = { es: {
     brand: 'Portify', kickCover: 'Informe del portafolio', sample: window.CAMPO_REAL ? 'Con tus datos · no es asesoría' : 'Datos de muestra',
     gainLab: 'Ganancia del periodo', twrSub: 'ponderado por tiempo', vs: 'frente a',
@@ -240,7 +241,8 @@
 
   /* ============================== motor ============================== */
   function render(mount, report, opts) {
-    opts = opts || {}; var S = STR.es, reduce = function () { return !!(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches); }, rafs = {}, timers = [], dead = false, scale = 1;
+    opts = opts || {}; F = RP.fmtFor ? RP.fmtFor(report.meta && report.meta.ccy) : RP.fmt; REPCUR = { b: report.meta && report.meta.ccy, f: report.meta && report.meta.fxForeign };
+    var S = STR.es, reduce = function () { return !!(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches); }, rafs = {}, timers = [], dead = false, scale = 1;
     var ctx = { r: report, S: S, hov: {} }, slides = [];
     SL.forEach(function (fn) { var o = null; try { o = fn(ctx); } catch (e) { if (window.console) console.error('crk slide', e); } if (o) slides.push(o); });
     var root = document.createElement('div'); root.className = 'crk'; root.tabIndex = 0; root.setAttribute('role', 'region'); root.setAttribute('aria-roledescription', 'presentación'); root.setAttribute('aria-label', report.meta.portfolioName + ' · ' + report.meta.periodLabel);

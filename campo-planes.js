@@ -15,6 +15,16 @@
   var lerp = function (a, b, t) { return a + (b - a) * t; };
   function esc(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;'); }
 
+  /* Stripe devuelve aquí con ?checkout=cancelled cuando cierras el pago: se dice que no hubo cobro (antes caías en la página sin explicación) */
+  (function cancelNotice() {
+    if (new URLSearchParams(location.search).get('checkout') !== 'cancelled') return;
+    var m = $('#contenido'); if (!m) return;
+    var p = doc.createElement('p'); p.className = 'pl-notice'; p.setAttribute('role', 'status');
+    p.textContent = 'Cancelaste el pago y no se te cobró nada. Cuando quieras, elige un plan para continuar.';
+    m.insertBefore(p, m.firstChild);
+    try { history.replaceState(null, '', location.pathname + location.hash); } catch (e) { /* sin historial */ }
+  })();
+
   /* ================= barra fija y menú de secciones (≤860 px) ================= */
   (function nav() {
     var bar = $('.nav'), btn = $('#navMenu'), links = $('#navLinks'); if (!bar) return;
@@ -175,8 +185,12 @@
     function reveal() { foot.classList.add('in'); }
     if (reduce() || !('IntersectionObserver' in window)) reveal();
     else {
-      var io = new IntersectionObserver(function (es) { if (es.some(function (e) { return e.isIntersecting; })) { reveal(); io.disconnect(); } }, { threshold: 0.12 });
+      /* umbral 0: con 0.12 un pie más alto que ~8 pantallas (o un salto directo al fondo en un visor bajo) nunca llegaba al 12 % y se quedaba sin revelar */
+      var io = new IntersectionObserver(function (es) { if (es.some(function (e) { return e.isIntersecting; })) { reveal(); io.disconnect(); removeEventListener('scroll', atEnd); } }, { threshold: 0 });
       io.observe(foot);
+      /* red de seguridad: si la página llegó al fondo, el pie se muestra pase lo que pase con el observador */
+      var atEnd = function () { if (innerHeight + scrollY >= doc.documentElement.scrollHeight - 4) { reveal(); io.disconnect(); removeEventListener('scroll', atEnd); } };
+      addEventListener('scroll', atEnd, { passive: true }); atEnd();
     }
 
     /* estado de la BMV (lun-vie 08:30-15:00 CDMX; horario regular, no considera días festivos) */

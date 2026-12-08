@@ -162,3 +162,10 @@ html.fi-lock { overflow: hidden; scrollbar-gutter: stable; }
   .pk-btn:active, .fi-per button:active { transform: none; }
   body.fi-open .toast, body.fi-open .toast.on { transform: translateX(-50%); }
 }
+
+/* Aviso fijo: correo sin verificar (datos.js verifyBanner) */
+.campo-verify { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s3); margin: 0 0 var(--s3); padding: var(--s2) var(--s3); border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--inset); color: var(--text-2); font-size: 13px; line-height: 1.45; }
+.campo-verify .cv-t b { color: var(--text); font-weight: 600; overflow-wrap: anywhere; }
+.campo-verify .cv-a { display: flex; flex-wrap: wrap; gap: var(--s1); margin-left: auto; }
+.campo-verify .cv-m { flex-basis: 100%; color: var(--text-3); }
+.campo-verify .cv-m:empty { display: none; }

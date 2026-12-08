@@ -264,8 +264,13 @@
 
   /* nombres conocidos de cada símbolo */
   var nm = {};
-  (D.positions || []).forEach(function (p) { if (p && p.ticker) nm[up(p.ticker)] = p.name || p.ticker; });
-  (D.markets || []).forEach(function (m) { if (m && m.y) nm[up(m.y)] = m.sym; });
+  function syncNames() {
+    (D.positions || []).forEach(function (p) { if (p && p.ticker) nm[up(p.ticker)] = p.name || p.ticker; });
+    (D.markets || []).forEach(function (m) { if (m && m.y) nm[up(m.y)] = m.sym; });
+  }
+  syncNames();
+  /* una posición nueva (registrar, importar) trae su nombre sin recargar la página */
+  if (win.CampoTracker && win.CampoTracker.on) win.CampoTracker.on('change', function (e) { if (e && e.type !== 'hover') syncNames(); });
   function nameOf(sym, meta) {
     var n = nm[sym];
     if (!n || n === sym) n = meta && meta.name && meta.name !== sym ? meta.name : (n || sym);
@@ -295,6 +300,7 @@
       return u ? u.getIdToken().then(function (t) { return 'Bearer ' + t; }, function () { return null; }) : Promise.resolve(null);
     } catch (e) { return Promise.resolve(null); }
   }
+  var needVerify = false; /* el servidor contestó 403 email_verification_required: lo vacío NO es "sin resultados" */
   function attempt(url, n) {
     var ctl = win.AbortController ? new AbortController() : null, to = ctl ? setTimeout(function () { ctl.abort(); }, 12000) : 0;
     return bearer(url).then(function (tok) {
@@ -303,6 +309,7 @@
     }).then(function (r) {
       clearTimeout(to);
       if (r.status === 429) return { retry: 3000 };
+      if (r.status === 403) return r.json().then(function (j) { if (j && j.detail === 'email_verification_required') needVerify = true; return { ok: 1, v: null }; }, function () { return { ok: 1, v: null }; });
       if (r.status >= 400 && r.status < 500) return { ok: 1, v: null };
       if (r.ok) return r.json().then(function (v) { return { ok: 1, v: v }; });
       return { retry: 700 };
@@ -608,7 +615,7 @@
       fetchSearch(q).then(function (list) { return list; }, function () { return null; }).then(function (list) {
         if (my !== tok) return; sb.classList.remove('is-busy');
         if (list === null) { pendingEnter = false; paint([], q, 'No pudimos buscar ahora. Intenta de nuevo.'); return; }
-        paint(list.length ? [{ list: list }] : [], q, 'No encontramos «' + esc(q) + '». Prueba con el ticker (p. ej. WALMEX.MX).');
+        paint(list.length ? [{ list: list }] : [], q, needVerify && !list.length ? 'Verifica tu correo para buscar en Mercados. Reenvía el enlace desde el aviso de arriba.' : 'No encontramos «' + esc(q) + '». Prueba con el ticker (p. ej. WALMEX.MX).');
       });
     }
     function run(flush) {
@@ -1571,7 +1578,7 @@
       if (a === 'go') go(b.dataset.s);
       else if (a === 'unfollow') unfollow(b.dataset.s);
       else if (a === 'cmp-x') removeCompare(b.dataset.s);
-      else if (a === 'retry') { cdrop(st.sym); rt.hasChart = rt.hasChart && !!rt.main; loadingSoon(true); loadMain({ mode: 'sweep', win: 'period' }); fetchDaily(st.sym).then(function (dl) { rt.daily = dl; paintPerf(); paintStats(); paintQuote(); }, noop); }
+      else if (a === 'retry') { cdrop(st.sym); rt.hasChart = rt.hasChart && !!rt.main; loadingSoon(true); loadMain({ mode: 'sweep', win: 'period' }); var rsym = st.sym; fetchDaily(rsym).then(function (dl) { if (rsym !== st.sym) return; rt.daily = dl; paintPerf(); paintStats(); paintQuote(); }, noop); }
       else if (a === 'pos') { var p = findPos(st.sym); if (p) doc.dispatchEvent(new CustomEvent('campo:open-position', { detail: { ticker: p.ticker } })); }
     }
   }

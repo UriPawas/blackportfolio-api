@@ -136,3 +136,6 @@ html.motion-ok .pl-matrix.pl-arm.in .pl-yes svg { animation: pl-draw 460ms var(-
   .pl-chev, .pl-faq summary, .pl-tbl tbody tr > * { transition: none; }
   .pl-faq details[open] p { animation: none; }
 }
+
+/* Aviso al volver de un pago cancelado (?checkout=cancelled) */
+.pl-notice { max-width: 1120px; margin: var(--s-4) auto 0; padding: 12px 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--s2); color: var(--text-2); font-size: 14px; line-height: 1.5; }

@@ -62,7 +62,7 @@
     RL.historyMonthly([sym]).then(function (H) { if (cur !== sym) return; var x = H[sym]; var html = seasHTML(sym, x && x.points); se.innerHTML = html; se.hidden = !html; });
     if (noFin(sym)) return;
     var p = finCache[sym] || (finCache[sym] = RL.api('/financials/' + encodeURIComponent(sym)));
-    p.then(function (j) { if (cur !== sym) return; var html = finHTML(sym, j); fe.innerHTML = html; fe.hidden = !html; }, function () { });
+    p.then(function (j) { if (!j) delete finCache[sym]; /* un fallo (null) no se cachea para siempre: la próxima vez se reintenta */ if (cur !== sym) return; var html = finHTML(sym, j); fe.innerHTML = html; fe.hidden = !html; }, function () { delete finCache[sym]; });
   }
   /* ---------- rotación sectorial ---------- */
   var rotDone = false;

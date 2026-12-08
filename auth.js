@@ -229,7 +229,7 @@
 
   async function saveInvestorProfile(profile) {
     const user = firebaseAuth.currentUser;
-    if (!user) throw new Error("No hay una sesion activa.");
+    if (!user) throw new Error("No hay una sesión activa.");
     const data = { investorProfile: profile };
     const merged = { ...getExtra(user.uid), ...data };
     localStorage.setItem(EXTRA_KEY + user.uid, JSON.stringify(merged));
@@ -246,6 +246,22 @@
   // que volver a entrar en el mismo navegador no pida el código (la contraseña sí se
   // pide siempre). Antes se borraban aquí (auditoría 2026-09-03) y el código salía en
   // cada inicio de sesión. Solo se descarta el estado de la pestaña actual.
+  // El token 2FA vive en UNA clave global del navegador: si otra cuenta entra después, el de la anterior se quedaba y se mandaba
+  // como si fuera suyo (403 «2fa_required» y rebote al código). Se anota de quién es y se descarta el que no es de quien entra.
+  const TWOFA_OWNER_KEY = "bp-2fa-owner";
+  function _saveTwoFactorToken(tok) {
+    try {
+      localStorage.setItem(TWOFA_TOKEN_KEY, tok);
+      const u = firebaseAuth.currentUser;
+      if (u) localStorage.setItem(TWOFA_OWNER_KEY, u.uid);
+    } catch {}
+  }
+  function _dropForeignTwoFactorToken(uid) {
+    try {
+      const owner = localStorage.getItem(TWOFA_OWNER_KEY);
+      if (owner && uid && owner !== uid) { localStorage.removeItem(TWOFA_TOKEN_KEY); localStorage.removeItem(TWOFA_OWNER_KEY); }
+    } catch {}
+  }
   function _clearTwoFactorSession() {
     try {
       sessionStorage.removeItem(TWOFA_TOKEN_KEY);
@@ -290,6 +306,7 @@
   // Se llama antes de que Campo lea sus claves (datos.js, al conocer al usuario).
   function isolateLocalData(uid) {
     if (!uid) return;
+    _dropForeignTwoFactorToken(uid);
     try {
       const owner = localStorage.getItem(LOCAL_OWNER_KEY);
       if (owner === uid) return;
@@ -362,13 +379,14 @@
         ? await signInDemo()
         : await firebaseAuth.signInWithEmailAndPassword(email, password);
       markFreshLogin();
+      _dropForeignTwoFactorToken(result.user.uid);
       await syncFromFirestore(result.user.uid);
       writeLastSeen(result.user.uid);
       return { ok: true, user: buildSession(result.user) };
     } catch (err) {
       const c = err.code;
       if (c === "auth/user-not-found" || c === "auth/wrong-password" || c === "auth/invalid-credential" || c === "auth/invalid-email") {
-        return { ok: false, error: "Correo o contrasena incorrectos." };
+        return { ok: false, error: "Correo o contraseña incorrectos." };
       }
       if (c === "auth/too-many-requests") {
         return { ok: false, error: "Demasiados intentos. Intenta mas tarde.", locked: true, remainingMs: 15 * 60 * 1000 };
@@ -402,14 +420,22 @@
         requestedPlan,
         checkoutReady: false,
         isDemo: false,
-        createdAt: new Date().toISOString()
+        createdAt: new Date().toISOString(),
+        // consentimiento expreso (LFPDPPP art. 8): el servidor pone la fecha y la versión de los textos; los avisos por correo son opt-in
+        consent: { terms: true, comms: payload.commsOptIn === true }
       };
       try { localStorage.setItem(EXTRA_KEY + user.uid, JSON.stringify(userData)); } catch {}
+      // Con la beta cerrada, PATCH /account/profile exige estar en la allowlist (403 beta_closed) y el canje del código es lo que
+      // te mete en ella: se canjea ANTES de escribir el perfil. Antes el perfil (nombre, plan pedido, alta) se perdía en silencio.
+      const betaCode = (payload.betaCode || "").trim();
+      const beta = betaCode ? await redeemBetaCode(betaCode) : null;
       await _2faApi("/account/profile", "PATCH", userData);
-      return buildSession(user);
+      const session = buildSession(user);
+      if (beta) session.beta = beta;
+      return session;
     } catch (err) {
       if (err.code === "auth/email-already-in-use") throw new Error("Ya existe una cuenta con ese correo.");
-      if (err.code === "auth/weak-password") throw new Error("La contrasena debe tener al menos 6 caracteres.");
+      if (err.code === "auth/weak-password") throw new Error("La contraseña debe tener al menos 6 caracteres.");
       throw new Error("Error al crear la cuenta. Intenta de nuevo.");
     }
   }
@@ -457,16 +483,16 @@
     } catch (err) {
       const c = err.code;
       if (c === "auth/popup-closed-by-user" || c === "auth/cancelled-popup-request") {
-        return { ok: false, error: "Inicio de sesion cancelado." };
+        return { ok: false, error: "Inicio de sesión cancelado." };
       }
-      return { ok: false, error: "Error al iniciar sesion con Google." };
+      return { ok: false, error: "Error al iniciar sesión con Google." };
     }
   }
 
   async function changePassword(email, currentPassword, newPassword) {
     const user = firebaseAuth.currentUser;
     if (!user) return { ok: false, error: "No autenticado." };
-    if (newPassword.length < 8) return { ok: false, error: "La contrasena debe tener al menos 8 caracteres." };
+    if (newPassword.length < 8) return { ok: false, error: "La contraseña debe tener al menos 8 caracteres." };
     try {
       const cred = firebase.auth.EmailAuthProvider.credential(email, currentPassword);
       await user.reauthenticateWithCredential(cred);
@@ -474,15 +500,15 @@
       return { ok: true };
     } catch (err) {
       if (err.code === "auth/wrong-password" || err.code === "auth/invalid-credential") {
-        return { ok: false, error: "La contrasena actual es incorrecta." };
+        return { ok: false, error: "La contraseña actual es incorrecta." };
       }
-      return { ok: false, error: "Error al cambiar la contrasena." };
+      return { ok: false, error: "Error al cambiar la contraseña." };
     }
   }
 
   async function completePlanSelection(plan = "Explorer") {
     const user = firebaseAuth.currentUser;
-    if (!user) throw new Error("No hay una sesion activa.");
+    if (!user) throw new Error("No hay una sesión activa.");
     const data = {
       planSelectionCompleted: true,
       requestedPlan: normalizePlan(plan)
@@ -571,8 +597,8 @@
   async function verifyTwoFactorSetup(token) {
     const r = await _2faApi("/2fa/verify-setup", "POST", { code: token });
     if (r._status === 200 && r.ok) {
-      if (r.token) localStorage.setItem(TWOFA_TOKEN_KEY, r.token);
-      return { ok: true, backupCodes: Array.isArray(r.backupCodes) ? r.backupCodes : [] };
+      if (r.token) _saveTwoFactorToken(r.token);
+      return { ok: true };
     }
     return { ok: false, error: r.detail || "Código incorrecto. Intenta de nuevo." };
   }
@@ -580,42 +606,25 @@
   async function verifyTwoFactor(token) {
     const r = await _2faApi("/2fa/verify", "POST", { code: token });
     if (r._status === 200 && r.valid) {
-      if (r.token) localStorage.setItem(TWOFA_TOKEN_KEY, r.token);
+      if (r.token) _saveTwoFactorToken(r.token);
       // en un dispositivo nuevo el perfil no se pudo sincronizar antes del código (el servidor lo exige): ahora sí
       const cur = firebaseAuth.currentUser;
       if (cur) { try { await syncFromFirestore(cur.uid); } catch {} }
-      return {
-        valid: true,
-        usedBackupCode: r.usedBackupCode === true,
-        backupCodesRemaining: typeof r.backupCodesRemaining === "number" ? r.backupCodesRemaining : null,
-      };
+      return { valid: true };
     }
     return { valid: false, error: r.detail || "Código incorrecto. Comprueba la app e intenta de nuevo." };
   }
 
-  async function regenerateBackupCodes(token) {
-    const r = await _2faApi("/2fa/backup-codes/regenerate", "POST", { code: token });
-    if (r._status === 200 && r.ok) {
-      return { ok: true, backupCodes: Array.isArray(r.backupCodes) ? r.backupCodes : [] };
-    }
-    return { ok: false, error: r.detail || "Código incorrecto. Intenta de nuevo." };
-  }
-
   async function getTwoFactorStatus() {
     const r = await _2faApi("/2fa/status", "GET");
-    if (r._status === 200 && typeof r.enabled === "boolean") {
-      return {
-        enabled: r.enabled,
-        backupCodesRemaining: typeof r.backupCodesRemaining === "number" ? r.backupCodesRemaining : null,
-      };
-    }
-    return { enabled: false, backupCodesRemaining: null };
+    if (r._status === 200 && typeof r.enabled === "boolean") return { enabled: r.enabled };
+    return { enabled: false };
   }
 
   async function disableTwoFactor(token) {
     const r = await _2faApi("/2fa/disable", "POST", { code: token });
     if (r._status === 200 && r.ok) {
-      localStorage.removeItem(TWOFA_TOKEN_KEY);
+      localStorage.removeItem(TWOFA_TOKEN_KEY); localStorage.removeItem(TWOFA_OWNER_KEY);
       sessionStorage.removeItem(TWOFA_TOKEN_KEY);
       return { ok: true };
     }
@@ -633,47 +642,59 @@
     return getExtra(uid).totpEnabled === true;
   }
 
-  // ── 2FA email fallback (Firebase passwordless sign-in link) ────────────────
-  // For users who lost their authenticator: send a one-time sign-in link to
-  // their email. Clicking it proves email ownership and completes the 2FA gate.
-  // Works on the free Spark plan — no Cloud Functions or SMTP needed.
-  const EMAIL_FOR_SIGNIN_KEY = "bp-email-for-signin";
-
-  async function sendRecoveryEmailLink() {
-    const user = firebaseAuth.currentUser;
-    if (!user || !user.email) {
-      return { ok: false, error: "Tu cuenta no tiene un correo asociado." };
-    }
+  // ── Contraseña olvidada: enlace por correo (lo manda Firebase) ───────────────
+  // Responde IGUAL exista o no la cuenta: si no, este formulario serviría para averiguar quién tiene cuenta.
+  async function sendPasswordReset(email) {
+    const addr = String(email || "").trim();
+    if (!addr) return { ok: false, error: "Escribe tu correo electrónico." };
     try {
-      await firebaseAuth.sendSignInLinkToEmail(user.email, {
-        url: window.location.origin + window.location.pathname,
-        handleCodeInApp: true,
-      });
-      localStorage.setItem(EMAIL_FOR_SIGNIN_KEY, user.email);
-      return { ok: true, email: user.email };
+      try {
+        await firebaseAuth.sendPasswordResetEmail(addr, { url: window.location.origin + "/login", handleCodeInApp: false });
+      } catch (err) {
+        // si este dominio no está en «Dominios autorizados» de Firebase no hay enlace de regreso, pero el correo debe salir
+        if (err && /continue-uri/.test(String(err.code))) await firebaseAuth.sendPasswordResetEmail(addr);
+        else throw err;
+      }
+      return { ok: true };
     } catch (err) {
-      return { ok: false, error: err.message || "No se pudo enviar el enlace." };
+      const code = err && err.code;
+      if (code === "auth/user-not-found") return { ok: true };
+      if (code === "auth/invalid-email") return { ok: false, error: "Ese correo no parece válido." };
+      if (code === "auth/too-many-requests") return { ok: false, error: "Demasiados intentos. Espera unos minutos y vuelve a intentarlo." };
+      return { ok: false, error: "No se pudo enviar el correo. Revisa tu conexión e inténtalo de nuevo." };
     }
   }
 
-  function isEmailSignInLink() {
-    try { return firebaseAuth.isSignInWithEmailLink(window.location.href); }
-    catch { return false; }
+  // ── Recuperación de la cuenta por correo ────────────────────────────────────
+  // Quien perdió su autenticador pide un enlace a SU correo (lo manda el servidor), entra con su contraseña y lo confirma:
+  // hacen falta la contraseña y el buzón. El secreto viaja en el fragmento (#recover=…) del enlace; mientras se inicia
+  // sesión se guarda en sessionStorage (solo esta pestaña) y se borra al usarse.
+  const RECOVER_KEY = "bp-2fa-recover";
+
+  async function requestTwoFactorRecovery() {
+    const r = await _2faApi("/2fa/recovery/request", "POST");
+    if (r._status === 200 && r.ok) return { ok: true, email: r.email || "" };
+    return { ok: false, error: r.detail || "No se pudo enviar el correo. Inténtalo de nuevo." };
   }
 
-  async function completeEmailSignInLink() {
+  async function confirmTwoFactorRecovery(token) {
+    const r = await _2faApi("/2fa/recovery/confirm", "POST", { token });
+    if (r._status === 200 && r.ok) { clearRecoveryToken(); return { ok: true }; }
+    return { ok: false, error: r.detail || "El enlace no es válido o ya caducó. Pide uno nuevo." };
+  }
+
+  // Lee #recover=… de la URL, lo guarda y limpia la barra de direcciones (el secreto no se queda a la vista ni en el historial).
+  function captureRecoveryToken() {
     try {
-      let email = localStorage.getItem(EMAIL_FOR_SIGNIN_KEY);
-      if (!email) email = window.prompt("Confirma tu correo para completar el acceso:");
-      if (!email) return { ok: false, error: "Correo requerido para continuar." };
-      const result = await firebaseAuth.signInWithEmailLink(email, window.location.href);
-      markFreshLogin();
-      localStorage.removeItem(EMAIL_FOR_SIGNIN_KEY);
-      return { ok: true, uid: result.user.uid };
-    } catch (err) {
-      return { ok: false, error: err.message || "Enlace inválido o expirado." };
-    }
+      const m = /(?:^|[#&])recover=([A-Za-z0-9_-]{20,200})/.exec(location.hash || "");
+      if (!m) return null;
+      sessionStorage.setItem(RECOVER_KEY, m[1]);
+      history.replaceState(null, "", location.pathname + location.search);
+      return m[1];
+    } catch { return null; }
   }
+  function pendingRecoveryToken() { try { return sessionStorage.getItem(RECOVER_KEY); } catch { return null; } }
+  function clearRecoveryToken() { try { sessionStorage.removeItem(RECOVER_KEY); } catch {} }
 
   // ── Session Timeout por Inactividad ──────────────────────────────────────────
   const INACTIVITY_MS      = 15 * 60 * 1000; // 15 minutos
@@ -704,6 +725,7 @@
     localStorage.removeItem(LAST_ACTIVITY_KEY);
     ACTIVITY_EVENTS.forEach(e => window.removeEventListener(e, _onActivity));
     _clearTwoFactorSession(firebaseAuth.currentUser && firebaseAuth.currentUser.uid);
+    stashLocalData();   // como el cierre manual: lo de esta cuenta se guarda aparte y no queda a la vista (antes solo lo hacía clearSession)
     firebaseAuth.signOut().then(() => { window.location.href = "login.html"; });
   }
 
@@ -774,12 +796,14 @@
     verifyTwoFactorSetup,
     verifyTwoFactor,
     disableTwoFactor,
-    regenerateBackupCodes,
     getTwoFactorStatus,
     isTwoFactorEnabled,
-    sendRecoveryEmailLink,
-    isEmailSignInLink,
-    completeEmailSignInLink,
+    sendPasswordReset,
+    requestTwoFactorRecovery,
+    confirmTwoFactorRecovery,
+    captureRecoveryToken,
+    pendingRecoveryToken,
+    clearRecoveryToken,
     startSessionTimeout,
     stopSessionTimeout,
     getUsers: () => [],

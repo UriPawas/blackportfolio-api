@@ -21,6 +21,7 @@ cálculo son puras (reciben arreglos) y se prueban con datos sintéticos en test
 """
 from __future__ import annotations
 
+import datetime
 import importlib
 import math
 import time
@@ -394,7 +395,7 @@ def calibrate_from(raw: dict, until: Optional[str] = None, restarts: int = 5):
     mult["debt"] = [1.0, 1.0, 1.0]; dmu["debt"] = [0.0, 0.0, 0.0]
     # volatilidad anual incondicional de cada proxy (semanal × √52): con los multiplicadores da la covarianza de cada régimen,
     # que usa el estrés condicional de Escenarios (propagación de choques y distancia de Mahalanobis)
-    cvol = {c: round(float(np.nanstd(r) * math.sqrt(52)), 5) for c, r in proxies.items() if np.isfinite(r).sum() >= 150}
+    cvol = {c: round(float(np.nanstd(r, ddof=1) * math.sqrt(52)), 5) for c, r in proxies.items() if np.isfinite(r).sum() >= 150}
     names = [c for c in CLASS_PROXY if c in mult]
     Xc = np.column_stack([proxies[c] for c in names])
     by = [nearest_corr(weighted_corr(Xc, gamma[:, k])) for k in range(3)]
@@ -469,7 +470,7 @@ def portfolio_inputs(session, tickers, years: int = 5):
             continue
         r = np.diff(np.log(a)); R[s] = r
         rr = r[np.isfinite(r)]
-        info = {"weeks": int(len(rr)), "sigma": round(float(np.std(rr) * math.sqrt(52)), 5) if len(rr) > 30 else None}
+        info = {"weeks": int(len(rr)), "sigma": round(float(np.std(rr, ddof=1) * math.sqrt(52)), 5) if len(rr) > 30 else None}
         g = gjr_fit(rr) if len(rr) >= 100 else None
         if g:
             info["garch"] = g
@@ -487,7 +488,8 @@ def portfolio_inputs(session, tickers, years: int = 5):
 # Lo que SÍ se puede pronosticar: la volatilidad (memoria larga) y la distribución de la caída próxima condicionada a ella.
 # No se pronostica el precio. Validación temporal: entrenamiento en el 70 % más viejo, prueba en el 30 % más reciente con un
 # embargo de H días (los objetivos se traslapan); las métricas fuera de muestra se REPORTAN junto al pronóstico.
-H_TAC = 63  # ~90 días naturales
+H_TAC = 63  # ~90 días naturales con 252 barras al año (con otra frecuencia: H_TAC·ppy/252)
+PPY = 252  # barras por año con la malla bursátil; la malla de un portafolio con cripto trae ~365
 
 
 def _ridge(X, y, lam):
@@ -531,7 +533,7 @@ def _sig(z):
     return 1 / (1 + np.exp(-z))
 
 
-def tactical_features(r, vix=None):
+def tactical_features(r, vix=None, ppy=PPY):
     """Variables causales diarias de los rendimientos log del portafolio (solo información hasta t)."""
     r = np.asarray(r, float)
     n = len(r)
@@ -539,12 +541,12 @@ def tactical_features(r, vix=None):
     def rv(h):
         c = np.concatenate([[0], np.cumsum(r * r)])
         o = np.full(n, np.nan)
-        o[h - 1:] = np.sqrt(252 * (c[h:] - c[:-h]) / h)
+        o[h - 1:] = np.sqrt(ppy * (c[h:] - c[:-h]) / h)
         return o
     neg = np.where(r < 0, r * r, 0.0)
     cn = np.concatenate([[0], np.cumsum(neg)])
     rs = np.full(n, np.nan)
-    rs[21:] = np.sqrt(252 * (cn[22:] - cn[:-22]) / 22)
+    rs[21:] = np.sqrt(ppy * (cn[22:] - cn[:-22]) / 22)
     lv = np.cumsum(r)
     dd = np.full(n, np.nan)
     for t in range(62, n):
@@ -558,7 +560,7 @@ def tactical_features(r, vix=None):
     return np.column_stack(cols), names
 
 
-def tactical_targets(r, H=H_TAC):
+def tactical_targets(r, H=H_TAC, ppy=PPY):
     """Objetivos futuros: volatilidad realizada anual de (t, t+H] y caída máxima dentro de (t, t+H]."""
     r = np.asarray(r, float)
     n = len(r)
@@ -567,7 +569,7 @@ def tactical_targets(r, H=H_TAC):
     vol = np.full(n, np.nan)
     dd = np.full(n, np.nan)
     for t in range(n - H):
-        vol[t] = math.sqrt(252 * (c[t + 1 + H] - c[t + 1]) / H)
+        vol[t] = math.sqrt(ppy * (c[t + 1 + H] - c[t + 1]) / H)
         path = lv[t + 1:t + 2 + H]
         dd[t] = float(np.max(1 - np.exp(path - np.maximum.accumulate(path))))
     return vol, dd
@@ -585,9 +587,13 @@ def _pav_nonincreasing(v):
     return [m for m, n in blocks for _ in range(n)]
 
 
-def tactical_model(r, vix=None, H=H_TAC, step=5):
-    X, names = tactical_features(r, vix)
-    vol, dd = tactical_targets(r, H)
+def tactical_model(r, vix=None, H=None, step=5, ppy=PPY):
+    """`ppy`: barras por año de la serie `r` (252 bursátil, ~365 si la malla trae sábados y domingos por una cripto). Anualiza
+    la volatilidad y fija el horizonte en 90 días naturales: H = round(90/365·ppy) barras (63 con 252, 90 con 365)."""
+    if H is None:
+        H = max(5, int(round(H_TAC * ppy / PPY)))
+    X, names = tactical_features(r, vix, ppy)
+    vol, dd = tactical_targets(r, H, ppy)
     # vol > 1e-6: una ventana sin variación (deuda a tasa fija, emisora ilíquida) daría ln 0 = −∞ y arrastraría todo a NaN
     ok = np.all(np.isfinite(X), 1) & np.isfinite(vol) & (vol > 1e-6) & np.isfinite(dd)
     idx = np.where(ok)[0][::step]
@@ -721,17 +727,23 @@ def vol_forecast(session, tickers, weights, ccys, base="MXN", years=12):
             continue
         r = np.diff(np.log(a)) + dlfx(ccy_of[i])
         ok = np.isfinite(r)
-        R[ok] += w[i] * r[ok]
+        # el rendimiento de una cartera es la suma PONDERADA de rendimientos SIMPLES (e^r − 1), no de log-rendimientos: con pesos
+        # constantes y rebalanceo diario Σ wᵢ·rᵢ(log) subestima el rendimiento de la cartera (Jensen) y sesga la volatilidad
+        R[ok] += w[i] * np.expm1(r[ok])
         W[ok] += w[i]
     good = W > 0.5 * tot
     first = int(np.argmax(good))
-    r = np.where(good, R / np.maximum(W, 1e-12) * tot, 0.0)[first:]
+    r = np.log1p(np.maximum(np.where(good, R / np.maximum(W, 1e-12) * tot, 0.0), -0.999999))[first:]
     vix = al["^VIX"][1:][first:] if "^VIX" in al else None
     if vix is not None and not np.all(np.isfinite(vix)):
         vix = None
-    m = tactical_model(r, vix)
+    # barras por año REALES de la malla: con una cripto (BTC-USD cotiza 365 días) la unión de fechas trae sábados y domingos y
+    # anualizar con 252 subestimaba la volatilidad ~17 % (60 % → 49.9 %), el horizonte "90 días" eran 63 naturales y los años 17.4
+    span = (datetime.date.fromisoformat(dates[-1]) - datetime.date.fromisoformat(dates[first])).days
+    ppy = float(np.clip(len(r) / (span / 365.25), 200.0, 370.0)) if span > 0 else float(PPY)
+    m = tactical_model(r, vix, ppy=ppy)
     if m:
-        m["years"] = round(len(r) / 252, 1)
+        m["years"] = round(len(r) / ppy, 1)
         m["asOf"] = dates[-1]
     return m
 

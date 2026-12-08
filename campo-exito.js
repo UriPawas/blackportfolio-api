@@ -100,7 +100,7 @@
     setPrimary(els.go, state === 'confirmed' || (state === 'current' && !free));
     show(els.sub, (state === 'confirmed' || state === 'current') && !free);
     show(els.retry, state === 'pending');
-    show(els.login, state === 'signin');
+    show(els.login, state === 'signin' || (state === 'pending' && !!o.login));
     show(els.plans, free);
     show(els.home, state !== 'loading');
 
@@ -116,13 +116,18 @@
     try { return !!(await a.syncFromFirestore(user.uid)); } catch (e) { return false; }
   }
 
-  async function confirmPayment(user, sessionId) {
-    setState('loading');
+  /* Stripe puede tardar 1–2 s en dejar la sesión como pagada: antes el primer intento fallido caía en "pendiente" y pedía un clic.
+     Se reintenta solo (espera creciente) salvo cuando lo que falta lo tiene que hacer la persona (segundo factor, correo). */
+  var RETRY_MS = [1500, 2500, 4000, 6000], NEEDS_USER = { '2fa_required': 1, 'email_verification_required': 1 };
+  function sid() { return new URLSearchParams(location.search).get('session_id') || ''; }
+  async function confirmPayment(user, sessionId, attempt) {
+    attempt = attempt || 0;
+    if (!attempt) setState('loading');
     var a = auth(), detail = '', plan = '';
     try {
       var idToken = await user.getIdToken();
       /* el backend exige el segundo factor en facturación: sin la cabecera, una cuenta con 2FA recibe 403 justo después de pagar */
-      var twofa = ''; try { twofa = localStorage.getItem('bp-2fa-token') || ''; } catch (e) { /* almacenamiento bloqueado */ }
+      var twofa = ''; try { twofa = localStorage.getItem('bp-2fa-token') || sessionStorage.getItem('bp-2fa-token') || ''; } catch (e) { /* almacenamiento bloqueado */ }
       var headers = { 'Content-Type': 'application/json', Authorization: 'Bearer ' + idToken };
       if (twofa) headers['X-2FA-Token'] = twofa;
       var res = await fetch(API + '/billing/stripe/confirm', { method: 'POST', headers: headers, body: JSON.stringify({ sessionId: sessionId }) });
@@ -141,9 +146,13 @@
       var sess = a && a.getSession ? a.getSession() : null;
       paintPlan(plan, sess);
       setState('confirmed', { plan: plan });
+    } else if (!NEEDS_USER[detail] && attempt < RETRY_MS.length) {
+      els.lede.textContent = 'Stripe todavía está liquidando el cobro. Seguimos intentando…'; els.live.textContent = els.lede.textContent;
+      await new Promise(function (r) { setTimeout(r, RETRY_MS[attempt]); });
+      return confirmPayment(user, sessionId, attempt + 1);
     } else {
       /* un cobro hecho que no se pudo confirmar no se queda mudo: el webhook de Stripe aplica el plan igual */
-      setState('pending', { note: DETAIL[detail] || detail || DEFAULT_NOTE });
+      setState('pending', { note: DETAIL[detail] || detail || DEFAULT_NOTE, login: detail === '2fa_required' });
     }
   }
 
@@ -167,6 +176,8 @@
     if (user && /^cs_[A-Za-z0-9_]{10,200}$/.test(sessionId)) confirmPayment(user, sessionId);
   });
 
+  /* iniciar sesión sin perder el pago que se está confirmando: login.html?next=success.html?session_id=… vuelve aquí */
+  if (els.login && /^cs_[A-Za-z0-9_]{10,200}$/.test(sid())) els.login.href = 'login.html?next=' + encodeURIComponent('success.html?session_id=' + sid());
   setState('loading');
   var a0 = auth();
   if (!a0 || !a0.firebaseAuth) {

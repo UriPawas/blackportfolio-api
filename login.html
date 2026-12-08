@@ -64,7 +64,7 @@
         <div class="form-row">
           <label for="loginEmail">Correo electrónico</label>
           <input id="loginEmail" name="email" type="email" autocomplete="email" inputmode="email" spellcheck="false" autocapitalize="none"
-                 placeholder="demo@blackportfolio.ai" required>
+                 placeholder="tu@correo.com" required>
         </div>
 
         <div class="form-row">
@@ -98,6 +98,7 @@
       </form>
 
       <p class="switch">¿No tienes cuenta? <a href="registro.html" class="lnk" data-gate>Crea una</a></p>
+      <p class="switch">¿Solo quieres mirar? <button type="button" class="forgot-pw-btn" id="demoBtn">Probar la demo</button> · solo lectura, sin crear cuenta</p>
       <p class="note">El acceso está en beta por invitación. Si tienes un código, puedes canjearlo al entrar. El segundo factor (TOTP) se verifica en el servidor.</p>
     </div>
 
@@ -144,15 +145,46 @@
     </p>
 
     <div class="otp-fallback">
-      <button id="otpBackupToggle" class="otp-fallback-link" type="button" aria-expanded="false" aria-controls="otpBackupWrap">Perdí mi autenticador: usar un código de respaldo</button>
-      <div id="otpBackupWrap" class="otp-backup-wrap hidden">
-        <input id="otpBackupInput" class="dashboard-input otp-backup-input" type="text"
-               inputmode="text" autocomplete="one-time-code" maxlength="12"
-               placeholder="xxxx-xxxx" aria-label="Código de respaldo">
-        <button id="otpBackupVerifyBtn" class="btn btn-primary" type="button">Entrar con código de respaldo</button>
-      </div>
-      <button id="otpEmailFallbackBtn" class="otp-fallback-link" type="button">Tampoco lo tengo: enviar un enlace de acceso por correo</button>
+      <button id="otpEmailFallbackBtn" class="otp-fallback-link" type="button">Perdí mi autenticador: restablecerlo por correo</button>
       <p id="otpFallbackMsg" class="otp-fallback-msg hidden" aria-live="polite"></p>
+    </div>
+  </div>
+</div>
+
+<!-- ── Contraseña olvidada: se pide el correo y se manda el enlace ────────── -->
+<div id="forgotOverlay" class="otp-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="forgotTitle">
+  <form class="totp-setup-card" id="forgotForm" novalidate>
+    <h2 id="forgotTitle">Restablece tu contraseña</h2>
+    <p class="totp-sub">Escribe el correo de tu cuenta y te enviamos un enlace para crear una contraseña nueva.</p>
+    <div class="form-row">
+      <label for="forgotEmail">Correo electrónico</label>
+      <input id="forgotEmail" type="email" autocomplete="email" inputmode="email" spellcheck="false" autocapitalize="none" placeholder="tu@correo.com" required>
+    </div>
+    <p id="forgotMsg" class="form-message" aria-live="polite"></p>
+    <div class="totp-setup-retry">
+      <button id="forgotSend" class="btn btn-primary" type="submit">Enviarme el enlace</button>
+      <button id="forgotCancel" class="btn btn-ghost" type="button">Cerrar</button>
+    </div>
+  </form>
+</div>
+
+<!-- ── Consentimiento de una cuenta NUEVA con Google (LFPDPPP art. 8) ─────── -->
+<div id="consentOverlay" class="otp-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="consentTitle">
+  <div class="totp-setup-card">
+    <h2 id="consentTitle">Antes de continuar</h2>
+    <p class="totp-sub">Portify trata datos financieros y patrimoniales. Necesitamos tu consentimiento expreso para abrir la cuenta.</p>
+    <label class="consent" data-required="true">
+      <input type="checkbox" id="gConsentTerms">
+      <span>He leído el <a href="privacy.html" target="_blank" rel="noopener">Aviso de privacidad</a> y el <a href="terms.html" target="_blank" rel="noopener">Alcance del servicio</a>, y <b>consiento expresamente</b> el tratamiento de mis datos financieros y patrimoniales para operar mi cuenta.</span>
+    </label>
+    <label class="consent">
+      <input type="checkbox" id="gConsentComms">
+      <span>Quiero recibir avisos de producto y el resumen semanal de mi portafolio por correo. <span class="consent__opt">Opcional. Puedes retirarlo cuando quieras sin perder el servicio.</span></span>
+    </label>
+    <p id="gConsentMsg" class="form-message" aria-live="polite"></p>
+    <div class="totp-setup-retry">
+      <button id="gConsentOk" class="btn btn-primary" type="button">Aceptar y continuar</button>
+      <button id="gConsentNo" class="btn btn-ghost" type="button">Cancelar y salir</button>
     </div>
   </div>
 </div>
@@ -204,37 +236,21 @@
       </div>
     </div>
 
-    <div id="totpSetupBackupView" class="hidden">
-      <h2>Verificación activada</h2>
-      <p class="totp-sub">
-        Guarda estos <strong>códigos de respaldo</strong>. Cada uno sirve una sola vez para entrar
-        si pierdes el autenticador, y no se vuelven a mostrar.
-      </p>
-      <div id="totpSetupBackupCodes" class="backup-codes-grid"></div>
-      <div class="backup-codes-actions">
-        <button id="totpSetupBackupCopy" class="btn btn-secondary" type="button">Copiar</button>
-        <button id="totpSetupBackupDownload" class="btn btn-secondary" type="button">Descargar .txt</button>
-      </div>
-      <label class="backup-codes-ack">
-        <input id="totpSetupBackupAck" type="checkbox">
-        <span>Guardé mis códigos en un lugar seguro</span>
-      </label>
-      <button id="totpSetupBackupContinue" class="btn btn-primary" type="button" disabled>Continuar</button>
-    </div>
   </div>
 </div>
 
-<script src="monitoring.js"></script>
+<script src="monitoring.js?v=2"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-app-check-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-auth-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore-compat.js"></script>
 <script src="assets/qrcode.min.js"></script>
+<script src="assets/qrcode-shim.js"></script>
 <script src="assets/qr-shim.js"></script>
 <script src="theme-v4.js"></script>
-<script src="auth.js?v=18"></script>
-<script src="plan-picker.js?v=5"></script>
-<script src="login.js?v=13"></script>
+<script src="auth.js?v=21"></script>
+<script src="plan-picker.js?v=6"></script>
+<script src="login.js?v=16"></script>
 <script src="campo-acceso.js?v=2"></script>
 </body>
 </html>

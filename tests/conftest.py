@@ -67,7 +67,9 @@ class FakeAuth:
         }
 
     def __call__(self):
-        return dict(self.token)
+        d = dict(self.token)
+        d.setdefault("auth_time", int(__import__("time").time()))   # un ID token real siempre lo trae (último inicio de sesión)
+        return d
 
 
 @pytest.fixture

@@ -105,7 +105,7 @@
     var modeHTML = '<section class="prb-s panel" aria-labelledby="' + id + 'h2"><div class="panel-head"><h2 id="' + id + 'h2">Cómo operar</h2><span class="muted" data-cash>Efectivo disponible ' + fM(inp.cash) + '</span></div><div class="prb-ctl">' +
       '<div class="seg prb-mode" role="group" aria-label="Modo de operación" style="--n:2;--i:0"><span class="seg-pill" aria-hidden="true"></span><button type="button" data-mode="full" aria-pressed="true">Comprar y vender</button><button type="button" data-mode="contrib" aria-pressed="false">Solo comprar (sin impuestos)</button></div>' +
       '<label class="prb-f"><span class="prb-fl">Aportación adicional</span><span class="prb-fi"><span class="prb-pre" aria-hidden="true">' + SYM() + '</span><input type="text" inputmode="numeric" autocomplete="off" data-extra value="0" aria-label="Aportación adicional en ' + BS() + '"><span class="prb-suf" aria-hidden="true">' + BS() + '</span></span></label>' +
-      '<label class="prb-f"><span class="prb-fl">Operación mínima</span><span class="prb-fi"><span class="prb-pre" aria-hidden="true">' + SYM() + '</span><input type="text" inputmode="numeric" autocomplete="off" data-min value="500" aria-label="Operación mínima en ' + BS() + '"><span class="prb-suf" aria-hidden="true">' + BS() + '</span></span></label></div>' +
+      '<label class="prb-f"><span class="prb-fl">Operación mínima</span><span class="prb-fi"><span class="prb-pre" aria-hidden="true">' + SYM() + '</span><input type="text" inputmode="numeric" autocomplete="off" data-min value="' + nf0.format(S.minTrade) + '" aria-label="Operación mínima en ' + BS() + '"><span class="prb-suf" aria-hidden="true">' + BS() + '</span></span></label></div>' +
       '<p class="prb-hint" data-modehint></p></section>';
 
     var driftRows = order.map(function (i) {
@@ -351,7 +351,8 @@
     });
 
     /* ---------- exportar CSV ---------- */
-    function csvCell(v) { var s = String(v == null ? '' : v); return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; }
+    /* texto que empieza con = + - @ se lee como fórmula en Excel: se le antepone ' (los números se quedan numéricos) */
+    function csvCell(v) { var s = String(v == null ? '' : v); if (/^[=+\-@\t\r]/.test(s) && !/^[-+]?\d+(\.?\d+)?$/.test(s)) s = "'" + s; return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; }
     function exportCsv() {
       if (!R || !R.totals.ops) return;
       var tn = S.sel === 'custom' ? 'Personalizado' : byId[S.sel].name, rows = [['Acción', 'Ticker', 'Activo', 'Títulos', 'Precio ' + BS(), 'Monto ' + BS(), 'Peso hoy %', 'Peso objetivo %', 'Peso después %', 'Comisión ' + BS(), 'Ganancia realizada ' + BS(), 'ISR estimado ' + BS()]];

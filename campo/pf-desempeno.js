@@ -45,7 +45,7 @@
     return { T: T, L: L, V: L.V, F: L.F, dates: T.dates, bench: R.calc.benchOf(T, L.benchmark), crypto: crypto, hasCrypto: hasCrypto, rf: rt.rf, rfName: rt.rfName, rfLive: !!rt.rfLive, rfHist: !!rt.hist, rfOver: rt.rfOver, ccy: ccy };
   }
   function yearsBetween(C, s, e) { return (isoMs(C.dates[e]) - isoMs(C.dates[s])) / 864e5 / 365; }
-  function annual(r, years) { return years >= MIN_YEARS ? Math.pow(1 + r, 1 / years) - 1 : null; }
+  function annual(r, years) { return years >= MIN_YEARS && r > -1 ? Math.pow(1 + r, 1 / years) - 1 : null; } /* r ≤ −1 (pérdida total) no tiene tasa anualizada: (1+r)^(1/años) daría NaN o −100 % falso */
   function startOfYtd(C) { var y = C.dates[LAST].slice(0, 4), s = 0; for (var t = 0; t <= LAST; t++) if (C.dates[t].slice(0, 4) < y) s = t; return s; }
 
   /* rendimiento por periodo: cartera TWR vs benchmark (mismas fechas, en MXN) */
@@ -419,7 +419,7 @@
 
     /* ---------- bloques de la Ola 2: poder adquisitivo real y efectivo frente a la tasa libre de riesgo (último año) ---------- */
     var AN = window.CampoAnalisis, anReal = AN ? AN.real(C.L, 0, LAST, C.ccy) : null, anCash = AN ? AN.cashDrag(C.L, 0, LAST) : null, anRows = AN ? AN.vsCetes(C.L, 0, LAST) : [];
-    var anHTML = AN ? '<div class="pfd-cols pfd-cols-an"><section class="pfd-s panel an-s" aria-labelledby="' + id + 'h7"><div class="panel-head"><h2 id="' + id + 'h7">Poder adquisitivo real</h2><span class="muted">Último año · en ' + BS() + ' de hoy</span></div>' + AN.realBlock(anReal) + '</section>' +
+    var anHTML = AN ? '<div class="pfd-cols pfd-cols-an"><section class="pfd-s panel an-s" aria-labelledby="' + id + 'h8"><div class="panel-head"><h2 id="' + id + 'h8">Poder adquisitivo real</h2><span class="muted">Último año · en ' + BS() + ' de hoy</span></div>' + AN.realBlock(anReal) + '</section>' +
       '<section class="pfd-s panel an-s" aria-labelledby="' + id + 'h8"><div class="panel-head"><h2 id="' + id + 'h8">Efectivo sin invertir</h2><span class="muted">Último año</span></div>' + AN.cashBlock(anCash) + '</section></div>' +
       '<section class="pfd-s panel an-s" aria-labelledby="' + id + 'h9"><div class="panel-head"><h2 id="' + id + 'h9">¿Le ganó cada posición a ' + (C.ccy === 'MXN' ? 'Cetes' : C.ccy === 'USD' ? 'los T-Bills' : 'la tasa libre de riesgo') + '?</h2><span class="muted">Ajustado por riesgo</span></div>' + AN.vsBlock(anRows) + '</section>' +
       '<section class="pfd-s panel an-s an-hist" data-anhist aria-label="Tu mezcla de hoy, hacia atrás"></section>' +

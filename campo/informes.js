@@ -175,7 +175,7 @@
       return;
     }
     $('#infPrevS').textContent = rep.meta.portfolioName + ' · ' + rep.meta.periodLabel;
-    var K = rep.kpis, F = C.fmt, g = $('#infG'), tw = $('#infT'), v = $('#infV');
+    var K = rep.kpis, F = C.fmtFor ? C.fmtFor(rep.meta.ccy) : C.fmt, g = $('#infG'), tw = $('#infT'), v = $('#infV');
     tween(g, K.gain, F.smoney); tween(tw, K.twr, function (x) { return F.pct(x, 2); }); tween(v, K.excess * 100, F.pts);
     g.className = 'inf-num ' + (K.gain >= 0 ? 'gain' : 'loss'); tw.className = 'inf-num ' + (K.twr >= 0 ? 'gain' : 'loss'); v.className = 'inf-num ' + (K.excess >= 0 ? 'gain' : 'loss');
     $('#infVsK').textContent = S.vs + ' · ' + rep.meta.benchmark;

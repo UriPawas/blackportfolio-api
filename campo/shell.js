@@ -104,6 +104,13 @@
   /* el libro del Tracker cambia (no en esta versión de solo lectura, pero el contrato lo permite): vuelve a contar */
   if (window.CampoTracker && window.CampoTracker.on) window.CampoTracker.on('change', function (e) { if (e && e.type === 'tx') runKpis(true); });
   doc.addEventListener('campo:real', function () { runKpis(true); });
+  /* los widgets del Inicio leen D.positions al pintarse: tras registrar, importar, crear o borrar se repintan al volver a Inicio (antes se quedaban con lo anterior) */
+  var homeDirty = false;
+  if (window.CampoTracker && window.CampoTracker.on) window.CampoTracker.on('change', function (e) { if (e && e.type !== 'hover') homeDirty = true; });
+  window.addEventListener('campo:section', function (e) {
+    if (!homeDirty || !e.detail || e.detail.sec !== 'inicio') return; homeDirty = false;
+    try { if (window.CampoHub && window.CampoHub.refresh) window.CampoHub.refresh(); } catch (er) { if (window.console) console.error(er); }
+  });
 
   /* ================= fecha de los datos y cuenta ================= */
   $$('[data-asof]').forEach(function (e) { e.textContent = D.asOf; });

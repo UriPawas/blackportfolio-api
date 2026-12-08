@@ -14,6 +14,8 @@
   function easeOut(x) { x = clamp(x, 0, 1); return 1 - Math.pow(1 - x, 3); }
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
   function SYM() { var d = window.PORTIFY_DEMO; return d && d.fmt && d.fmt.sym ? d.fmt.sym() : '$'; }
+  /* un monto pensado en PESOS, en la moneda de la vista y redondeado a 2 cifras (5,000 MXN ≈ 280 USD): los valores por defecto no asumen pesos */
+  function mxs(v) { var t = window.CampoTracker, f = t && t.rate ? t.rate('MXN') : 1; if (!(f > 0) || Math.abs(f - 1) < 1e-9) return v; var x = v * f, p = Math.pow(10, Math.floor(Math.log10(Math.max(x, 1))) - 1); return Math.max(1, Math.round(x / p) * p); }
   function fM(v) { return D.fmt && D.fmt.mxn ? D.fmt.mxn(Math.round(v)) : SYM() + Math.round(v).toLocaleString('es-MX'); }
   var nf1 = new Intl.NumberFormat('es-MX', { maximumFractionDigits: 1 });
   function compact(v) { var a = Math.abs(v); if (a >= 1e6) return SYM() + (Math.round(a / 1e4) / 100).toString() + ' M'; if (a >= 1e3) return SYM() + Math.round(a / 1e3) + ' mil'; return SYM() + Math.round(a); }
@@ -347,7 +349,7 @@
     function fld(nm, label, v, extra) { return '<div class="pmt-fld"><label for="' + id + 'f-' + nm + '">' + label + '</label><div class="pmt-in' + (extra && extra.pre ? ' pre' : '') + (extra && extra.suf ? ' suf' : '') + '">' + (extra && extra.pre ? '<span class="pmt-pre" aria-hidden="true">' + SYM() + '</span>' : '') + '<input id="' + id + 'f-' + nm + '" name="' + nm + '" type="text" inputmode="' + (extra && extra.mode || 'numeric') + '" autocomplete="off" value="' + esc(v) + '"' + (nm === 'name' ? ' maxlength="40"' : '') + ' aria-describedby="' + id + 'e-' + nm + '">' + (extra && extra.suf ? '<span class="pmt-suf" aria-hidden="true">' + extra.suf + '</span>' : '') + '</div><p class="pmt-err" id="' + id + 'e-' + nm + '" data-err="' + nm + '"></p></div>'; }
     function openSheet(g) {
       if (sheet) closeSheet(true);
-      var isNew = !g, d = g || { name: '', target: 1000000, years: 10, monthly: 2000, share: Math.max(5, Math.min(100, 100 - sumShare())) || 100 };
+      var isNew = !g, d = g || { name: '', target: mxs(1000000), years: 10, monthly: mxs(2000), share: Math.max(5, Math.min(100, 100 - sumShare())) || 100 };
       var f = doc.createElement('form'); f.className = 'pmt-sheet panel'; f.noValidate = true; f.setAttribute('aria-labelledby', id + 'sh');
       f.innerHTML = '<h3 id="' + id + 'sh">' + (isNew ? 'Nueva meta' : 'Editar meta') + '</h3><div class="pmt-fg">' +
         fld('name', 'Nombre de la meta', d.name, { mode: 'text' }) + fld('target', 'Monto de la meta (' + realTxt() + ')', d.target.toLocaleString('en'), { pre: true }) +
@@ -369,7 +371,7 @@
       function read() { return { name: qi('name').value.trim(), target: parseNum(qi('target').value), years: parseNum(qi('years').value), monthly: parseNum(qi('monthly').value), share: parseNum(qi('share').value) }; }
       var RULES = {
         name: function (v) { return v.name ? (v.name.length > 40 ? 'Usa 40 caracteres como máximo.' : '') : 'Escribe un nombre para la meta.'; },
-        target: function (v) { return !isFinite(v.target) ? 'Escribe el monto de la meta.' : v.target < 10000 ? 'La meta debe ser de al menos ' + fM(10000) + '.' : v.target > 1e9 ? 'La meta no puede pasar de ' + fM(1e9) + '.' : ''; },
+        target: function (v) { return !isFinite(v.target) ? 'Escribe el monto de la meta.' : v.target < mxs(10000) ? 'La meta debe ser de al menos ' + fM(mxs(10000)) + '.' : v.target > 1e9 ? 'La meta no puede pasar de ' + fM(1e9) + '.' : ''; },
         years: function (v) { return !isFinite(v.years) || v.years !== Math.round(v.years) ? 'Escribe un plazo en años enteros.' : v.years < 1 || v.years > 40 ? 'El plazo va de 1 a 40 años.' : ''; },
         monthly: function (v) { return !isFinite(v.monthly) ? 'Escribe tu aporte mensual (puede ser 0).' : v.monthly > 1e6 ? 'El aporte no puede pasar de ' + fM(1e6) + ' al mes.' : ''; },
         share: function (v) { return !isFinite(v.share) || v.share !== Math.round(v.share) ? 'Escribe un porcentaje entero.' : v.share < 1 || v.share > 100 ? 'La parte asignada va de 1 a 100 %.' : ''; }

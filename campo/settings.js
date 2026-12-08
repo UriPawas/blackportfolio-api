@@ -1,6 +1,6 @@
 /* Campo · Ajustes (sección de la app, producción). Se carga después de datos.js y shell.js.
-   Fase de solo lectura: presenta tu cuenta, plan y límites reales (D.user, D.plans, CampoTracker) y no simula ninguna acción.
-   Lo que cambia datos sensibles (contraseña, verificación en dos pasos, exportar o eliminar datos) se hace en la versión anterior (main-clasico.html).
+   Presenta tu cuenta, plan y límites reales (D.user, D.plans, CampoTracker). Contraseña, nombre, verificación en dos pasos, exportar y
+   eliminar datos y comentarios viven en campo/settings-account.js, que se carga después y llena los huecos [data-acct] de aquí.
    Facturación REAL desde aquí: contratar un plan abre Stripe Checkout (mensual o anual) y, con suscripción viva, un botón abre el portal de Stripe
    (cambiar de plan con prorrateo, método de pago, facturas, cancelar). El estado de cobro lo manda el servidor (bootstrap → user.billing).
    Preferencias reales y locales: tema (window.__campo.setTheme; clave campo-theme-pref), color del avatar (campo-tint), moneda del consolidado
@@ -148,21 +148,23 @@
       card('stH-perfil', 'Perfil', 'Así apareces dentro de Portify.',
         '<div class="st-prof"><div class="st-av-w"><button type="button" class="st-av" id="stAv" data-act="av" aria-haspopup="true" aria-expanded="false" aria-label="Cambiar el color del avatar" style="--t:' + TINTS[S.tint][1] + '"><span data-b="ini">' + esc(ini()) + '</span>' + (U.photo ? '<img src="' + esc(U.photo) + '" alt="" width="64" height="64" referrerpolicy="no-referrer" decoding="async">' : '') + '</button>' +
         '<div class="st-pop" id="stPop" role="radiogroup" aria-label="Color del avatar" hidden>' + t + '</div></div>' +
-        '<div class="st-prof-f"><div class="st-fld"><span class="st-lab">Nombre</span><div class="st-mail"><span class="st-mailv">' + (S.name ? esc(S.name) : 'Sin nombre') + '</span></div></div>' +
+        '<div class="st-prof-f"><div class="st-fld"><span class="st-lab">Nombre</span><div class="st-mail"><span class="st-mailv" id="stName">' + (S.name ? esc(S.name) : 'Sin nombre') + '</span></div></div>' +
         '<div class="st-fld"><span class="st-lab">Correo</span><div class="st-mail"><span class="st-mailv">' + esc(EMAIL) + '</span></div></div></div></div>') +
       /* el uso frente a los límites vive en Plan y facturación (antes estaba repetido aquí); aquí solo el plan y un enlace */
       card('stH-plan0', 'Plan', null,
         row('Plan actual', 'El uso frente a los límites está en Plan y facturación.', '<span class="st-chip" data-k="acc">' + esc(U.plan || 'Sin dato') + '</span>' + cbtn('goPlan', 'Ver plan y uso', 'btn-ghost btn-sm'))) +
-      card('stH-acc', 'Contraseña y datos de la cuenta', 'Por ahora se cambian en la versión anterior de la app (enlace al pie).', '');
+      '<div data-acct="profile"></div><div data-acct="feedback"></div>';
   }
 
   function bSeguridad() {
     return backBtn() + ct('Seguridad') +
-      card('stH-2fa', 'Verificación en dos pasos', 'Códigos de respaldo y dispositivos de confianza.',
-        '<p class="st-note">La verificación en dos pasos, los códigos de respaldo y los dispositivos de confianza se administran por ahora en la versión anterior de la app (enlace al pie).</p>') +
+      '<div data-acct="password"></div><div data-acct="2fa"></div>' +
       card('stH-ses', 'Sesión', null, row('Este dispositivo', 'Cierra tu sesión aquí. Tendrás que volver a entrar.', cbtn('logout', 'Cerrar sesión en este dispositivo', 'btn-secondary btn-sm')));
   }
 
+  /* medidores de uso: se repintan solos cuando cambian los portafolios (antes se quedaban con el conteo del momento de armar Ajustes) */
+  function useHTML() { var P = planOf(U.plan), us = usage(); return P ? use('Portafolios', us.portfolios, P.portfolios) + use('Posiciones en tu portafolio más grande', us.positions, P.positions) : ''; }
+  if (window.CampoTracker && window.CampoTracker.on) window.CampoTracker.on('change', function (e) { var h = doc.getElementById('stUse'); if (h && e && e.type !== 'hover') h.innerHTML = useHTML(); });
   function bPlan() {
     var P = planOf(U.plan), us = usage();
     var cols = (D.plans || []).map(function (p) {
@@ -175,7 +177,7 @@
       card('stH-plan', 'Tu plan', null,
         '<div class="st-plan"><div><div class="st-plan-n">' + esc(U.plan || 'Sin dato') + ' <span class="st-chip" data-k="acc">Plan actual</span></div>' +
         (P ? '<p class="st-sub">' + (isFinite(+P.portfolios) && isFinite(+P.positions) ? 'Hasta ' + esc(String(P.portfolios)) + ' portafolios y ' + esc(String(P.positions)) + ' posiciones por portafolio.' : 'Portafolios y posiciones ilimitados.') + '</p>' : '') + '</div></div>' +
-        (P ? use('Portafolios', us.portfolios, P.portfolios) + use('Posiciones en tu portafolio más grande', us.positions, P.positions) : '')) +
+        '<div id="stUse">' + useHTML() + '</div>') +
       billingCard() +
       card('stH-tabla', 'Planes', 'Comparación de límites.', '<div class="st-plans-w"><div class="st-plans">' + cols + '</div></div>');
   }
@@ -241,7 +243,7 @@
   function bDatos() {
     return backBtn() + ct('Datos y privacidad') +
       card('stH-leg', 'Documentos', null, '<div class="st-links"><a href="privacy.html" target="_blank" rel="noopener">Aviso de privacidad</a><a href="terms.html" target="_blank" rel="noopener">Términos del servicio</a></div>') +
-      card('stH-mis', 'Tus datos', 'Exportar o eliminar tus datos se hace por ahora en la versión anterior de la app (enlace al pie).', '');
+      '<div data-acct="data"></div>';
   }
   function ccyNow() { var T = window.CampoTracker; return T && T.consolidatedCcy ? T.consolidatedCcy() : (D.base || 'MXN'); }
 
@@ -253,7 +255,7 @@
     CATS.map(function (c) { return '<button type="button" data-cat="' + c.id + '" aria-current="false">' + ic(c.icon) + '<span class="st-nav-t"><span>' + c.label + '</span><small>' + c.sub + '</small></span><span class="st-nav-ch">' + ic('chev') + '</span></button>'; }).join('') + '</nav>' +
     '<div class="st-content">' + CATS.map(function (c) { return '<section class="st-cat" data-cat="' + c.id + '" aria-label="' + c.label + '" hidden>' + BUILD[c.id]() + '</section>'; }).join('') +
     /* UN solo enlace a la versión anterior (antes uno por tarjeta, más el del menú lateral), al pie de cualquier categoría */
-    '<p class="st-old">Contraseña, verificación en dos pasos y exportar tus datos siguen, por ahora, en la ' + classicLink('versión anterior de la app') + '.</p></div></div>';
+    '<p class="st-old">Las alertas de precio y el chat de IA siguen, por ahora, en la ' + classicLink('versión anterior de la app') + '.</p></div></div>';
   var nav = $('.st-nav', set), ind = $('.st-ind', set), navBtns = $$('.st-nav button', set), panels = {};
   $$('.st-cat', set).forEach(function (p) { panels[p.dataset.cat] = p; });
   if (CP && CP.ccySeg) CP.ccySeg($('#stCcy'), 'todos');
@@ -486,6 +488,8 @@
 
   set.addEventListener('click', function (e) { var a = e.target.closest('[data-act]'); if (a && set.contains(a) && A[a.dataset.act]) A[a.dataset.act](a, e); });
 
+  /* utilidades para campo/settings-account.js (se carga después): mismas tarjetas, ventanas, avisos y botones con espera */
+  window.__settingsKit = { set: set, card: card, row: row, cbtn: cbtn, esc: esc, ic: ic, openModal: openModal, busy: busy, toast: toast, live: live, download: download, copyText: copyText, A: A, fLong: fLong, fTrust: fTrust, S: S, email: EMAIL, panels: panels };
   window.__settings = {
     open: function (c) { var id = panels[c] ? c : 'cuenta'; if (doc.body.dataset.view !== 'app' && CP) CP.go('app'); setTimeout(function () { navigate('#ajustes/' + id, mode() === 'split', { st: 1, stCat: mode() === 'stack' ? 1 : 0 }); }, 0); },
     cats: function () { return CATS.map(function (c) { return c.id; }); }

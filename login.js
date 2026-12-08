@@ -4,6 +4,12 @@ const submitButton = loginForm.querySelector("button[type='submit']");
 const googleLoginBtn = document.getElementById("googleLoginBtn");
 
 let failedAttempts = 0;
+/* A dónde va quien termina de iniciar sesión: la app, o —si venía de pagar— de vuelta a success.html con su session_id.
+   Solo esa forma exacta: cualquier otro ?next= se ignora (sin redirecciones abiertas). */
+function afterLoginUrl() {
+  const n = new URLSearchParams(window.location.search).get("next") || "";
+  return /^success(\.html)?\?session_id=cs_[A-Za-z0-9_]{10,200}$/.test(n) ? n : "main.html";
+}
 let _loginFlowActive = false; // prevents onAuthStateChanged from redirecting mid-flow
 
 function showLoginMessage(text, type) {
@@ -132,21 +138,11 @@ function maybeShowForgotHint() {
   loginMessage.insertAdjacentElement("afterend", hint);
 }
 
-// ── 2FA recovery: returning from the email sign-in link ─────────────────────
-if (window.BlackPortfolioAuth.isEmailSignInLink()) {
-  _loginFlowActive = true;
-  showLoginMessage("Verificando tu enlace de acceso…", "info");
-  window.BlackPortfolioAuth.completeEmailSignInLink().then(async res => {
-    if (res.ok) {
-      const enabled = await window.BlackPortfolioAuth.isTwoFactorEnabled(res.uid);
-      if (!enabled) { _loginFlowActive = true; showSetupOverlay(res.uid); return; }
-      trustDevice(res.uid);
-      window.location.replace("main.html");
-    } else {
-      _loginFlowActive = false;
-      showLoginMessage(res.error || "No se pudo completar el acceso por enlace.", "error");
-    }
-  });
+// ── Recuperación del 2FA por correo: llegada desde el enlace (#recover=…) ─────
+// El secreto viaja en el fragmento de la URL: se guarda en esta pestaña y se quita de la barra de direcciones. Para usarlo hay
+// que iniciar sesión con la contraseña (o con Google): handlePostAuth lo confirma y abre el alta de un autenticador nuevo.
+if (window.BlackPortfolioAuth.captureRecoveryToken()) {
+  showLoginMessage("Inicia sesión con tu contraseña para restablecer tu verificación en dos pasos.", "info");
 }
 
 // ── Redirect if already authenticated (with 2FA gate) ───────────────────────
@@ -157,14 +153,14 @@ window.BlackPortfolioAuth.firebaseAuth.onAuthStateChanged(async user => {
   // login en bucle, así que solo tomamos este atajo cuando el token existe.
   if (isDeviceTrusted(user.uid) && localStorage.getItem("bp-2fa-token")) {
     sessionStorage.setItem("totp_verified", user.uid); // sin renovar la ventana de 7 días
-    window.location.href = "main.html";
+    window.location.href = afterLoginUrl();
     return;
   }
   // Demo user bypasses 2FA
   const extra = JSON.parse(localStorage.getItem("bp-extra-" + user.uid) || "{}");
   if (extra.isDemo || window.BlackPortfolioAuth.isDemoEmail?.(user.email)) {
     sessionStorage.setItem("totp_verified", user.uid);
-    window.location.href = "main.html";
+    window.location.href = afterLoginUrl();
     return;
   }
   // Stale persisted session (e.g. arriving at login fresh, or reopening the tab):
@@ -180,11 +176,26 @@ async function handlePostAuth(session) {
   if (session.isDemo) {
     sessionStorage.setItem("totp_verified", session.id);
     showLoginMessage(`Bienvenido, ${session.fullName}. Redirigiendo...`, "success");
-    setTimeout(() => { window.location.href = "main.html"; }, 800);
+    setTimeout(() => { window.location.href = afterLoginUrl(); }, 800);
     return;
   }
 
   const enabled = await window.BlackPortfolioAuth.isTwoFactorEnabled(session.id);
+
+  // Vino del enlace de recuperación: la contraseña ya la dio (acaba de iniciar sesión) y el enlace prueba que tiene el correo.
+  const recoveryToken = window.BlackPortfolioAuth.pendingRecoveryToken();
+  if (recoveryToken) {
+    if (enabled) {
+      showLoginMessage("Restableciendo tu verificación en dos pasos…", "info");
+      const rec = await window.BlackPortfolioAuth.confirmTwoFactorRecovery(recoveryToken);
+      if (rec.ok) { showLoginMessage("", ""); showSetupOverlay(session.id); return; }
+      window.BlackPortfolioAuth.clearRecoveryToken();
+      showLoginMessage(rec.error, "error");   // si aún tiene su autenticador, sigue al código de siempre
+    } else {
+      window.BlackPortfolioAuth.clearRecoveryToken();   // sin 2FA no hay nada que restablecer
+    }
+  }
+
   if (!enabled) {
     showLoginMessage("", "");
     showSetupOverlay(session.id);
@@ -197,7 +208,7 @@ async function handlePostAuth(session) {
   if (isDeviceTrusted(session.id) && localStorage.getItem("bp-2fa-token")) {
     sessionStorage.setItem("totp_verified", session.id); // sin renovar la ventana de 7 días
     showLoginMessage(`Bienvenido, ${session.fullName}. Redirigiendo...`, "success");
-    setTimeout(() => { window.location.href = "main.html"; }, 600);
+    setTimeout(() => { window.location.href = afterLoginUrl(); }, 600);
     return;
   }
 
@@ -206,6 +217,23 @@ async function handlePostAuth(session) {
 }
 
 // ── Google login ─────────────────────────────────────────────────────────────
+// Una cuenta NUEVA creada con Google no pasó por el formulario de registro (donde se acepta el aviso de privacidad): se pide aquí.
+function askGoogleConsent() {
+  return new Promise((resolve) => {
+    const ov = document.getElementById("consentOverlay"), terms = document.getElementById("gConsentTerms"), comms = document.getElementById("gConsentComms");
+    const msg = document.getElementById("gConsentMsg"), ok = document.getElementById("gConsentOk"), no = document.getElementById("gConsentNo");
+    terms.checked = false; comms.checked = false; msg.textContent = ""; msg.className = "form-message";
+    ov.classList.remove("hidden"); terms.focus();
+    const done = (v) => { ov.classList.add("hidden"); ok.onclick = null; no.onclick = null; ov.onkeydown = null; resolve(v); };
+    ok.onclick = () => {
+      if (!terms.checked) { msg.textContent = "Necesitamos tu consentimiento expreso para abrir la cuenta."; msg.className = "form-message error"; terms.focus(); return; }
+      done({ terms: true, comms: comms.checked });
+    };
+    no.onclick = () => done(null);
+    ov.onkeydown = (e) => { if (e.key === "Escape") done(null); };
+  });
+}
+
 googleLoginBtn.addEventListener("click", async () => {
   const span = googleLoginBtn.querySelector("span");
   const original = span.textContent;
@@ -224,6 +252,17 @@ googleLoginBtn.addEventListener("click", async () => {
     _loginFlowActive = false;
     showLoginMessage(result.error, "error");
     return;
+  }
+
+  if (result.isNew) {
+    const consent = await askGoogleConsent();
+    if (!consent) {
+      _loginFlowActive = false;
+      try { await window.BlackPortfolioAuth.clearSession(); } catch {}
+      showLoginMessage("Sin tu consentimiento no podemos abrir la cuenta.", "error");
+      return;
+    }
+    try { window.BlackPortfolioAuth.setExtra(result.user.id, { consent }); } catch {}
   }
 
   // Canjea código de invitación si hay uno (campo o pendiente). Con canje
@@ -251,6 +290,12 @@ googleLoginBtn.addEventListener("click", async () => {
   }
 
   await handlePostAuth(result.user);
+});
+
+// ── Probar la demo: la cuenta demo no usa contraseña (entra con un token del servidor), así que un clic basta ──
+document.getElementById("demoBtn")?.addEventListener("click", () => {
+  document.getElementById("loginEmail").value = "demo@blackportfolio.ai";
+  loginForm.requestSubmit();
 });
 
 // ── Email/password login ─────────────────────────────────────────────────────
@@ -300,35 +345,51 @@ loginForm.addEventListener("submit", async (event) => {
   resetSubmitButton();
 });
 
-// ── Forgot password ──────────────────────────────────────────────────────────
+// ── Contraseña olvidada: un correo con el enlace ─────────────────────────────
 (function initForgotPassword() {
   const btn = document.getElementById("forgotPwBtn");
-  const emailInput = document.getElementById("loginEmail");
-  if (!btn) return;
+  const ov = document.getElementById("forgotOverlay");
+  if (!btn || !ov) return;
+  const form = document.getElementById("forgotForm");
+  const emailInput = document.getElementById("forgotEmail");
+  const send = document.getElementById("forgotSend");
+  const msg = document.getElementById("forgotMsg");
+  let opener = null;
 
-  btn.addEventListener("click", async () => {
-    const email = emailInput?.value?.trim();
-    if (!email) {
-      emailInput?.focus();
-      showLoginMessage("Ingresa tu correo electrónico primero.", "error");
+  function setMsg(text, kind) { msg.textContent = text; msg.className = "form-message" + (kind ? " " + kind : ""); }
+  function close() { ov.classList.add("hidden"); (opener || btn).focus(); }
+  function open() {
+    opener = document.activeElement;
+    emailInput.value = (document.getElementById("loginEmail")?.value || "").trim();
+    setMsg("", "");
+    send.disabled = false;
+    send.textContent = "Enviarme el enlace";
+    ov.classList.remove("hidden");
+    trapFocus(ov, dialogSignal("forgot"));
+    emailInput.focus();
+  }
+
+  btn.addEventListener("click", open);
+  document.getElementById("forgotCancel").addEventListener("click", close);
+  ov.addEventListener("keydown", e => { if (e.key === "Escape") close(); });
+
+  form.addEventListener("submit", async e => {
+    e.preventDefault();
+    const email = emailInput.value.trim();
+    if (!email || !emailInput.validity.valid) { setMsg("Escribe un correo electrónico válido.", "error"); emailInput.focus(); return; }
+    send.disabled = true;
+    send.textContent = "Enviando…";
+    setMsg("", "");
+    const r = await window.BlackPortfolioAuth.sendPasswordReset(email);
+    if (!r.ok) {
+      setMsg(r.error, "error");
+      send.disabled = false;
+      send.textContent = "Enviarme el enlace";
       return;
     }
-
-    btn.disabled = true;
-    btn.textContent = "Enviando...";
-
-    try {
-      await window.BlackPortfolioAuth.firebaseAuth.sendPasswordResetEmail(email);
-      showLoginMessage(`Correo de recuperación enviado a ${email}. Revisa tu bandeja.`, "success");
-    } catch (err) {
-      const msg = err.code === "auth/user-not-found"
-        ? "No existe una cuenta con ese correo."
-        : "No se pudo enviar el correo. Intenta de nuevo.";
-      showLoginMessage(msg, "error");
-    } finally {
-      btn.disabled = false;
-      btn.textContent = "¿Olvidaste tu contraseña?";
-    }
+    setMsg("Si hay una cuenta con ese correo, te enviamos un enlace para crear una contraseña nueva. Revisa tu bandeja y la carpeta de spam; el enlace es de un solo uso y caduca pronto.", "success");
+    send.textContent = "Enviar de nuevo";
+    setTimeout(() => { send.disabled = false; }, 30000);   // no es un botón para inundar un buzón ajeno
   });
 })();
 
@@ -392,40 +453,6 @@ loginForm.addEventListener("submit", async (event) => {
   });
 })();
 
-// ── Códigos de respaldo: render + acciones (copiar / descargar) ──────────────
-function renderBackupCodes(codes, gridEl) {
-  if (!gridEl) return;
-  gridEl.innerHTML = "";
-  (codes || []).forEach(c => {
-    const span = document.createElement("span");
-    span.className = "backup-code-chip";
-    span.textContent = c;
-    gridEl.appendChild(span);
-  });
-}
-
-function backupCodesAsText(codes) {
-  return "BlackPortfolio · Códigos de respaldo 2FA\n"
-    + "Cada código sirve UNA sola vez. Guárdalos en un lugar seguro.\n\n"
-    + (codes || []).join("\n") + "\n";
-}
-
-function wireBackupCodeActions(codes, copyBtn, downloadBtn) {
-  if (copyBtn) copyBtn.onclick = async () => {
-    try { await navigator.clipboard.writeText((codes || []).join("\n")); copyBtn.textContent = "✓ Copiado"; }
-    catch { copyBtn.textContent = "No se pudo copiar"; }
-    setTimeout(() => { copyBtn.textContent = "Copiar"; }, 1500);
-  };
-  if (downloadBtn) downloadBtn.onclick = () => {
-    const blob = new Blob([backupCodesAsText(codes)], { type: "text/plain" });
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
-    a.download = "blackportfolio-codigos-respaldo.txt";
-    a.click();
-    URL.revokeObjectURL(a.href);
-  };
-}
-
 // ── OTP Overlay ──────────────────────────────────────────────────────────────
 function showOtpOverlay(uid) {
   const overlay  = document.getElementById("otpOverlay");
@@ -471,7 +498,7 @@ function showOtpOverlay(uid) {
     if (result.valid) {
       trustDevice(uid);
       setStatus("✓ Verificado. Entrando…");
-      window.location.href = "main.html";
+      window.location.href = afterLoginUrl();
       return;
     }
 
@@ -514,15 +541,16 @@ function showOtpOverlay(uid) {
     }, { signal });
   });
 
-  // ── Fallback: acceso por enlace mágico al correo ──────────────────────────
+  // ── Perdí mi autenticador: el servidor manda un enlace al correo de la cuenta ──
+  // Restablecerlo exige además iniciar sesión con la contraseña: ni el enlace ni la contraseña bastan solos.
   fallbackBtn.addEventListener("click", async () => {
     fallbackBtn.disabled = true;
     fallbackMsg.classList.remove("hidden");
     fallbackMsg.className = "otp-fallback-msg";
-    fallbackMsg.textContent = "Enviando enlace de acceso a tu correo…";
+    fallbackMsg.textContent = "Enviando el enlace a tu correo…";
     clearError();
 
-    const res = await window.BlackPortfolioAuth.sendRecoveryEmailLink();
+    const res = await window.BlackPortfolioAuth.requestTwoFactorRecovery();
     if (!res.ok) {
       fallbackMsg.classList.add("otp-fallback-msg--error");
       fallbackMsg.textContent = res.error || "No se pudo enviar el enlace.";
@@ -530,49 +558,8 @@ function showOtpOverlay(uid) {
       return;
     }
 
-    fallbackMsg.textContent = `Te enviamos un enlace de acceso a ${res.email}. Ábrelo desde este dispositivo para entrar (revisa también spam).`;
-  }, { signal });
-
-  // ── Fallback: código de respaldo de un solo uso ───────────────────────────
-  const backupToggle  = document.getElementById("otpBackupToggle");
-  const backupWrap    = document.getElementById("otpBackupWrap");
-  const backupInput   = document.getElementById("otpBackupInput");
-  const backupVerify  = document.getElementById("otpBackupVerifyBtn");
-
-  backupToggle?.addEventListener("click", () => {
-    backupWrap.classList.toggle("hidden");
-    const open = !backupWrap.classList.contains("hidden");
-    backupToggle.setAttribute("aria-expanded", String(open));
-    if (open) backupInput.focus();
-  }, { signal });
-
-  backupVerify?.addEventListener("click", async () => {
-    const code = (backupInput.value || "").trim();
-    if (!code) { backupInput.focus(); return; }
-    backupVerify.disabled = true;
-    backupVerify.textContent = "Verificando…";
-    clearError();
-
-    const result = await window.BlackPortfolioAuth.verifyTwoFactor(code);
-    if (result.valid) {
-      trustDevice(uid);
-      backupVerify.textContent = "✓ Verificado";
-      const left = result.backupCodesRemaining;
-      if (typeof left === "number") {
-        fallbackMsg.classList.remove("hidden");
-        fallbackMsg.className = "otp-fallback-msg";
-        fallbackMsg.textContent = `Te quedan ${left} código(s) de respaldo. Genera nuevos desde Ajustes → Seguridad.`;
-      }
-      setTimeout(() => { window.location.href = "main.html"; }, 800);
-      return;
-    }
-
-    errorMsg.textContent = "Código de respaldo inválido o ya usado.";
-    errorMsg.classList.remove("hidden");
-    backupInput.value = "";
-    backupVerify.textContent = "Entrar con código de respaldo";
-    backupVerify.disabled = false;
-    backupInput.focus();
+    fallbackMsg.textContent = `Te enviamos un enlace a ${res.email || "tu correo"}. Ábrelo, inicia sesión con tu contraseña y configura un autenticador nuevo. Caduca en 30 minutos; revisa también el spam.`;
+    setTimeout(() => { fallbackBtn.disabled = false; }, 60000);
   }, { signal });
 }
 
@@ -700,29 +687,9 @@ function showSetupOverlay(uid) {
     const result = await window.BlackPortfolioAuth.verifyTwoFactorSetup(code);
     if (result.ok) {
       trustDevice(uid);
-      // Muestra los códigos de respaldo antes de entrar (solo se ven una vez).
-      const backupView = document.getElementById("totpSetupBackupView");
-      const codesGrid  = document.getElementById("totpSetupBackupCodes");
-      const ack        = document.getElementById("totpSetupBackupAck");
-      const continueBtn = document.getElementById("totpSetupBackupContinue");
-      if (backupView && (result.backupCodes || []).length) {
-        renderBackupCodes(result.backupCodes, codesGrid);
-        wireBackupCodeActions(
-          result.backupCodes,
-          document.getElementById("totpSetupBackupCopy"),
-          document.getElementById("totpSetupBackupDownload"),
-        );
-        content.classList.add("hidden");
-        backupView.classList.remove("hidden");
-        ack.checked = false;
-        continueBtn.disabled = true;
-        ack.onchange = () => { continueBtn.disabled = !ack.checked; };
-        continueBtn.onclick = () => { window.location.href = "main.html"; };
-      } else {
-        msg.textContent = "✓ 2FA activado. Redirigiendo…";
-        msg.className = "totp-setup-msg form-message success";
-        setTimeout(() => { window.location.href = "main.html"; }, 900);
-      }
+      msg.textContent = "✓ Verificación activada. Entrando…";
+      msg.className = "totp-setup-msg form-message success";
+      setTimeout(() => { window.location.href = afterLoginUrl(); }, 700);
       return;
     }
 

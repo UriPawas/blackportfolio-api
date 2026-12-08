@@ -16,6 +16,50 @@
   var script = document.createElement("script");
   script.src = "https://browser.sentry-cdn.com/" + SENTRY_VERSION + "/bundle.tracing.min.js";
   script.crossOrigin = "anonymous";
+  // Lo que NUNCA debe llegar a Sentry: las URL de esta app llevan credenciales en la query (p.html?t=<enlace público>,
+  // success?session_id=cs_…, login?next=…), los mensajes de error pueden traer correos o tokens, y el SDK registra por omisión el
+  // texto del DOM donde se hizo clic (nombres de portafolios, importes). Se recorta todo antes de salir del navegador.
+  var TOKEN_RES = [
+    [/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+[.][A-Za-z]{2,}/g, "[correo]"],
+    [/eyJ[0-9A-Za-z_-]{8,}[.][0-9A-Za-z_-]{8,}[.][0-9A-Za-z_-]{8,}/g, "[token]"],
+    [/cs_(?:live|test)_[0-9A-Za-z]{10,}/g, "[sesion-de-pago]"],
+    [/([?&](?:t|session_id|next|token|code|oobCode|apiKey)=)[^&#\s"']+/g, "$1[x]"],
+    [/otpauth:[/][/][^\s"']+/g, "otpauth://[x]"]
+  ];
+  function scrubText(t) {
+    if (typeof t !== "string") return t;
+    for (var i = 0; i < TOKEN_RES.length; i++) t = t.replace(TOKEN_RES[i][0], TOKEN_RES[i][1]);
+    return t;
+  }
+  function scrubUrl(u) {
+    if (typeof u !== "string") return u;
+    return scrubText(u.split("#")[0].split("?")[0]);   // sin query ni fragmento
+  }
+  function scrubBreadcrumb(b) {
+    if (!b) return b;
+    if (b.category === "ui.click" || b.category === "ui.input") { b.message = "[dom]"; }   // texto y selectores del DOM
+    if (b.message) b.message = scrubText(b.message);
+    if (b.data) {
+      ["url", "from", "to"].forEach(function (k) { if (b.data[k]) b.data[k] = scrubUrl(b.data[k]); });
+      if (b.data.value != null) delete b.data.value;
+    }
+    return b;
+  }
+  function scrubEvent(ev) {
+    try {
+      if (ev.request) {
+        if (ev.request.url) ev.request.url = scrubUrl(ev.request.url);
+        delete ev.request.query_string; delete ev.request.cookies; delete ev.request.data;
+        if (ev.request.headers) { delete ev.request.headers.Referer; delete ev.request.headers.referer; }
+      }
+      if (ev.message) ev.message = scrubText(ev.message);
+      if (ev.exception && ev.exception.values) ev.exception.values.forEach(function (v) { if (v.value) v.value = scrubText(v.value); });
+      if (ev.breadcrumbs) ev.breadcrumbs = (ev.breadcrumbs.values || ev.breadcrumbs);
+      if (Array.isArray(ev.breadcrumbs)) ev.breadcrumbs = ev.breadcrumbs.map(scrubBreadcrumb);
+      if (ev.user) { delete ev.user.email; delete ev.user.ip_address; delete ev.user.username; }
+    } catch (e) { return null; }   // ante la duda, se pierde el evento antes que filtrar un dato
+    return ev;
+  }
   script.onload = function () {
     if (!window.Sentry) return;
     try {
@@ -26,6 +70,9 @@
         tracesSampleRate: 0.1,
         // No enviar datos personales por defecto (PII).
         sendDefaultPii: false,
+        beforeSend: scrubEvent,
+        beforeSendTransaction: scrubEvent,
+        beforeBreadcrumb: scrubBreadcrumb,
       });
     } catch (e) {
       console.warn("Sentry no se inicializó:", e);

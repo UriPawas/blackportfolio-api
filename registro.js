@@ -14,6 +14,7 @@ const signupForm = document.getElementById('signupForm');
 const selectedPlanInput = document.getElementById('selectedPlan');
 const formMessage = document.getElementById('formMessage');
 const acceptTerms = document.getElementById('acceptTerms');
+const acceptComms = document.getElementById('acceptComms');
 const consentPrivacy = document.getElementById('consentPrivacy');
 
 function stateAttr(seg) {
@@ -415,6 +416,7 @@ signupForm.addEventListener('submit', async (event) => {
 
   const formData = new FormData(signupForm);
   const payload = Object.fromEntries(formData.entries());
+  payload.commsOptIn = !!(acceptComms && acceptComms.checked);   // #acceptComms no tiene name: no entra en FormData
   const requestedPlan = payload.selectedPlan;
 
   try {
@@ -424,7 +426,15 @@ signupForm.addEventListener('submit', async (event) => {
     selectedPlanInput.value = requestedPlan;
     if (betaCodeValue) {
       if (betaInput) betaInput.value = betaCodeValue;
-      await redeemBetaCodeIfPresent();
+      if (newUser.beta && newUser.beta.ok) {
+        // createUser ya lo canjeó (antes de escribir el perfil): no se repite
+        _betaAccessGranted = true;
+        try { localStorage.removeItem('bp-pending-beta-code'); } catch {}
+        const hasta = newUser.beta.expiresAt ? ` hasta ${new Date(newUser.beta.expiresAt).toLocaleDateString()}` : '';
+        showFormMessage(`✓ Código de beta canjeado: plan ${newUser.beta.plan}${hasta}.`, 'success');
+      } else {
+        await redeemBetaCodeIfPresent();
+      }
     } else {
       showFormMessage(`Cuenta creada con éxito para ${newUser.fullName}. Configura tu autenticador para mayor seguridad.`, 'success');
     }
@@ -438,6 +448,14 @@ signupForm.addEventListener('submit', async (event) => {
 const googleSignupBtn = document.getElementById('googleSignupBtn');
 if (googleSignupBtn) {
   googleSignupBtn.addEventListener('click', async () => {
+    // El alta con Google también trata datos patrimoniales: mismo consentimiento expreso que con correo (antes se saltaba)
+    if (!acceptTerms.checked) {
+      consentPrivacy.classList.add('is-missing');
+      showFormMessage('Necesitamos tu consentimiento expreso para tratar datos patrimoniales. Sin eso no podemos abrir la cuenta.', 'error');
+      acceptTerms.focus();
+      return;
+    }
+    consentPrivacy.classList.remove('is-missing');
     const span = googleSignupBtn.querySelector('span');
     const original = span.textContent;
     googleSignupBtn.classList.add('is-loading');
@@ -454,6 +472,7 @@ if (googleSignupBtn) {
       showFormMessage(result.error, 'error');
       return;
     }
+    try { window.BlackPortfolioAuth.setExtra(result.user.id, { consent: { terms: true, comms: !!(acceptComms && acceptComms.checked) } }); } catch {}
     showFormMessage(
       result.isNew
         ? `Cuenta creada con Google para ${result.user.fullName}.`
