@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="es" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Crea una contraseña nueva | Portify</title>
+  <meta name="description" content="Crea una contraseña nueva para tu cuenta de Portify.">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="referrer" content="no-referrer">
+  <meta name="color-scheme" content="light dark">
+  <link rel="icon" href="favicon.svg?v=3" type="image/svg+xml">
+  <link rel="icon" href="favicon-32.png?v=3" sizes="32x32" type="image/png">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png?v=3">
+
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400..800&family=DM+Serif+Display&family=JetBrains+Mono:wght@400..600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="campo-base.css?v=2">
+  <link rel="stylesheet" href="campo-acceso.css?v=3">
+  <style>
+    /* una sola tarjeta centrada (login.html lleva al lado el comparador de mercados) */
+    .access--solo { grid-template-columns: minmax(0, 560px); justify-content: center; align-content: center; }
+    .access--solo .acc-form { min-height: 0; }
+    .rs-ok { display: grid; gap: 14px; }
+    .rs-who { color: var(--text); word-break: break-all; }
+  </style>
+
+  <script>
+    (function () {
+      var root = document.documentElement;
+      try {
+        var saved = localStorage.getItem('bp-theme');
+        var prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+        root.setAttribute('data-theme', saved || (prefersDark ? 'dark' : 'light'));
+      } catch (e) { /* almacenamiento bloqueado */ }
+      root.classList.add('js');
+    })();
+  </script>
+</head>
+<body class="acc">
+
+<main class="access access--solo">
+  <section class="acc-form" aria-label="Crear contraseña nueva">
+    <div class="acc-top">
+      <a class="brand brand-live" href="index.html" aria-label="Portify, volver al inicio"><svg class="logo" viewBox="0 0 24 24" aria-hidden="true"><rect class="lg-frame" x="1" y="1" width="22" height="22" rx="6" fill="none" stroke="currentColor" stroke-width="1.6"/><circle class="lg-big" cx="9" cy="9.5" r="3.2" fill="currentColor"/><circle class="lg-dot" cx="16" cy="15.5" r="2.2" fill="var(--accent)"/></svg><span>Portify</span></a>
+      <button class="icon-btn" id="themeToggle" type="button" aria-pressed="false" aria-label="Tema oscuro">
+        <svg class="ic t-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.6v2.2M12 19.2v2.2M2.6 12h2.2M19.2 12h2.2M5.4 5.4l1.6 1.6M17 17l1.6 1.6M18.6 5.4 17 7M7 17l-1.6 1.6"/></svg>
+        <svg class="ic t-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.5 14.5A8.6 8.6 0 0 1 9.5 3.5a8.6 8.6 0 1 0 11 11z"/></svg>
+      </button>
+    </div>
+
+    <!-- Verificando el enlace -->
+    <div class="step" id="viewLoading">
+      <h1>Un momento</h1>
+      <p class="sub" role="status">Verificando tu enlace…</p>
+    </div>
+
+    <!-- Formulario -->
+    <div class="step" id="viewForm" hidden>
+      <h1>Crea una contraseña nueva</h1>
+      <p class="sub">Para la cuenta <strong class="rs-who" id="rWho"></strong>. Elige una que no uses en otro sitio.</p>
+      <form id="rForm" class="signup-form" novalidate>
+        <div class="form-row">
+          <label for="rPw">Contraseña nueva</label>
+          <div class="pw-input-wrap">
+            <input id="rPw" name="password" type="password" placeholder="Mínimo 8 caracteres" minlength="8" required autocomplete="new-password">
+            <button type="button" class="pw-toggle" id="rToggle" aria-label="Mostrar contraseña" aria-pressed="false" aria-controls="rPw">
+              <svg id="rEye" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>
+              <svg id="rEyeOff" class="hidden" viewBox="0 0 24 24" aria-hidden="true"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><path d="M1 1l22 22"/></svg>
+            </button>
+          </div>
+          <div class="pw-strength-bars" id="rBars" aria-hidden="true">
+            <span class="pw-bar"></span><span class="pw-bar"></span><span class="pw-bar"></span><span class="pw-bar"></span><span class="pw-bar"></span>
+          </div>
+          <p class="pw-strength-label"><span>Fuerza:</span> <span id="rStrength">—</span></p>
+        </div>
+        <div class="form-row">
+          <label for="rPw2">Repite la contraseña</label>
+          <input id="rPw2" name="password2" type="password" placeholder="Escríbela otra vez" required autocomplete="new-password">
+        </div>
+        <button class="btn btn-primary btn-lg submit-button" id="rSubmit" type="submit">Guardar contraseña</button>
+        <p id="rMsg" class="form-message" aria-live="polite"></p>
+      </form>
+    </div>
+
+    <!-- Listo -->
+    <div class="step" id="viewDone" hidden>
+      <div class="rs-ok">
+        <h1>Contraseña actualizada</h1>
+        <p class="sub">Ya puedes iniciar sesión con tu contraseña nueva. Si tienes la verificación en dos pasos activada, se te pedirá tu código como siempre.</p>
+        <a class="btn btn-primary btn-lg" href="login.html">Iniciar sesión</a>
+      </div>
+    </div>
+
+    <!-- Enlace inválido, caducado o ya usado -->
+    <div class="step" id="viewBad" hidden>
+      <div class="rs-ok">
+        <h1>Este enlace ya no sirve</h1>
+        <p class="sub" id="rBadMsg">El enlace no es válido o ya se usó.</p>
+        <a class="btn btn-primary btn-lg" href="login.html">Ir a iniciar sesión</a>
+        <p class="note">Ahí, en «¿Olvidaste tu contraseña?», puedes pedir un enlace nuevo.</p>
+      </div>
+    </div>
+
+    <div class="acc-foot">
+      <p class="note">© 2026 Portify. <a class="lnk" href="privacy.html">Privacidad</a> · <a class="lnk" href="terms.html">Términos</a></p>
+    </div>
+  </section>
+</main>
+
+<script src="monitoring.js?v=2"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-app-check-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore-compat.js"></script>
+<script src="theme-v4.js"></script>
+<script src="auth.js?v=22"></script>
+<script src="restablecer.js?v=1"></script>
+</body>
+</html>

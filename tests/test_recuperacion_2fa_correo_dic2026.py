@@ -36,7 +36,7 @@ def correos(monkeypatch):
     enviados = Buzon()
     enviados.estado = {"ok": True}
 
-    def falso(to, asunto, cuerpo):
+    def falso(to, asunto, cuerpo, html=None):
         enviados.append((to, asunto, cuerpo))
         return enviados.estado["ok"]
     monkeypatch.setattr(api, "_send_email", falso)

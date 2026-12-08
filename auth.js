@@ -642,9 +642,30 @@
     return getExtra(uid).totpEnabled === true;
   }
 
-  // ── Contraseña olvidada: enlace por correo (lo manda Firebase) ───────────────
-  // Responde IGUAL exista o no la cuenta: si no, este formulario serviría para averiguar quién tiene cuenta.
+  // ── Contraseña olvidada: enlace por correo desde portify.lat ─────────────────
+  // El servidor genera el enlace y lo manda con la firma del dominio (POST /api/auth/password-reset); responde IGUAL exista o no
+  // la cuenta, así que este formulario no sirve para averiguar quién tiene cuenta. Si el servidor no responde (caído, sin red) se
+  // cae al correo de Firebase: peor presentado, pero deja a la persona con una forma de recuperar su cuenta.
   async function sendPasswordReset(email) {
+    const addr = String(email || "").trim();
+    if (!addr) return { ok: false, error: "Escribe tu correo electrónico." };
+    let res = null;
+    try {
+      res = await fetch(API_BASE + "/auth/password-reset", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: addr }),
+      });
+    } catch { res = null; }
+    if (res && res.ok) return { ok: true };
+    if (res && res.status === 400) return { ok: false, error: "Ese correo no parece válido." };
+    if (res && res.status === 429) return { ok: false, error: "Demasiados intentos. Espera unos minutos y vuelve a intentarlo." };
+    return _sendFirebasePasswordReset(addr);
+  }
+
+  // Respaldo: el correo estándar de Firebase.
+  // Responde IGUAL exista o no la cuenta: si no, este formulario serviría para averiguar quién tiene cuenta.
+  async function _sendFirebasePasswordReset(email) {
     const addr = String(email || "").trim();
     if (!addr) return { ok: false, error: "Escribe tu correo electrónico." };
     try {

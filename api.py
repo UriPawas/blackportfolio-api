@@ -1,4 +1,4 @@
-from fastapi import FastAPI, HTTPException, Request, Depends, Body, Response
+from fastapi import FastAPI, HTTPException, Request, Depends, Body, Response, BackgroundTasks
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -20,7 +20,8 @@ from persistence import (
     is_demo_account, ADMIN_EMAILS, PROFILE_SECRET_KEYS, require_verified_email, require_verified_session,
     ensure_demo_quant_universe, has_verified_email, is_admin_token,
     demo_paid_budget, demo_no_paid_lookup, allow_paying_customer, purge_old_analytics,
-    TotpCredential, TotpBackupCode,
+    TotpCredential, TotpBackupCode, initialize_firebase_admin, DEMO_LOGIN_EMAIL,
+    firebase_auth as _fb_auth,
 )
 import hashlib
 import math
@@ -34,7 +35,7 @@ import secrets
 import string
 import stripe
 import time as _time_module
-from urllib.parse import quote
+from urllib.parse import quote, parse_qs, urlparse
 from sqlalchemy import select, delete as _sa_delete
 from sqlalchemy.exc import IntegrityError
 from backup_service import start_backup_scheduler
@@ -42,6 +43,7 @@ from secret_redaction import (
     redact_secrets, install_log_redaction, sentry_before_send, exc_label, mask_email,
 )
 import logging
+import correo
 
 # Antes que cualquier otro log: toda salida (stdout, Sentry, uvicorn) pasa por el
 # redactor de secretos. Ver secret_redaction.py.
@@ -1335,12 +1337,13 @@ def prices_batch(request: Request, symbols: str):
 # El email es OPCIONAL: si no hay SMTP_HOST configurado, las alertas siguen
 # funcionando como notificaciones in-app (degradación elegante, igual que los
 # backups). Para activar el correo, define SMTP_HOST/PORT/USER/PASS/FROM.
-def _send_email(to_addr: str, subject: str, body_text: str) -> bool:
+def _send_email(to_addr: str, subject: str, body_text: str, html: str | None = None) -> bool:
     host = os.environ.get("SMTP_HOST", "").strip()
     if not host or not to_addr:
         return False
     import smtplib
     from email.message import EmailMessage
+    from email.utils import formatdate, make_msgid, parseaddr
     port = int(os.environ.get("SMTP_PORT", "587"))
     user = os.environ.get("SMTP_USER", "").strip()
     password = os.environ.get("SMTP_PASS", "").strip()
@@ -1350,7 +1353,18 @@ def _send_email(to_addr: str, subject: str, body_text: str) -> bool:
         msg["Subject"] = subject
         msg["From"] = sender
         msg["To"] = to_addr
+        # smtplib no agrega Date ni Message-ID, y sin ellos los filtros de spam puntuan peor el mensaje. Auto-Submitted marca el
+        # correo como automatico (no se le contesta con vacaciones ni acuses). SMTP_REPLY_TO es opcional: la direccion que recibe respuestas.
+        msg["Date"] = formatdate(localtime=False)
+        msg["Message-ID"] = make_msgid(domain=(parseaddr(sender)[1].rpartition("@")[2] or "portify.lat"))
+        msg["Auto-Submitted"] = "auto-generated"
+        msg["X-Auto-Response-Suppress"] = "OOF, AutoReply"
+        reply_to = os.environ.get("SMTP_REPLY_TO", "").strip()
+        if reply_to:
+            msg["Reply-To"] = reply_to
         msg.set_content(body_text)
+        if html:
+            msg.add_alternative(html, subtype="html")
         # TLS obligatorio: SMTP_SSL en el 465 (TLS implícito) y STARTTLS en cualquier otro puerto, que si el servidor no lo ofrece o
         # falla ABORTA el envío. Antes `except: pass` seguía en texto plano y mandaba SMTP_PASS y el portafolio sin cifrar.
         import ssl
@@ -1649,7 +1663,7 @@ def start_digest_scheduler() -> bool:
 
 def start_analytics_retention() -> bool:
     """Purga diaria de la analítica de uso: el aviso de privacidad promete conservarla 12 meses y luego eliminarla."""
-    if not os.environ.get("DATABASE_URL"):
+    if not os.environ.get("DATABASE_URL") or os.environ.get("ANALYTICS_PURGE", "1").strip().lower() in ("0", "false", "no", "off"):
         return False
     import threading
 
@@ -1712,17 +1726,8 @@ def twofa_recovery_request(request: Request, token: dict = Depends(verify_fireba
     session.commit()
     # El secreto va en el FRAGMENTO (#): no viaja al servidor del sitio ni queda en registros ni en el Referer.
     link = f"{FRONTEND_BASE_URL}/login#recover={raw}"
-    sent = _send_email(
-        email,
-        "Restablece la verificación en dos pasos de tu cuenta de Portify",
-        "Hola,\n\n"
-        "Pediste restablecer la verificación en dos pasos de tu cuenta de Portify porque perdiste el acceso a tu app autenticadora.\n\n"
-        "Abre este enlace, inicia sesión con tu contraseña y configura un autenticador nuevo:\n\n"
-        f"{link}\n\n"
-        "El enlace caduca en 30 minutos y sirve una sola vez.\n\n"
-        "Si no fuiste tú, ignora este correo: sin tu contraseña nadie puede usarlo. Aun así, te conviene cambiarla.\n\n"
-        "— Portify\n",
-    )
+    asunto, texto, html = correo.recuperar_2fa(link)
+    sent = _send_email(email, asunto, texto, html)
     if not sent:
         # No se deja vivo un enlace que nadie recibió (y no se hace esperar el minuto de enfriamiento por un fallo nuestro).
         # (sin mutar `profile`: es el mismo objeto que ya tiene la fila y SQLAlchemy no vería el cambio)
@@ -1761,13 +1766,78 @@ def twofa_recovery_confirm(request: Request, body: TwofaRecoveryConfirm, token: 
     session.commit()
     # Aviso al dueño: si él no lo pidió, se entera. Es un mejor esfuerzo: que falle el correo no deshace la recuperación.
     if user.email:
-        _send_email(
-            user.email,
-            "Se restableció la verificación en dos pasos de tu cuenta de Portify",
-            "Hola,\n\nSe restableció la verificación en dos pasos de tu cuenta de Portify: el autenticador anterior ya no sirve "
-            "y se te pedirá configurar uno nuevo.\n\nSi no fuiste tú, cambia tu contraseña de inmediato desde «¿Olvidaste tu contraseña?» "
-            "en la pantalla de acceso y escríbenos.\n\n— Portify\n",
-        )
+        asunto, texto, html = correo.aviso_2fa_restablecido()
+        _send_email(user.email, asunto, texto, html)
+    return {"ok": True}
+
+
+# ── Contraseña olvidada: enlace por correo, desde portify.lat, a una página propia ─────────────────────────────────────
+# Antes el cliente le pedía a Firebase que mandara el correo: salía de un dominio de Firebase con su plantilla genérica y caía en
+# spam. Ahora el servidor genera el enlace con el Admin SDK y lo manda por el mismo SMTP firmado (DKIM/SPF de portify.lat) a una
+# página nuestra (/restablecer). La respuesta es SIEMPRE la misma exista o no la cuenta, y el trabajo corre en segundo plano:
+# ni el contenido ni el tiempo de respuesta delatan si un correo tiene cuenta.
+_PW_RESET_COOLDOWN_SECONDS = 60
+_PW_RESET_SEEN: "OrderedDict[str, float]" = OrderedDict()
+_PW_RESET_LOCK = threading.Lock()
+_PW_RESET_MAX = 5000
+_EMAIL_RE = re.compile(r"^[^@\s]{1,64}@[^@\s]{1,255}\.[^@\s]{2,}$")
+
+
+class PasswordResetRequest(BaseModel):
+    email: str = Field(default="", max_length=254)
+
+
+def _pw_reset_en_enfriamiento(email: str) -> bool:
+    """True si a este correo ya se le atendió hace menos de un minuto (no es un botón para inundar un buzón ajeno)."""
+    key = hashlib.sha256(email.encode("utf-8")).hexdigest()
+    now = _time_module.time()
+    with _PW_RESET_LOCK:
+        while _PW_RESET_SEEN and (len(_PW_RESET_SEEN) > _PW_RESET_MAX
+                                  or next(iter(_PW_RESET_SEEN.values())) < now - _PW_RESET_COOLDOWN_SECONDS):
+            _PW_RESET_SEEN.popitem(last=False)
+        if now - _PW_RESET_SEEN.get(key, 0.0) < _PW_RESET_COOLDOWN_SECONDS:
+            return True
+        _PW_RESET_SEEN[key] = now
+        _PW_RESET_SEEN.move_to_end(key)
+    return False
+
+
+def _send_password_reset_email(email: str) -> None:
+    """Busca la cuenta y manda el correo que le toca. Nunca lanza: corre en segundo plano y el cliente ya recibió su respuesta."""
+    try:
+        initialize_firebase_admin()
+        try:
+            user = _fb_auth.get_user_by_email(email)
+        except _fb_auth.UserNotFoundError:
+            return   # sin cuenta: no se manda nada (y el cliente no lo sabe)
+        if user.disabled or email == DEMO_LOGIN_EMAIL.lower():
+            return
+        if "password" in {p.provider_id for p in (user.provider_data or [])}:
+            oob = parse_qs(urlparse(_fb_auth.generate_password_reset_link(email)).query).get("oobCode", [""])[0]
+            if not oob:
+                raise RuntimeError("Firebase no devolvio el codigo del enlace")
+            # El código va en el FRAGMENTO (#): no viaja al servidor del sitio, ni a los registros, ni en el Referer.
+            asunto, texto, html = correo.restablecer_password(f"{FRONTEND_BASE_URL}/restablecer#codigo={oob}")
+            tipo = "contrasena"
+        else:
+            asunto, texto, html = correo.cuenta_google(f"{FRONTEND_BASE_URL}/login")
+            tipo = "solo-google"
+        if _send_email(email, asunto, texto, html):
+            logger.info("[reset] correo de %s enviado a %s", tipo, mask_email(email))
+        else:
+            logger.error("[reset] no se pudo enviar el correo de %s a %s (revisa SMTP_*).", tipo, mask_email(email))
+    except Exception as exc:  # noqa: BLE001
+        logger.error("[reset] falló (%s).", exc_label(exc, with_message=True))
+
+
+@app.post("/api/auth/password-reset")
+@limiter.limit("10/hour")
+def password_reset_request(request: Request, body: PasswordResetRequest, background: BackgroundTasks):
+    email = (body.email or "").strip().lower()
+    if not _EMAIL_RE.match(email):
+        raise HTTPException(status_code=400, detail="Escribe un correo electrónico válido.")
+    if not _pw_reset_en_enfriamiento(email):
+        background.add_task(_send_password_reset_email, email)
     return {"ok": True}
 
 

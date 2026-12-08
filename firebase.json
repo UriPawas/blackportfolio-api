@@ -153,7 +153,7 @@
         ]
       },
       {
-        "source": "/@(main|main-clasico|login|registro|success|p|admin|tv-heatmap|landing-v2|landing-v3|landing-v4|login-v4|registro-v4|planes-v4|privacidad-v4|terminos-v4)",
+        "source": "/@(main|main-clasico|login|registro|restablecer|success|p|admin|tv-heatmap|landing-v2|landing-v3|landing-v4|login-v4|registro-v4|planes-v4|privacidad-v4|terminos-v4)",
         "headers": [
           {
             "key": "X-Robots-Tag",
