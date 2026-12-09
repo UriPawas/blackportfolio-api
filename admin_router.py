@@ -1162,7 +1162,8 @@ def legacy_users(request: Request, token: dict = Depends(require_admin), session
     now = utc_now()
     rows = session.execute(select(AppUser).where(AppUser.is_demo.is_(False)).order_by(AppUser.created_at.desc()).limit(2000)).scalars()
     return {"users": [{
-        "uid": u.firebase_uid, "fullName": u.display_name, "email": _email(token, u.email), "selectedPlan": effective_plan(u, now),
+        "uid": u.firebase_uid, "fullName": u.display_name if _can_pii(token) else None, "email": _email(token, u.email),
+        "selectedPlan": effective_plan(u, now),
         "isDemo": bool(u.is_demo), "createdAt": _iso(u.created_at), "lastSeen": _iso(u.last_seen_at)} for u in rows]}
 
 

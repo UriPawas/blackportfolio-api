@@ -67,15 +67,17 @@
     var src = h('input', { class: 'inp', value: c.leadSource || '', maxlength: 60, placeholder: 'referido, redes, evento…', 'aria-label': 'Origen' });
     var health = h('input', { class: 'inp', type: 'number', min: 0, max: 100, value: c.healthScore != null ? c.healthScore : '', 'aria-label': 'Salud 0 a 100' });
     var fu = h('input', { class: 'inp', type: 'date', value: c.nextFollowupAt ? c.nextFollowupAt.slice(0, 10) : '', 'aria-label': 'Próximo seguimiento' });
+    var owner = h('select', { class: 'sel', 'aria-label': 'Responsable' }, opt('', 'Sin asignar', !c.ownerUid), A.me ? opt(A.me.uid, 'Yo (' + A.me.role + ')', c.ownerUid === A.me.uid) : null,
+      c.ownerUid && A.me && c.ownerUid !== A.me.uid ? opt(c.ownerUid, 'Otro (' + c.ownerUid.slice(0, 8) + ')', true) : null);
     var save = h('button', { class: 'btn btn-primary btn-sm', type: 'button', text: 'Guardar CRM', disabled: !A.can('clients.crm_write'), on: { click: async function () {
       try {
-        await A.api('/clients/' + d.uid + '/crm', { method: 'PATCH', body: { stage: stage.value || null, tags: tags.value.split(',').map(function (t) { return t.trim(); }).filter(Boolean), leadSource: src.value || null, healthScore: health.value === '' ? null : +health.value, nextFollowupAt: fu.value ? fu.value + 'T09:00:00Z' : null, clearFollowup: !fu.value } });
+        await A.api('/clients/' + d.uid + '/crm', { method: 'PATCH', body: { stage: stage.value || null, ownerUid: owner.value || null, tags: tags.value.split(',').map(function (t) { return t.trim(); }).filter(Boolean), leadSource: src.value || null, healthScore: health.value === '' ? null : +health.value, nextFollowupAt: fu.value ? fu.value + 'T09:00:00Z' : null, clearFollowup: !fu.value } });
         A.toast('CRM actualizado.'); reload();
       } catch (e) { A.toast(A.errText(e), 'err'); }
     } } });
     wrap.appendChild(h('h3', { text: 'Relación con el cliente' }));
     wrap.appendChild(h('div', { class: 'form' }, h('div', { class: 'cols' }, h('label', { class: 'field' }, h('span', { text: 'Etapa' }), stage), h('label', { class: 'field' }, h('span', { text: 'Salud (0–100)' }), health), h('label', { class: 'field' }, h('span', { text: 'Seguimiento' }), fu)),
-      h('div', { class: 'cols' }, h('label', { class: 'field' }, h('span', { text: 'Etiquetas' }), tags), h('label', { class: 'field' }, h('span', { text: 'Origen' }), src)), h('div', null, save)));
+      h('div', { class: 'cols' }, h('label', { class: 'field' }, h('span', { text: 'Etiquetas' }), tags), h('label', { class: 'field' }, h('span', { text: 'Origen' }), src), h('label', { class: 'field' }, h('span', { text: 'Responsable' }), owner)), h('div', null, save)));
 
     /* notas */
     var body = h('textarea', { class: 'txt', maxlength: 4000, placeholder: 'Nota interna (el cliente nunca la ve)…', 'aria-label': 'Nueva nota' });

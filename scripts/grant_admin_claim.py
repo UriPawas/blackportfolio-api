@@ -10,8 +10,15 @@ FIREBASE_SERVICE_ACCOUNT_JSON (el JSON, no la ruta).
 
     PowerShell:
         $env:ADMIN_EMAIL = "tu-correo@ejemplo.com"
-        python scripts/grant_admin_claim.py --key ruta\\a\\cuenta-de-servicio.json
+        python scripts/grant_admin_claim.py --key ruta\\a\\cuenta-de-servicio.json                  # superadmin
+        python scripts/grant_admin_claim.py --key ruta\\a\\cuenta-de-servicio.json --role finance    # superadmin | finance | support | analyst
         python scripts/grant_admin_claim.py --key ruta\\a\\cuenta-de-servicio.json --revoke
+
+Roles del panel (claim `adminRole`; sin él, `admin: true` equivale a superadmin):
+    superadmin  todo, incluida la purga, el reinicio de 2FA y la bitácora
+    finance     facturación, Stripe, IA, cortesías (comp), cupones y exportes
+    support     clientes, feedback, beta, notas y cierre de sesiones
+    analyst     solo lectura, con correos enmascarados
 
 Se conservan los demás claims de la cuenta. Tras concederlo, el administrador debe cerrar sesión y volver a
 entrar (o esperar hasta 1 h a que su token se renueve) para que el claim llegue a su ID token.
@@ -38,10 +45,28 @@ def _credential(key_path: str | None):
     sys.exit("Falta la cuenta de servicio: usa --key, GOOGLE_APPLICATION_CREDENTIALS o FIREBASE_SERVICE_ACCOUNT_JSON.")
 
 
+ROLES = ("superadmin", "finance", "support", "analyst")
+
+
+def compute_claims(existing: dict | None, role: str = "superadmin", revoke: bool = False) -> dict:
+    """Claims resultantes: conserva los ajenos al panel; `admin: true` + `adminRole` al conceder, ambos fuera al retirar."""
+    if role not in ROLES:
+        raise ValueError(f"Rol no válido: {role!r}. Usa uno de {', '.join(ROLES)}.")
+    claims = dict(existing or {})
+    if revoke:
+        claims.pop("admin", None)
+        claims.pop("adminRole", None)
+    else:
+        claims["admin"] = True
+        claims["adminRole"] = role
+    return claims
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--key", help="Ruta al JSON de la cuenta de servicio de Firebase.")
-    parser.add_argument("--revoke", action="store_true", help="Retira el claim en vez de concederlo.")
+    parser.add_argument("--revoke", action="store_true", help="Retira el claim (admin y adminRole) en vez de concederlo.")
+    parser.add_argument("--role", choices=ROLES, default="superadmin", help="Rol del panel (por omisión: superadmin).")
     args = parser.parse_args()
 
     email = os.environ.get("ADMIN_EMAIL", "").strip().lower()
@@ -58,16 +83,12 @@ def main() -> None:
     except auth.UserNotFoundError:
         sys.exit("No existe una cuenta de Firebase con ese correo.")
 
-    claims = dict(user.custom_claims or {})
-    if args.revoke:
-        claims.pop("admin", None)
-    else:
-        if not user.email_verified:
-            sys.exit("El correo de esa cuenta no está verificado: verifícalo antes de darle privilegios de administrador.")
-        claims["admin"] = True
+    if not args.revoke and not user.email_verified:
+        sys.exit("El correo de esa cuenta no está verificado: verifícalo antes de darle privilegios de administrador.")
+    claims = compute_claims(user.custom_claims, args.role, args.revoke)
     auth.set_custom_user_claims(user.uid, claims or None)
     # Sin el correo en la salida: el uid basta para identificar la cuenta en la consola de Firebase.
-    print(f"uid {user.uid}: claim admin {'retirado' if args.revoke else 'concedido'}. Claims ahora: {sorted(claims)}")
+    print(f"uid {user.uid}: claim admin {'retirado' if args.revoke else 'concedido (rol ' + args.role + ')'}. Claims ahora: {sorted(claims)}")
     print("Cierra sesión y vuelve a entrar para que el claim llegue al ID token.")
 
 

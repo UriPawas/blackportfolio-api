@@ -1158,3 +1158,52 @@ def test_el_panel_tiene_sus_siete_modulos():
     for modulo in ("overview", "clients", "billing", "product", "growth", "support", "system"):
         assert f"A.register('{modulo}'" in registrados, modulo
     assert "startSessionTimeout" in core and "bp-2fa-token" in core and "adm-2fa-bounce" in core
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# Fase 3: script de concesión de roles
+# ═════════════════════════════════════════════════════════════════════════════
+
+def _script():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("grant_admin_claim", _raiz() / "scripts" / "grant_admin_claim.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_el_script_concede_cada_rol_y_conserva_los_demas_claims():
+    s = _script()
+    assert s.ROLES == admin_auth.ROLES == ("superadmin", "finance", "support", "analyst")
+    for rol in s.ROLES:
+        assert s.compute_claims({"otro": 1}, rol) == {"otro": 1, "admin": True, "adminRole": rol}
+    assert s.compute_claims(None) == {"admin": True, "adminRole": "superadmin"}                    # por omisión: superadmin
+    # cambiar de rol reemplaza el anterior (no los suma)
+    assert s.compute_claims({"admin": True, "adminRole": "support", "x": 2}, "finance") == {"admin": True, "adminRole": "finance", "x": 2}
+    # retirar quita AMBOS y respeta el resto
+    assert s.compute_claims({"admin": True, "adminRole": "finance", "x": 2}, revoke=True) == {"x": 2}
+    with pytest.raises(ValueError):
+        s.compute_claims({}, "root")
+
+
+def test_lo_que_concede_el_script_lo_resuelve_el_servidor():
+    s = _script()
+    for rol in s.ROLES:
+        token = {"uid": "u", **s.compute_claims({}, rol)}
+        assert admin_auth.resolve_admin_role(token) == rol
+    assert admin_auth.resolve_admin_role({"uid": "u", **s.compute_claims({"admin": True, "adminRole": "finance"}, revoke=True)}) is None
+
+
+def test_la_matriz_de_permisos_es_coherente():
+    # cada permiso que una ruta exige existe en algún rol; superadmin los tiene todos; analyst nunca escribe
+    usados = {"overview.read", "clients.read", "clients.read_pii", "clients.crm_write", "clients.notify", "clients.revoke_sessions", "clients.plan",
+              "clients.reset_2fa", "clients.delete", "billing.read", "billing.write", "product.read", "ai.read", "growth.read", "beta.write",
+              "promo.write", "support.read", "support.write", "system.read", "audit.read", "exports.read"}
+    for perm in usados:
+        assert admin_auth.has_perm("superadmin", perm), perm
+    escritura = {p for p in usados if p.endswith((".write", ".plan", ".notify", ".delete")) or p in ("clients.reset_2fa", "clients.revoke_sessions", "exports.read", "audit.read", "clients.crm_write")}
+    assert not any(admin_auth.has_perm("analyst", p) for p in escritura)
+    assert not admin_auth.has_perm("analyst", "clients.read_pii")                      # correos enmascarados
+    assert not admin_auth.has_perm(None, "overview.read") and not admin_auth.has_perm("root", "overview.read")
+    for rol in ("finance", "support", "analyst"):
+        assert not admin_auth.has_perm(rol, "clients.reset_2fa") and not admin_auth.has_perm(rol, "clients.delete") and not admin_auth.has_perm(rol, "audit.read")
