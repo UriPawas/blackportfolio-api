@@ -1099,3 +1099,62 @@ def test_feedback_enviado_cuenta_como_evento_y_actividad(client):
     ev = rows(persistence.AnalyticsEvent, firebase_uid="u1", event="feedback_sent")
     assert len(ev) == 1 and ev[0].props == {"category": "idea"}
     assert rows(admin_models.UserDailyActivity, firebase_uid="u1")
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# Fase 2: el frontend cumple la CSP estricta de /admin (sin scripts ni estilos en línea)
+# ═════════════════════════════════════════════════════════════════════════════
+
+def _raiz():
+    from pathlib import Path
+    return Path(__file__).resolve().parent.parent
+
+
+def test_admin_html_endurecido():
+    import re
+    html = (_raiz() / "admin.html").read_text(encoding="utf-8")
+    assert '<meta name="robots" content="noindex, nofollow">' in html
+    assert not re.search(r"<script[^>]*monitoring\.js", html) and "sentry-cdn" not in html       # nada de Sentry en el panel
+    assert "firestore" not in html.lower() and "firebasejs/9." not in html
+    assert html.count("firebasejs/10.12.0/") == 3 and "auth.js?v=22" in html
+    assert re.search(r'chart\.js@4\.4\.3/dist/chart\.umd\.js" integrity="sha256-[A-Za-z0-9+/=]+" crossorigin="anonymous"', html)
+    assert not re.search(r"<script(?![^>]*\bsrc=)[^>]*>", html)                      # ningún <script> en línea
+    assert not re.search(r"<style\b", html) and not re.search(r"\sstyle=", html)     # ni estilos en línea
+    assert not re.search(r"\son[a-z]+\s*=", html)                                    # ni onclick=…
+
+
+def test_el_js_del_panel_no_usa_html_dinamico_ni_estilos_en_linea():
+    import re
+    for p in sorted((_raiz() / "admin").glob("*.js")):
+        src = p.read_text(encoding="utf-8")
+        assert not re.search(r"\.innerHTML\b|\.outerHTML\b|insertAdjacentHTML|document\.write|\beval\(|new Function", src), p.name
+        assert not re.search(r"setAttribute\(\s*['\"](style|on[a-z]+)['\"]", src), p.name
+        assert "style=\"" not in src and "style='" not in src, p.name
+    assert not re.search(r"\sstyle=|<style|@import", (_raiz() / "admin" / "admin.css").read_text(encoding="utf-8"))
+
+
+def test_firebase_json_pone_una_csp_estricta_a_admin():
+    cfg = json.loads((_raiz() / "firebase.json").read_text(encoding="utf-8"))
+    bloques = cfg["hosting"]["headers"]
+    fuentes = [b["source"] for b in bloques]
+    assert fuentes.index("/admin**") > fuentes.index("**")                           # va DESPUÉS de `**` para ganarle
+    h = {x["key"]: x["value"] for x in bloques[fuentes.index("/admin**")]["headers"]}
+    csp = h["Content-Security-Policy"]
+    assert "unsafe-inline" not in csp and "unsafe-eval" not in csp
+    assert "frame-ancestors 'none'" in csp and "object-src 'none'" in csp and "base-uri 'self'" in csp
+    assert "sentry" not in csp.lower() and "unpkg" not in csp
+    assert "https://cdn.jsdelivr.net/npm/chart.js@4.4.3/" in csp
+    assert h["X-Frame-Options"] == "DENY" and h["X-Robots-Tag"] == "noindex, nofollow"
+    # lo que el panel carga existe y está publicado (no excluido por `ignore`)
+    ignore = " ".join(cfg["hosting"]["ignore"])
+    assert "admin/" not in ignore and "admin.html" not in ignore
+
+
+def test_el_panel_tiene_sus_siete_modulos():
+    core = (_raiz() / "admin" / "admin-core.js").read_text(encoding="utf-8")
+    for modulo in ("overview", "clients", "billing", "product", "growth", "support", "system"):
+        assert f"id: '{modulo}'" in core
+    registrados = "".join(p.read_text(encoding="utf-8") for p in (_raiz() / "admin").glob("admin-*.js") if p.name != "admin-core.js")
+    for modulo in ("overview", "clients", "billing", "product", "growth", "support", "system"):
+        assert f"A.register('{modulo}'" in registrados, modulo
+    assert "startSessionTimeout" in core and "bp-2fa-token" in core and "adm-2fa-bounce" in core
