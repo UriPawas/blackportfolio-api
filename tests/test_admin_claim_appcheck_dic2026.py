@@ -7,6 +7,8 @@
 """
 import pathlib
 
+import re
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -202,8 +204,11 @@ def test_app_check_en_enforce_acepta_un_token_valido(demo_ac, monkeypatch):
     assert verificados == ["token-bueno"]
 
 
-def test_el_cliente_tiene_app_check_inerte_hasta_poner_la_clave():
+def test_el_cliente_activa_app_check_con_la_clave_de_sitio_enterprise():
     js = (RAIZ / "auth.js").read_text(encoding="utf-8")
-    assert 'const APPCHECK_SITE_KEY = "";' in js        # sin clave: no se activa nada
+    # clave de sitio de Fraud Defense (reCAPTCHA Enterprise), pública por diseño; el v3 clásico está obsoleto
+    assert re.search(r'const APPCHECK_SITE_KEY = "6L[0-9A-Za-z_-]{30,}";', js)
+    assert "new firebase.appCheck.ReCaptchaEnterpriseProvider(APPCHECK_SITE_KEY)" in js
+    assert "127\.0\.0\.1|localhost" in js              # en local no se activa (haría falta un token de depuración)
     for pagina in ("login.html", "registro.html", "main.html", "main-clasico.html", "success.html"):
         assert "firebase-app-check-compat.js" in (RAIZ / pagina).read_text(encoding="utf-8"), pagina

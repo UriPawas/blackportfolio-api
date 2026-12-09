@@ -205,3 +205,17 @@ def test_el_cliente_ya_no_intenta_borrar_firestore_desde_el_navegador():
     import pathlib
     src = pathlib.Path(__file__).resolve().parents[1].joinpath("campo", "settings-account.js").read_text(encoding="utf-8")
     assert "collection('users').doc(" not in src
+
+
+def test_el_log_de_accesos_de_uvicorn_se_redacta_sin_romper_su_formateador():
+    import logging
+    import secret_redaction as sr
+    token = "A" * 32
+    rec = logging.LogRecord("uvicorn.access", logging.INFO, __file__, 1, '%s - "%s %s HTTP/%s" %d',
+                            ("1.2.3.4:5", "GET", f"/api/public/portfolio?t={token}", "1.1", 404), None)
+    sr._redact_record(rec)
+    assert len(rec.args) == 5                                  # uvicorn desempaca 5: antes quedaba en 0
+    assert token not in rec.getMessage() and "[REDACTED]" in rec.getMessage() and "404" in rec.getMessage()
+    otro = logging.LogRecord("x", logging.INFO, __file__, 1, "token ?t=%s", (token,), None)
+    sr._redact_record(otro)
+    assert token not in otro.getMessage()

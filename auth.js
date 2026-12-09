@@ -15,18 +15,19 @@
   // ── Firebase App Check ─────────────────────────────────────────────────────
   // La API key de Firebase es pública por diseño: sin App Check cualquiera puede llamar directo a Identity
   // Toolkit (altas masivas) o a Firestore. App Check hace que Firebase pida a cada petición un token que solo
-  // emite esta app. INERTE mientras APPCHECK_SITE_KEY esté vacía. Para activarlo:
-  //   1) Consola de Firebase → App Check → registrar esta app web con reCAPTCHA v3 (o Enterprise) y copiar la
-  //      CLAVE DE SITIO (pública) aquí; 2) desplegar; 3) mirar en la consola las métricas de peticiones
-  //      verificadas; 4) solo entonces "Aplicar" en Authentication y Firestore. Debe activarse ANTES de usar
-  //      firebase.auth()/firestore(). No se activa en localhost (haría falta un token de depuración).
-  const APPCHECK_SITE_KEY = "";
+  // emite esta app. INERTE si APPCHECK_SITE_KEY está vacía. Registrada el 9-dic-2026 en la consola de Firebase con
+  // Fraud Defense (reCAPTCHA Enterprise): la clave de sitio es PÚBLICA por diseño (dominios portify.lat y los de Firebase).
+  // reCAPTCHA v3 clásico está obsoleto y pedía pegar una clave secreta. Pendiente, a propósito: "Aplicar" en
+  // Authentication y Firestore (rompería la app móvil, que no está registrada) tras mirar las métricas de peticiones
+  // verificadas. Debe activarse ANTES de usar firebase.auth()/firestore(). No se activa en localhost (haría falta un
+  // token de depuración).
+  const APPCHECK_SITE_KEY = "6LeoI0MuAAAAAOaDDPQ4YRROzWissWp_GV5-GwR6";
   let appCheck = null;
-  if (APPCHECK_SITE_KEY && typeof firebase.appCheck === "function"
+  if (APPCHECK_SITE_KEY && typeof firebase.appCheck === "function" && firebase.appCheck.ReCaptchaEnterpriseProvider
       && !/^(127\.0\.0\.1|localhost)$/.test(location.hostname)) {
     try {
       appCheck = firebase.appCheck();
-      appCheck.activate(APPCHECK_SITE_KEY, true);   // true = renovar el token solo
+      appCheck.activate(new firebase.appCheck.ReCaptchaEnterpriseProvider(APPCHECK_SITE_KEY), true);   // true = renovar el token solo
     } catch (err) {
       appCheck = null;
       console.warn("App Check no se pudo activar:", err);

@@ -140,7 +140,14 @@ def _redact_record(record: logging.LogRecord) -> None:
         message = str(record.msg)
     redacted = redact_secrets(message)
     if redacted != message:
-        record.msg, record.args = redacted, ()
+        args = record.args
+        if record.name == "uvicorn.access" and isinstance(args, tuple) and len(args) == 5:
+            # el formateador de uvicorn desempaca EXACTAMENTE 5 argumentos (cliente, método, ruta, versión, estado): aplanar el mensaje
+            # con args=() lo rompía («expected 5, got 0») en cada petición cuyo URL se redactaba (enlaces públicos ?t=…) y llenaba
+            # el log de trazas. Se redacta cada argumento y se conserva su forma.
+            record.args = tuple(redact_secrets(a) if isinstance(a, str) else a for a in args)
+        else:
+            record.msg, record.args = redacted, ()
     if record.exc_info and not record.exc_text:
         try:
             record.exc_text = logging.Formatter().formatException(record.exc_info)
