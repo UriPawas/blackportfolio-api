@@ -74,6 +74,15 @@
     : "https://blackportfolio-api-production.up.railway.app") + "/api";
   const TWOFA_TOKEN_KEY = "bp-2fa-token";
 
+  // fetch con tope de tiempo: una llamada que nunca responde dejaba el acceso colgado EN SILENCIO (sin mensaje ni redirección).
+  // Al vencer se aborta y _2faApi devuelve { _status: 0, detail: "timeout" }, que cada llamador ya trata como «sin respuesta».
+  const API_TIMEOUT_MS = 25000;
+  function _fetchTimed(url, init) {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), API_TIMEOUT_MS);
+    return fetch(url, { ...init, signal: ctl.signal }).finally(() => clearTimeout(timer));
+  }
+
   // Llama al backend con el ID token de Firebase. Devuelve { _status, ...json }.
   async function _2faApi(path, method, body) {
     const user = firebaseAuth.currentUser;
@@ -88,7 +97,7 @@
       // activo. Los endpoints /2fa/* lo ignoran, así que mandarlo siempre es inofensivo.
       let t2 = null;
       try { t2 = localStorage.getItem(TWOFA_TOKEN_KEY) || sessionStorage.getItem(TWOFA_TOKEN_KEY); } catch {}
-      const res = await fetch(API_BASE + path, {
+      const res = await _fetchTimed(API_BASE + path, {
         method,
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${idToken}`, ...(t2 ? { "X-2FA-Token": t2 } : {}) },
         body: body ? JSON.stringify(body) : undefined,
@@ -99,7 +108,7 @@
       // silencio: se reintentan por /account/consent, que no exige la allowlist y solo acepta esos campos.
       if (res.status === 403 && data.detail === "beta_closed" && method === "PATCH" && path === "/account/profile" && body
           && ["consent", "fullName", "requestedPlan", "planSelectionCompleted"].some(k => k in body)) {
-        const r2 = await fetch(API_BASE + "/account/consent", {
+        const r2 = await _fetchTimed(API_BASE + "/account/consent", {
           method: "POST",
           headers: { "Content-Type": "application/json", Authorization: `Bearer ${idToken}`, ...(t2 ? { "X-2FA-Token": t2 } : {}) },
           body: JSON.stringify(body),
@@ -108,8 +117,8 @@
         return { _status: r2.status, ...d2 };
       }
       return { _status: res.status, ...data };
-    } catch {
-      return { _status: 0, detail: "network" };
+    } catch (e) {
+      return { _status: 0, detail: e && e.name === "AbortError" ? "timeout" : "network" };
     }
   }
 
@@ -477,10 +486,14 @@
 
   // opts.deferProfile: no escribe el perfil de una cuenta NUEVA en el servidor todavía. El login pide primero el consentimiento y,
   // si la persona lo rechaza, no queda en Postgres una fila (nombre y correo) de alguien que no aceptó el aviso de privacidad.
+  // opts.onStatus(texto): avisa en qué paso va (la pantalla lo muestra). Antes, tras cerrarse el popup de Google la página no decía nada
+  // mientras seguía el resto del acceso, y un paso colgado se veía como «no pasa nada». También queda en la consola.
   async function authenticateWithGoogle(opts = {}) {
     const provider = new firebase.auth.GoogleAuthProvider();
+    const say = (text) => { console.info("[auth] " + text); try { if (opts.onStatus) opts.onStatus(text); } catch { /* el aviso nunca rompe el acceso */ } };
     try {
       const result = await firebaseAuth.signInWithPopup(provider);
+      say("Google confirmó tu cuenta. Cargando tu perfil…");
       markFreshLogin();
       const user = result.user;
       _dropForeignTwoFactorToken(user.uid);   // como el acceso con correo: el token 2FA de otra cuenta de este navegador no se manda como propio
@@ -505,6 +518,7 @@
         // canceló el aviso y la cuenta de Firebase sobrevivió, el segundo ya no es «nuevo» y se saltaba el consentimiento para siempre.
         // GET /account/consent lo responde aunque la beta esté cerrada (el perfil, en cambio, da 403 beta_closed y `profileSynced` queda
         // en false: con solo el perfil, quien no había consentido y no estaba en la allowlist nunca volvía a ver el aviso).
+        say("Comprobando tu consentimiento…");
         const c = await _2faApi("/account/consent", "GET");
         consentMissing = c._status === 200 && typeof c.accepted === "boolean"
           ? !c.accepted

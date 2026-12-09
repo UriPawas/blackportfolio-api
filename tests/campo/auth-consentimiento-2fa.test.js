@@ -99,7 +99,7 @@ test('restablecer: aunque clearSession falle, la confianza ya se había borrado'
 // ═════════════════════════════════════════════════════════════════════════════
 // auth.js
 // ═════════════════════════════════════════════════════════════════════════════
-function cargarAuth({ nuevo, rutas, hostname = '127.0.0.1', errorPopup = null }) {
+function cargarAuth({ nuevo, rutas, hostname = '127.0.0.1', errorPopup = null, colgar = false }) {
   const llamadas = [];
   const ls = almacen();
   const usuario = { uid: 'u1', email: 'ana@example.com', displayName: 'Ana', providerData: [{ providerId: 'google.com' }],
@@ -114,8 +114,13 @@ function cargarAuth({ nuevo, rutas, hostname = '127.0.0.1', errorPopup = null })
   const win = { addEventListener() { }, removeEventListener() { } };
   const ctx = vm.createContext({
     firebase, window: win, location: { hostname }, localStorage: ls, sessionStorage: almacen(), console: { ...console, warn() { } },
-    setTimeout, clearTimeout, Date, JSON, Promise, document: { createElement: () => el('x'), body: el('body') },
+    // el tope de la API (25 s) se vence de inmediato; lo demás corre normal
+    setTimeout: (fn, ms, ...a) => (ms >= 20000 ? setImmediate(fn) : setTimeout(fn, ms, ...a)), clearTimeout, AbortController,
+    Date, JSON, Promise, document: { createElement: () => el('x'), body: el('body') },
     fetch: async (url, init) => {
+      if (colgar) {   // una llamada que nunca responde: solo termina si se aborta
+        return new Promise((_, rechazar) => init.signal.addEventListener('abort', () => rechazar(Object.assign(new Error('abortado'), { name: 'AbortError' }))));
+      }
       const metodo = (init && init.method) || 'GET';
       const ruta = url.replace('http://127.0.0.1:8000/api', '');
       llamadas.push({ metodo, ruta, cuerpo: init && init.body ? JSON.parse(init.body) : null });
@@ -126,6 +131,29 @@ function cargarAuth({ nuevo, rutas, hostname = '127.0.0.1', errorPopup = null })
   vm.runInContext(leer('auth.js'), ctx);
   return { A: win.BlackPortfolioAuth, llamadas, ls, auth, config };
 }
+
+test('una llamada a la API que nunca responde ya no cuelga el acceso: vence a los 25 s y devuelve «timeout»', async () => {
+  const t = cargarAuth({ nuevo: false, rutas: {}, colgar: true });
+  t.auth.currentUser = { uid: 'u1', email: 'a@b.c', getIdToken: async () => 'T', providerData: [] };
+  const r = await t.A.saveConsent({ terms: true });
+  assert.equal(r.ok, false);
+  assert.equal(r.detail, 'timeout');
+});
+
+test('Google: cada paso se anuncia con onStatus (la pantalla dice dónde va; antes no decía nada tras cerrarse el popup)', async () => {
+  const t = cargarAuth({ nuevo: false, rutas: {
+    'GET /account/profile': { status: 200, body: { createdAt: '2026-12-01', plan: 'Explorer', consentAcceptedAt: '2026-12-01' } },
+    'GET /account/consent': { status: 200, body: { accepted: true } },
+    'PATCH /account/profile': { status: 200, body: { ok: true } },
+  } });
+  const avisos = [];
+  const r = await t.A.authenticateWithGoogle({ deferProfile: true, onStatus: (x) => avisos.push(x) });
+  assert.equal(r.ok, true);
+  assert.deepEqual([...avisos], ['Google confirmó tu cuenta. Cargando tu perfil…', 'Comprobando tu consentimiento…']);
+  // un onStatus que falla no rompe el acceso
+  const t2 = cargarAuth({ nuevo: true, rutas: {} });
+  assert.equal((await t2.A.authenticateWithGoogle({ deferProfile: true, onStatus: () => { throw new Error('x'); } })).ok, true);
+});
 
 test('authDomain: de primera parte en portify.lat (Brave/Safari/Firefox aíslan el de terceros); Firebase en localhost y vistas previas', () => {
   const dominio = (hostname) => cargarAuth({ nuevo: false, rutas: {}, hostname }).config.authDomain;
@@ -344,4 +372,8 @@ test('registro.html trae los botones del diálogo y login.js espera el consentim
   const login = leer('login.js');
   assert.match(login, /await window\.BlackPortfolioAuth\.saveConsent\(consent\)/);
   assert.doesNotMatch(login, /setExtra\(result\.user\.id, \{ consent \}\)/);
+  // el acceso con Google anuncia cada paso en pantalla y el de 2FA también
+  assert.match(login, /authenticateWithGoogle\(\{\s*deferProfile: true,\s*onStatus: \(text\) => showLoginMessage\(text, "info"\)/);
+  assert.match(login, /Completa el acceso en la ventana de Google/);
+  assert.match(login, /Comprobando tu verificación en dos pasos/);
 });

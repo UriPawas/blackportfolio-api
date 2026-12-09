@@ -185,6 +185,7 @@ async function handlePostAuth(session) {
     return;
   }
 
+  showLoginMessage("Comprobando tu verificación en dos pasos…", "info");
   const enabled = await window.BlackPortfolioAuth.isTwoFactorEnabled(session.id);
 
   // Vino del enlace de recuperación: la contraseña ya la dio (acaba de iniciar sesión) y el enlace prueba que tiene el correo.
@@ -246,8 +247,13 @@ googleLoginBtn.addEventListener("click", async () => {
   googleLoginBtn.disabled = true;
   span.textContent = "Abriendo Google…";
   _loginFlowActive = true;
+  showLoginMessage("Completa el acceso en la ventana de Google…", "info");
 
-  const result = await window.BlackPortfolioAuth.authenticateWithGoogle({ deferProfile: true });
+  // onStatus: cada paso se muestra en pantalla; si algo se queda esperando, se ve DÓNDE (antes: silencio total tras cerrarse el popup)
+  const result = await window.BlackPortfolioAuth.authenticateWithGoogle({
+    deferProfile: true,
+    onStatus: (text) => showLoginMessage(text, "info"),
+  });
 
   googleLoginBtn.classList.remove("is-loading");
   googleLoginBtn.disabled = false;
