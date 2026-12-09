@@ -219,3 +219,38 @@ def test_el_log_de_accesos_de_uvicorn_se_redacta_sin_romper_su_formateador():
     otro = logging.LogRecord("x", logging.INFO, __file__, 1, "token ?t=%s", (token,), None)
     sr._redact_record(otro)
     assert token not in otro.getMessage()
+
+
+# ── Auditoría dic-2026, commit 3: recuperación del 2FA en una cuenta de menos de 24 h ──────────────────────────────
+
+def _firebase_real(monkeypatch, creada_ms, valid_after_ms):
+    """Deja la función real _password_changed_at (el conftest la fija en 0) y simula el registro de Firebase."""
+    import types
+    monkeypatch.undo()
+    registro = types.SimpleNamespace(tokens_valid_after_timestamp=valid_after_ms,
+                                     user_metadata=types.SimpleNamespace(creation_timestamp=creada_ms))
+    monkeypatch.setattr(api._fb_auth, "get_user", lambda uid: registro)
+    monkeypatch.setattr(api, "initialize_firebase_admin", lambda: None)
+
+
+@pytest.mark.parametrize("horas", [0.01, 1, 23])
+def test_una_cuenta_de_menos_de_24_h_puede_recuperar_su_2fa(client, correos, monkeypatch, horas):
+    """Firebase fija tokens_valid_after = creación de la cuenta: eso NO es un cambio de contraseña. Antes, quien se registraba y
+    perdía el autenticador el mismo día quedaba fuera 24 h («cambiaste tu contraseña hace poco»)."""
+    ahora_ms = int(time.time() * 1000)
+    creada = ahora_ms - int(horas * 3600 * 1000)
+    _firebase_real(monkeypatch, creada, creada + 1_500)        # el alta deja el sello ~1.5 s después de crear
+    monkeypatch.setattr(api, "_send_email", lambda to, a, t, h=None: correos.append((to, a, t)) or True)
+    _activar_2fa(client)
+    r = client.post("/api/2fa/recovery/request")
+    assert r.status_code == 200, r.text
+    assert len(correos) == 1 and re.search(r"#recover=[A-Za-z0-9_-]+", correos[0][2])
+
+
+def test_una_cuenta_nueva_que_si_cambio_la_contrasena_sigue_bloqueada(client, correos, monkeypatch):
+    ahora_ms = int(time.time() * 1000)
+    _firebase_real(monkeypatch, ahora_ms - 3 * 3600 * 1000, ahora_ms - 60_000)   # creada hace 3 h, contraseña cambiada hace 1 min
+    monkeypatch.setattr(api, "_send_email", lambda to, a, t, h=None: correos.append((to, a, t)) or True)
+    _activar_2fa(client)
+    r = client.post("/api/2fa/recovery/request")
+    assert r.status_code == 403 and "contraseña" in r.json()["detail"] and correos == []

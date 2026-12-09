@@ -197,3 +197,92 @@ test('dividendos: SAP en EUR retiene como «otros países» y una FIBRA vendida 
   assert.equal(Math.round(por('FUNO11.MX').withholding), 300);   /* FIBRA 30 % aunque ya no esté en el catálogo */
   assert.equal(Math.round(por('WALMEX.MX').withholding), 100);
 });
+
+/* ───────── Auditoría dic-2026, commit 3: regresiones de los commits 1 y 2 ───────── */
+const RAIZ = path.join(__dirname, '../..');
+const fuente = rel => fs.readFileSync(path.join(RAIZ, rel), 'utf8');
+/* saca una función del archivo REAL (texto entre su firma y la siguiente declaración del mismo nivel) para ejecutarla con dobles */
+function extraer(rel, inicio, fin) {
+  const s = fuente(rel), i = s.indexOf(inicio); assert.ok(i >= 0, 'no está ' + inicio + ' en ' + rel);
+  const j = s.indexOf(fin, i + inicio.length); assert.ok(j > i, 'no está el cierre de ' + inicio);
+  return s.slice(i, j);
+}
+
+function importarCSV(existentes, filas) {
+  const cuerpo = extraer('campo/datos.js', 'importTx: async function (id, rows) {', '\n    getTx:').replace(/^importTx: /, '').replace(/,\s*$/, '');
+  const aplicadas = [], P = { transactions: existentes };
+  const ctx = vm.createContext({ ensure: async () => { }, commit: f => f([P]), pfById: a => a[0], localDate: d => String(d).slice(0, 10),
+    up: s => String(s || '').toUpperCase(), r2: x => Math.round(x * 100) / 100, num: Number, qtyHeldOn: () => 10,
+    txIntent: (id, u) => () => { aplicadas.push(u.t + ' ' + u.date + ' ' + (u.qty || u.amount || '')); return { ok: true }; } });
+  const fn = vm.runInContext('(' + cuerpo + ')', ctx);
+  return fn('pf', filas).then(r => ({ r: JSON.parse(JSON.stringify(r)), aplicadas }));
+}
+
+test('CSV: dos ejecuciones parciales idénticas del mismo día se importan las dos; reimportar el archivo no duplica', async () => {
+  const filas = [{ t: 'buy', date: '2026-03-02', tk: 'AAA', qty: 10, px: 100, i: 0, line: 2 }, { t: 'buy', date: '2026-03-02', tk: 'AAA', qty: 10, px: 100, i: 1, line: 3 }];
+  const nuevo = await importarCSV([], filas);
+  assert.deepEqual(nuevo.r, { ok: true, imported: 2, skipped: 0 });            /* antes: imported 1, la 2.ª se tomaba por duplicado */
+  const yaUna = await importarCSV([{ type: 'COMPRA', date: '2026-03-02T12:00:00Z', ticker: 'AAA', quantity: 10, price: 100 }], filas);
+  assert.deepEqual(yaUna.r, { ok: true, imported: 1, skipped: 1 });            /* una ya estaba: entra solo la que falta */
+  const ambas = await importarCSV([1, 2].map(() => ({ type: 'COMPRA', date: '2026-03-02T12:00:00Z', ticker: 'AAA', quantity: 10, price: 100 })), filas);
+  assert.equal(ambas.r.error, 'Todos los movimientos de este archivo ya estaban en el portafolio.');
+});
+
+test('CSV de lo más nuevo a lo más viejo: el mismo día se aplica aportación → compra → venta → retiro', async () => {
+  const filas = [
+    { t: 'wd', date: '2026-04-01', amount: 50, i: 0 }, { t: 'sell', date: '2026-04-01', tk: 'AAA', qty: 5, px: 110, i: 1 },
+    { t: 'buy', date: '2026-04-01', tk: 'AAA', qty: 5, px: 100, i: 2 }, { t: 'dep', date: '2026-04-01', amount: 1000, i: 3 },
+    { t: 'buy', date: '2026-03-01', tk: 'AAA', qty: 1, px: 90, i: 4 }];
+  const { r, aplicadas } = await importarCSV([], filas);
+  assert.equal(r.imported, 5);
+  assert.deepEqual(aplicadas, ['buy 2026-03-01 1', 'dep 2026-04-01 1000', 'buy 2026-04-01 5', 'sell 2026-04-01 5', 'wd 2026-04-01 50']);
+});
+
+function abrirImportar({ readonly, limite, real }) {
+  const f = extraer('campo/tracker-list.js', 'function openImport() {', "var sh = openSheet('Importar CSV'");
+  const hechos = [];
+  const ctx = vm.createContext({ T: { readonly }, atLimit: () => limite, limitHTML: () => '', wirePlan: () => { },
+    openSheet: t => { hechos.push('sheet:' + t); return {}; }, toast: m => hechos.push('toast'), openImportReal: () => hechos.push('real'),
+    window: real ? { CAMPO_REAL: { write: { importTx: () => { } } }, CampoImport: {} } : {} });
+  vm.runInContext(f + ' return; }\nopenImport();', ctx);
+  return hechos;
+}
+
+test('Importar CSV con Explorer en su límite de 1 portafolio: abre la importación a un portafolio existente (no el aviso de límite)', () => {
+  assert.deepEqual(abrirImportar({ readonly: false, limite: true, real: true }), ['real']);        /* antes: ['sheet:Límite de portafolios'] */
+  assert.deepEqual(abrirImportar({ readonly: true, limite: true, real: true }), ['toast']);         /* la demo se avisa primero */
+  assert.deepEqual(abrirImportar({ readonly: false, limite: true, real: false }), ['sheet:Límite de portafolios']);   /* el alta demostrativa sí topa */
+});
+
+test('Monte Carlo: una FIBRA no paga ISR por ganancia de capital (con impuestos = sin impuestos); una acción de la BMV sí', () => {
+  const corre = (ck, tax) => {
+    const { M, inp } = cargar({ assets: [{ ticker: 'X', ck, ccy: 'MXN', sigma: 0.2, rho: 0, w: 1 }] });
+    inp.assets[0].basis = 3e5;                                                         /* ganancia latente grande */
+    return M.mc(inp, { dist: 'normal', years: 8, n: 800, drift: 'prior', paramUnc: false, mode: 'retire', withdraw: 9000, tax, seed: 7 }).stats.mean;   /* patrimonio final medio */
+  };
+  const fConImp = corre('fibra', true), fSin = corre('fibra', false);
+  assert.ok(Math.abs(fConImp - fSin) < 1e-12, 'FIBRA: ' + fConImp + ' vs ' + fSin);    /* antes la FIBRA pagaba el 10 % */
+  const aConImp = corre('eq-mx', true), aSin = corre('eq-mx', false);
+  assert.ok(aConImp < aSin * 0.999, 'acción BMV: con ISR ' + aConImp + ' < sin ISR ' + aSin);
+});
+
+test('estrés condicional: contagion con el S&P en −100 % no produce NaN ni infinitos', async () => {
+  const { M, inp } = cargar();
+  await M.quantLoad(inp);
+  const c = M.contagion({ spx: -100, ndx: 0, ipc: 0, btc: 0, fx: 0 }, { spx: true });
+  assert.ok(c && isFinite(c.d) && isFinite(c.pOut), JSON.stringify(c && { d: c.d, pOut: c.pOut }));
+  Object.keys(c.values).forEach(k => assert.ok(isFinite(c.values[k]), k + ' = ' + c.values[k]));
+});
+
+test('telemetría: route_view se emite al navegar con history.pushState (evento campo:section), una vez por sección', () => {
+  const bloque = extraer('campo/shell.js', 'var bt = function', '  doc.addEventListener(\'click\'');
+  const oyentes = {}, enviados = [], loc = { hash: '#inicio' };
+  const win = { addEventListener: (t, f) => { (oyentes[t] = oyentes[t] || []).push(f); }, bpTrack: (n, p) => enviados.push(n + ':' + (p.route || p.app)) };
+  vm.runInContext(bloque, vm.createContext({ window: win, location: loc }));
+  loc.hash = '#tracker/pf1/desempeno';                    /* pushState: cambia la URL sin hashchange */
+  oyentes['campo:section'].forEach(f => f({ detail: { sec: 'tracker' } }));
+  oyentes['campo:section'].forEach(f => f({ detail: { sec: 'tracker' } }));       /* misma sección: no se repite */
+  loc.hash = '#mercados';
+  oyentes['campo:section'].forEach(f => f({ detail: { sec: 'mercados' } }));
+  assert.deepEqual(enviados, ['app_open:campo', 'route_view:inicio', 'route_view:tracker', 'route_view:mercados']);
+});

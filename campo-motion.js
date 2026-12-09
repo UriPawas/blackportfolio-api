@@ -203,6 +203,10 @@
   function placeUl(u) {
     var r = wordRect(u.h, u.word); if (!r) return false;
     var hr = u.host.getBoundingClientRect(), w = Math.max(24, r.width + 6), x = r.left - hr.left - 3, y = r.bottom - hr.top - 4;
+    /* el trazo baja hasta y + 13: en móvil (390 px) el titular y el párrafo van casi pegados y, si la medición caía durante el
+       revelado por renglones o antes de cargar la fuente, la línea cruzaba «Cuatro escalones». Nunca dentro del bloque siguiente. */
+    var nx = u.h.nextElementSibling;
+    if (nx) { var lim = nx.getBoundingClientRect().top - hr.top - 14; if (y > lim) y = Math.max(r.top - hr.top, lim); }
     u.svg.style.left = x + 'px'; u.svg.style.top = y + 'px'; u.svg.setAttribute('width', w); u.svg.setAttribute('height', 14); u.svg.setAttribute('viewBox', '0 0 ' + w + ' 14');
     /* trazo de pluma: ligera subida, cruce final hacia atrás */
     u.path.setAttribute('d', 'M3 9C' + (w * 0.28) + ' 4 ' + (w * 0.55) + ' 11 ' + (w - 4) + ' 5C' + (w * 0.7) + ' 7.5 ' + (w * 0.45) + ' 10 ' + (w * 0.3) + ' 11.5');
@@ -220,6 +224,7 @@
         /* espera a que el revelado por renglones de campo-landing.js devuelva el texto plano */
         if ($('.sr-m', h) && performance.now() - t0 < 2000) { requestAnimationFrame(wait); return; }
         if (!placeUl(u)) return;
+        if ($('.sr-m', h)) setTimeout(function () { placeUl(u); }, 1500);   /* el revelado no terminó: se vuelve a medir con el texto ya quieto */
         if (!still()) svg.classList.add('mo-anim');
         requestAnimationFrame(function () { requestAnimationFrame(function () { svg.classList.add('on'); }); });
       })();
@@ -301,6 +306,8 @@
       if (!p || !p.usd || !pr) return;
       var el = doc.createElement('b'); el.className = 'num mo-odo'; el.setAttribute('aria-hidden', 'true');
       pr.insertAdjacentElement('afterend', el); pr.parentNode.classList.add('mo-odo-on');
+      /* el odómetro es aria-hidden: el precio real (que countTo mantiene al día) queda como texto sr-only, nunca oculto a lectores */
+      pr.classList.add('sr-only'); pr.removeAttribute('aria-hidden');
       var o = { el: el, p: p, sig: '' }; odos.push(o); setOdo(o, 'USD ' + p.usd, false);
     });
     var annual = function () { var b = bill && $('[aria-pressed="true"]', bill); return !!b && b.dataset.v === 'a'; };

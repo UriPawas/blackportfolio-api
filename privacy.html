@@ -294,6 +294,7 @@
             </thead>
             <tbody>
               <tr><td>Google / Firebase</td><td>Autenticación y hosting del frontend</td><td>Correo, contraseña, identificador, IP</td></tr>
+              <tr><td>Google (Firebase App Check con reCAPTCHA Enterprise)</td><td>Antifraude: comprobar que la solicitud para entrar a la cuenta demo viene de nuestra página y no de un programa automatizado</td><td>IP, datos técnicos del navegador y del dispositivo y la interacción con la página que reCAPTCHA evalúa; ningún dato de tu cuenta ni de tus carteras</td></tr>
               <tr><td>Railway</td><td>Backend y base de datos</td><td>Todo lo de §3 salvo la contraseña</td></tr>
               <tr><td>Stripe</td><td>Cobros y portal de facturación</td><td>Correo, plan, datos de pago que tú capturas en su formulario</td></tr>
               <tr><td>OpenRouter</td><td>Enrutamiento a modelos de IA</td><td>Cifras del análisis, sin identificadores</td></tr>
@@ -309,6 +310,16 @@
             cuando el monitoreo de errores está activo, el SDK de Sentry desde su propio CDN.
             Al hacerlo, tu navegador revela su dirección IP a esos proveedores, aunque no les
             enviamos ningún otro dato.
+          </p>
+          <p>
+            Sólo cuando pides entrar a la cuenta demo, la página carga Google reCAPTCHA Enterprise
+            (<code>www.google.com/recaptcha</code>, <code>www.gstatic.com/recaptcha</code>) a través de
+            Firebase App Check. Es una medida antifraude: Google evalúa la solicitud y nos devuelve
+            un comprobante que nuestro servidor verifica antes de abrir la sesión de demostración.
+            Google trata esos datos conforme a su
+            <a href="https://policies.google.com/privacy" rel="noopener">aviso de privacidad</a> y a sus
+            <a href="https://policies.google.com/terms" rel="noopener">condiciones</a>. Si no usas la
+            cuenta demo, reCAPTCHA no se carga.
           </p>
           <p>
             Las imágenes de mercado y las fotografías del sitio se descargan desde nuestro
@@ -414,7 +425,9 @@
             almacenamiento local del navegador para tu sesión, tu preferencia de tema
             (<code>bp-theme</code>), tu idioma, el token de dispositivo de confianza del segundo
             factor y una caché de tus carteras para que la app abra rápido. Firebase instala
-            cookies técnicas necesarias para la autenticación.
+            cookies técnicas necesarias para la autenticación. Si entras a la cuenta demo, Google
+            reCAPTCHA Enterprise (vía Firebase App Check) guarda en tu navegador las cookies y datos
+            técnicos que necesita para su evaluación antifraude (ver §7); no se usan para publicidad.
           </p>
           <p>
             Puedes borrarlo todo desde la configuración de tu navegador. Si lo haces, se cierra

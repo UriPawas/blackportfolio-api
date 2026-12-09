@@ -209,7 +209,7 @@
 @media (prefers-reduced-motion: no-preference) { .mo-ul.on.mo-anim path { transition: stroke-dashoffset 1000ms var(--ease-out); } }
 
 /* ---------- odómetro de precios: el texto real queda para lectores de pantalla ---------- */
-.price.mo-odo-on b[data-price] { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.price.mo-odo-on b[data-price], .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; border: 0; overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; }
 .mo-odo { display: inline-flex; align-items: baseline; }
 .mo-odo i { font-style: normal; }
 .mo-odo .od { display: inline-block; height: 1.12em; line-height: 1.12em; overflow: hidden; vertical-align: bottom; position: relative; }

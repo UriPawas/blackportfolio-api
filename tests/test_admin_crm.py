@@ -1207,3 +1207,128 @@ def test_la_matriz_de_permisos_es_coherente():
     assert not admin_auth.has_perm(None, "overview.read") and not admin_auth.has_perm("root", "overview.read")
     for rol in ("finance", "support", "analyst"):
         assert not admin_auth.has_perm(rol, "clients.reset_2fa") and not admin_auth.has_perm(rol, "clients.delete") and not admin_auth.has_perm(rol, "audit.read")
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# Auditoría dic-2026, commit 3: regresiones de los bloqueadores del commit 1, de punta a punta
+# ═════════════════════════════════════════════════════════════════════════════
+
+def _csp_de(source):
+    import pathlib
+    cfg = json.loads((pathlib.Path(__file__).resolve().parent.parent / "firebase.json").read_text(encoding="utf-8"))
+    bloque = next(b for b in cfg["hosting"]["headers"] if b["source"] == source)
+    valor = next(h["value"] for h in bloque["headers"] if h["key"] == "Content-Security-Policy")
+    return {p.split()[0]: p.split()[1:] for p in (x.strip() for x in valor.split(";")) if p}, valor
+
+
+@pytest.mark.parametrize("source", ["**", "/admin**"])
+def test_csp_admite_recaptcha_enterprise_de_app_check(source):
+    """App Check (ReCaptchaEnterpriseProvider) carga enterprise.js, abre su iframe y hace fetch a /recaptcha/enterprise/clr:
+    las tres directivas lo tienen que permitir, en el sitio y en el panel (que tiene su propia CSP más estricta)."""
+    csp, crudo = _csp_de(source)
+    for d in ("script-src", "connect-src", "frame-src"):
+        assert "https://www.google.com/recaptcha/" in csp[d], (source, d)
+    assert "https://www.gstatic.com" in csp["connect-src"]
+    assert "https://recaptcha.google.com/recaptcha/" in csp["frame-src"]
+    assert "unsafe-eval" not in crudo and csp["object-src"] == ["'none'"]
+
+
+def _sub_stripe15(sub_id, uid, cents, *, customer, period_end, coupon_id=None):
+    """Forma de stripe==15.1.0 (2026-04-22.dahlia): sin current_period_end arriba; el cupón llega como id en discounts[].source."""
+    obj = sub_obj(sub_id, uid, cents, customer=customer)
+    obj.pop("discount", None)
+    obj["items"]["data"][0]["current_period_end"] = period_end
+    obj.pop("current_period_end", None)
+    obj["discounts"] = [{"id": "di_1", "object": "discount", "source": {"type": "coupon", "coupon": coupon_id}}] if coupon_id else []
+    return obj
+
+
+def test_sync_stripe_corrige_una_suscripcion_existente_con_el_esquema_de_stripe_15(client, monkeypatch):
+    make_user("U", "u@example.com", stripe_customer_id="cus_U")
+    send(client, "customer.subscription.created", sub_obj("sub_U", "U", 1900, customer="cus_U"), created=1000)
+    assert rows(admin_models.BillingSubscription)[0].net_mrr_cents == 1900          # ya existe en el libro
+    fin = BASE + 40 * 86400
+    sub15 = _sub_stripe15("sub_U", "U", 5900, customer="cus_U", period_end=fin, coupon_id="c50")
+    factura = inv_obj("in_15", "cus_U", paid=2950, due=2950, payments={"data": [
+        {"status": "paid", "payment": {"type": "payment_intent", "payment_intent": "pi_15", "charge": "ch_15"}}]})
+    monkeypatch.setattr(api.stripe, "api_key", "sk_test_x")
+    monkeypatch.setattr(api.stripe.Subscription, "list", lambda **k: _Pager([sub15]))
+    monkeypatch.setattr(api.stripe.Invoice, "list", lambda **k: _Pager([factura]))
+    monkeypatch.setattr(api.stripe.Coupon, "list", lambda **k: _Pager([{"id": "c50", "percent_off": 50.0, "duration": "forever"}]))
+    monkeypatch.setattr(api.stripe.Charge, "list", lambda **k: _Pager([
+        {"id": "ch_15", "paid": True, "invoice": "in_15", "payment_intent": "pi_15", "amount_refunded": 0, "balance_transaction": {"fee": 116}}]))
+    login()
+    r = client.post("/api/admin/billing/sync-stripe", json={"dryRun": False}).json()
+    assert r["subscriptions"]["drift"] == 1
+    fila = rows(admin_models.BillingSubscription, stripe_subscription_id="sub_U")[0]
+    assert (fila.unit_amount_cents, fila.coupon_id, fila.discount_kind, fila.net_mrr_cents) == (5900, "c50", "percent", 2950)
+    from datetime import timezone
+    cpe = fila.current_period_end if fila.current_period_end.tzinfo else fila.current_period_end.replace(tzinfo=timezone.utc)
+    assert int(cpe.timestamp()) == fin                                                # leído de items.data[0]
+    inv = rows(admin_models.BillingInvoice, stripe_invoice_id="in_15")[0]
+    assert (inv.stripe_charge_id, inv.payment_intent_id, inv.stripe_fee_cents) == ("ch_15", "pi_15", 116)   # de payments.data
+    assert client.get("/api/admin/billing/summary").json()["mrr"]["netMrrCents"] == 2950
+
+
+def test_customer_discount_deleted_regresa_el_mrr_en_el_resumen_y_en_effective_net_mrr(client):
+    make_user("U", "u@example.com")
+    cupon = {"id": "c50", "percent_off": 50, "duration": "repeating"}
+    send(client, "customer.subscription.created", sub_obj("sub_U", "U", 1900, customer="cus_U", coupon=cupon), created=1000)
+    login()
+    assert client.get("/api/admin/billing/summary").json()["mrr"]["netMrrCents"] == 950
+    send(client, "customer.discount.deleted",
+         {"id": "di_1", "object": "discount", "customer": "cus_U", "subscription": "sub_U", "coupon": cupon}, created=1500)
+    with db() as s:
+        fila = s.get(admin_models.BillingSubscription, "sub_U")
+        assert admin_billing.effective_net_mrr(fila, NOW()) == 1900 and fila.coupon_id is None
+    assert client.get("/api/admin/billing/summary").json()["mrr"]["netMrrCents"] == 1900
+    assert [m.kind for m in rows(admin_models.MrrMovement)] == ["new", "expansion"]
+
+
+def test_restaurar_un_respaldo_encima_de_la_bitacora_existente_no_aborta(client):
+    import backup_service
+    import restore_service
+    make_user("U", "u@example.com")
+    login()
+    client.put("/api/admin/clients/U/plan", json={"plan": "Investor", "reason": "prueba"})
+    client.put("/api/admin/clients/U/plan", json={"plan": "Explorer", "reason": "prueba 2"})
+    antes = sorted((a.id, a.action, a.reason) for a in rows(admin_models.AdminAuditLog))
+    assert len(antes) == 2
+    payload = backup_service.export_database()
+    aplicado = restore_service.restore(payload)        # mismas filas inmutables ya presentes: antes RuntimeError y rollback total
+    assert aplicado["admin_audit_log"] == 2
+    assert sorted((a.id, a.action, a.reason) for a in rows(admin_models.AdminAuditLog)) == antes
+
+
+def test_purga_por_correo_con_dos_uids_los_borra_a_ambos_en_una_transaccion(client, monkeypatch):
+    make_user("U1", "dup@example.com")
+    make_user("U2", "DUP@example.com")
+    borrados = []
+    monkeypatch.setattr(persistence, "initialize_firebase_admin", lambda: None)
+    monkeypatch.setattr(persistence.firebase_auth, "get_user_by_email", lambda e: (_ for _ in ()).throw(RuntimeError("off")))
+
+    def borrar(uid):
+        with db() as otra:          # Firebase se toca DESPUÉS de confirmar: otra conexión ya no ve ninguna de las dos filas
+            assert otra.get(persistence.AppUser, "U1") is None and otra.get(persistence.AppUser, "U2") is None
+        borrados.append(uid)
+
+    monkeypatch.setattr(persistence.firebase_auth, "delete_user", borrar)
+    login()
+    r = client.post("/api/admin/clients/purge-by-email",
+                    json={"email": "dup@example.com", "confirmEmail": "dup@example.com", "reason": "cuenta duplicada"})
+    assert r.status_code == 200 and sorted(r.json()["uidsRemoved"]) == ["U1", "U2"]
+    assert sorted(borrados) == ["U1", "U2"] and not rows(persistence.AppUser)
+
+
+def test_el_header_x_admin_stepup_se_redacta(client, strict, caplog):
+    import secret_redaction
+    secret = enable_totp("adm")
+    login()
+    h = step_up_headers(client, "adm", secret)
+    token = h["X-Admin-StepUp"]
+    assert "x-admin-stepup" in secret_redaction.SENSITIVE_HEADERS
+    assert token not in secret_redaction.redact_secrets(f"headers: X-Admin-StepUp: {token}")
+    evento = {"request": {"headers": {"X-Admin-StepUp": token, "Accept": "application/json"}}}
+    limpio = secret_redaction._scrub(evento)
+    assert token not in json.dumps(limpio) and limpio["request"]["headers"]["Accept"] == "application/json"
+    assert all(token not in r.getMessage() for r in caplog.records)
