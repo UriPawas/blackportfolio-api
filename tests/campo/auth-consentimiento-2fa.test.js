@@ -99,16 +99,21 @@ test('restablecer: aunque clearSession falle, la confianza ya se había borrado'
 // ═════════════════════════════════════════════════════════════════════════════
 // auth.js
 // ═════════════════════════════════════════════════════════════════════════════
-function cargarAuth({ nuevo, rutas }) {
+function cargarAuth({ nuevo, rutas, hostname = '127.0.0.1', errorPopup = null }) {
   const llamadas = [];
   const ls = almacen();
   const usuario = { uid: 'u1', email: 'ana@example.com', displayName: 'Ana', providerData: [{ providerId: 'google.com' }],
     getIdToken: async () => 'ID-TOKEN' };
-  const auth = { currentUser: null, signInWithPopup: async () => { auth.currentUser = usuario; return { user: usuario, additionalUserInfo: { isNewUser: nuevo } }; } };
-  const firebase = { apps: [{}], initializeApp() { }, auth: Object.assign(() => auth, { GoogleAuthProvider: function () { } }), firestore: undefined };
+  const auth = { currentUser: null, signInWithPopup: async () => {
+    if (errorPopup) throw Object.assign(new Error(errorPopup), { code: errorPopup });
+    auth.currentUser = usuario; return { user: usuario, additionalUserInfo: { isNewUser: nuevo } };
+  } };
+  const config = {};
+  const firebase = { apps: [], initializeApp(c) { Object.assign(config, c); firebase.apps.push({}); },
+    auth: Object.assign(() => auth, { GoogleAuthProvider: function () { } }), firestore: undefined };
   const win = { addEventListener() { }, removeEventListener() { } };
   const ctx = vm.createContext({
-    firebase, window: win, location: { hostname: '127.0.0.1' }, localStorage: ls, sessionStorage: almacen(), console,
+    firebase, window: win, location: { hostname }, localStorage: ls, sessionStorage: almacen(), console: { ...console, warn() { } },
     setTimeout, clearTimeout, Date, JSON, Promise, document: { createElement: () => el('x'), body: el('body') },
     fetch: async (url, init) => {
       const metodo = (init && init.method) || 'GET';
@@ -119,8 +124,28 @@ function cargarAuth({ nuevo, rutas }) {
     },
   });
   vm.runInContext(leer('auth.js'), ctx);
-  return { A: win.BlackPortfolioAuth, llamadas, ls, auth };
+  return { A: win.BlackPortfolioAuth, llamadas, ls, auth, config };
 }
+
+test('authDomain: de primera parte en portify.lat (Brave/Safari/Firefox aíslan el de terceros); Firebase en localhost y vistas previas', () => {
+  const dominio = (hostname) => cargarAuth({ nuevo: false, rutas: {}, hostname }).config.authDomain;
+  assert.equal(dominio('portify.lat'), 'portify.lat');
+  assert.equal(dominio('www.portify.lat'), 'portify.lat');
+  assert.equal(dominio('127.0.0.1'), 'portify-6467f.firebaseapp.com');
+  assert.equal(dominio('localhost'), 'portify-6467f.firebaseapp.com');
+  assert.equal(dominio('portify-6467f--v4-preview-4xu4351n.web.app'), 'portify-6467f.firebaseapp.com');
+  assert.equal(dominio('notportify.lat'), 'portify-6467f.firebaseapp.com');       // no basta con terminar en «portify.lat»
+});
+
+test('Google: el cierre del popup sin resultado ya no se lee como «cancelado»: dice qué hacer; los demás errores traen su código', async () => {
+  const msg = async (code) => (await cargarAuth({ nuevo: false, rutas: {}, errorPopup: code }).A.authenticateWithGoogle()).error;
+  assert.equal(await msg('auth/cancelled-popup-request'), 'Inicio de sesión cancelado.');
+  assert.match(await msg('auth/popup-closed-by-user'), /Shields/);
+  assert.match(await msg('auth/popup-blocked'), /ventanas emergentes/);
+  assert.match(await msg('auth/web-storage-unsupported'), /almacenamiento/);
+  assert.match(await msg('auth/network-request-failed'), /conexión/);
+  assert.equal(await msg('auth/internal-error'), 'Error al iniciar sesión con Google (auth/internal-error).');
+});
 const escritosDePerfil = (llamadas) => llamadas.filter((c) => c.metodo === 'PATCH' && c.ruta === '/account/profile');
 
 test('auth.saveConsent: hace POST /account/consent y devuelve ok solo con 200 (se puede esperar antes de redirigir)', async () => {

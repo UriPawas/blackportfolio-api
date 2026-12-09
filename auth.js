@@ -1,7 +1,13 @@
 (function attachBlackPortfolioAuth() {
+  // authDomain de PRIMERA PARTE en portify.lat. Hosting ya sirve /__/auth/handler y /__/auth/iframe en el dominio propio. Con
+  // portify-6467f.firebaseapp.com (otro sitio) los navegadores que aíslan el almacenamiento de terceros (Brave con Shields, Safari,
+  // Firefox) dejan colgado el popup de Google: se elige la cuenta, la ventana se cierra y la página no avanza ni dice nada.
+  // REQUIERE https://portify.lat/__/auth/handler como URI de redireccionamiento autorizado en el cliente OAuth web de Google Cloud
+  // (APIs y servicios → Credenciales). En localhost y en los canales de vista previa se queda el dominio de Firebase.
+  const AUTH_DOMAIN = /(^|\.)portify\.lat$/.test(location.hostname) ? "portify.lat" : "portify-6467f.firebaseapp.com";
   const FIREBASE_CONFIG = {
     apiKey: "AIzaSyC4MLLdR6N_8Kt9kpKylpVhtACmCH7yqXw",
-    authDomain: "portify-6467f.firebaseapp.com",
+    authDomain: AUTH_DOMAIN,
     projectId: "portify-6467f",
     storageBucket: "portify-6467f.firebasestorage.app",
     messagingSenderId: "875656821131",
@@ -510,10 +516,17 @@
       return { ok: true, user: buildSession(user), isNew, profileSynced, consentMissing };
     } catch (err) {
       const c = err.code;
-      if (c === "auth/popup-closed-by-user" || c === "auth/cancelled-popup-request") {
-        return { ok: false, error: "Inicio de sesión cancelado." };
+      console.warn("[auth] Google:", c || err);   // sin esto un fallo del popup no dejaba rastro en la consola
+      if (c === "auth/cancelled-popup-request") return { ok: false, error: "Inicio de sesión cancelado." };
+      // Si la ventana se cierra sin entregar el resultado, casi nunca es que la persona cancelara: es un navegador que aísla el
+      // almacenamiento de terceros (Brave con Shields, modo estricto de Firefox o Safari). Se dice cómo salir del paso.
+      if (c === "auth/popup-closed-by-user") {
+        return { ok: false, error: "La ventana de Google se cerró antes de terminar. Si ya elegiste tu cuenta y no avanzó, tu navegador puede estar bloqueando el acceso: baja Shields (Brave) o el bloqueo de rastreo para este sitio, o prueba con otro navegador." };
       }
-      return { ok: false, error: "Error al iniciar sesión con Google." };
+      if (c === "auth/popup-blocked") return { ok: false, error: "Tu navegador bloqueó la ventana de Google. Permite las ventanas emergentes para este sitio e inténtalo de nuevo." };
+      if (c === "auth/web-storage-unsupported") return { ok: false, error: "Tu navegador bloquea el almacenamiento que necesita el acceso con Google. Baja Shields (Brave) o el bloqueo de rastreo para este sitio, o prueba con otro navegador." };
+      if (c === "auth/network-request-failed") return { ok: false, error: "No pudimos conectar con Google. Revisa tu conexión e inténtalo de nuevo." };
+      return { ok: false, error: `Error al iniciar sesión con Google${c ? ` (${c})` : ""}.` };
     }
   }
 
