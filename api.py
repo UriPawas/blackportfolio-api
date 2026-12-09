@@ -1730,10 +1730,16 @@ def _password_changed_at(uid: str) -> float:
     `tokens_valid_after` al restablecer o cambiar la contraseña. Falla CERRADO: sin saberlo no se abre la recuperación."""
     try:
         initialize_firebase_admin()
-        ms = _fb_auth.get_user(uid).tokens_valid_after_timestamp
+        record = _fb_auth.get_user(uid)
+        ms = record.tokens_valid_after_timestamp
+        created_ms = getattr(getattr(record, "user_metadata", None), "creation_timestamp", None)
     except Exception as exc:  # noqa: BLE001
         logger.error("[2fa-recovery] no se pudo leer tokens_valid_after (%s).", exc_label(exc, with_message=True))
         raise HTTPException(status_code=503, detail="No pudimos verificar tu cuenta ahora mismo. Inténtalo de nuevo en unos minutos.")
+    # Firebase fija tokens_valid_after al CREAR la cuenta: sin esta salvedad una cuenta recién abierta parecía «con la contraseña
+    # cambiada hace un momento» y quedaba 24 h sin poder recuperar el 2FA. Un valor pegado a la creación no es un cambio.
+    if ms and created_ms and ms <= created_ms + 60_000:
+        return 0.0
     return float(ms or 0) / 1000.0
 
 
@@ -1788,6 +1794,9 @@ def twofa_recovery_request(request: Request, token: dict = Depends(verify_fireba
 def twofa_recovery_confirm(request: Request, body: TwofaRecoveryConfirm, token: dict = Depends(verify_firebase_user), session=Depends(get_session)):
     ensure_writable_account(token)
     uid = token["uid"]
+    # La consulta a Firebase (HTTP, y 503 si no responde) va ANTES de tomar el bloqueo de la fila: con el FOR UPDATE ya puesto,
+    # una llamada lenta lo dejaba retenido y bloqueaba cualquier otra escritura de ese usuario (y la conexión del pool).
+    changed_at = _password_changed_at(uid)
     # Con bloqueo de fila: dos POST simultáneos con el mismo enlace no pueden pasar ambos la validación (el enlace es de un uso).
     user = session.get(AppUser, uid, with_for_update=True, populate_existing=True)
     rec = (user.profile_data or {}).get(_RECOVERY_KEY) if user else None
@@ -1796,7 +1805,7 @@ def twofa_recovery_confirm(request: Request, body: TwofaRecoveryConfirm, token: 
         digest = hashlib.sha256((body.token or "").encode("utf-8")).hexdigest()
         valid = secrets.compare_digest(digest, str(rec.get("h") or "")) and float(rec.get("exp") or 0) > _time_module.time()
         # Un enlace pedido ANTES de cambiar la contraseña ya no vale: lo pudo pedir quien tenía la contraseña vieja.
-        if valid and float(rec.get("at") or 0) < _password_changed_at(uid):
+        if valid and float(rec.get("at") or 0) < changed_at:
             valid = False
     if not valid:
         session.rollback()   # suelta el bloqueo de la fila
@@ -1915,8 +1924,8 @@ _PROFILE_CLIENT_KEYS = {
 }
 # Versión de los textos legales que la persona aceptó (los publicados siguen «pendientes de publicación»: se cambia con la variable
 # de entorno cuando salgan los definitivos). Se guarda junto con la fecha en el perfil: LFPDPPP art. 8, consentimiento verificable.
-TERMS_VERSION = os.environ.get("TERMS_VERSION", "2026-12-borrador")
-PRIVACY_VERSION = os.environ.get("PRIVACY_VERSION", "2026-12-borrador")
+TERMS_VERSION = os.environ.get("TERMS_VERSION", "2026-12-07-v2.0")
+PRIVACY_VERSION = os.environ.get("PRIVACY_VERSION", "2026-12-07-v2.0")
 _PROFILE_MAX_BYTES = 16 * 1024
 _PROFILE_MAX_STR = 200
 
@@ -1963,6 +1972,20 @@ def account_consent(
 ):
     raw = body if isinstance(body, dict) else {}
     return _apply_profile_patch({k: raw[k] for k in _CONSENT_ROUTE_KEYS if k in raw}, token, session)
+
+
+@app.get("/api/account/consent")
+@limiter.limit("60/hour")
+def account_consent_status(
+    request: Request,
+    token: dict = Depends(require_2fa_billing),
+    session=Depends(get_session),
+):
+    """¿Esta cuenta ya aceptó el aviso de privacidad? Mismo guardia que POST (2FA sí, allowlist no). El login con Google lo usa para
+    pedir el consentimiento a quien aún no lo dio AUNQUE la beta esté cerrada: GET /account/profile da 403 beta_closed a quien no
+    está en la allowlist, y sin esta ruta ese 403 se leía como «no sé» y el aviso no volvía a salir nunca. No crea la fila."""
+    u = session.get(AppUser, token["uid"])
+    return {"accepted": bool((u.profile_data or {}).get("consentAcceptedAt")) if u is not None else False}
 
 
 def _apply_profile_patch(body, token: dict, session):
@@ -2014,6 +2037,16 @@ def _to_plain(obj) -> dict:
     if isinstance(obj, dict):
         return obj
     return json.loads(str(obj))
+
+
+def _subscription_period_end(sub: dict):
+    """Fin del periodo de una suscripción. Desde la API 2025-03 (stripe==15.x, `2026-04-22.dahlia`) `current_period_end` ya NO vive en la
+    suscripción sino en cada ítem; sin este respaldo el perfil se quedaba con `None` y la app mostraba la renovación como «—»."""
+    end = sub.get("current_period_end")
+    if end:
+        return end
+    first = ((sub.get("items") or {}).get("data") or [{}])[0]
+    return first.get("current_period_end") if isinstance(first, dict) else None
 
 # ── Analítica de producto first-party (#1) ────────────────────────────────────
 # Ingesta server-side (sin servicios externos): el cliente solo manda el nombre
@@ -3776,7 +3809,7 @@ def _process_stripe_webhook(payload: bytes, sig_header: str, session):
                 profile.update({
                     "stripeSubscriptionId": obj.get("id"),
                     "billingStatus": status,
-                    "billingCurrentPeriodEnd": obj.get("current_period_end"),
+                    "billingCurrentPeriodEnd": _subscription_period_end(obj),
                     # El portal de Stripe permite cancelar al final del periodo:
                     # la suscripción sigue "active" pero ya tiene fecha de fin.
                     # Sin esto la app decía "Activo" y el usuario no se enteraba.
@@ -4079,7 +4112,7 @@ def stripe_confirm(
             status_code=409,
             detail="Esta suscripción ya no está vigente. Reactívala desde Ajustes.",
         )
-    period_end = sub.get("current_period_end")
+    period_end = _subscription_period_end(sub)
     cancel_at_period_end = bool(sub.get("cancel_at_period_end"))
 
     # El plan es el que la suscripción cobra AHORA, no el del recibo del checkout original:
@@ -4097,6 +4130,10 @@ def stripe_confirm(
 
     user = upsert_user(session, token)
     user.plan = plan
+    if checkout.get("customer"):
+        # La columna (la que usa el libro del CRM y el webhook para ubicar al usuario) se llenaba SOLO por el webhook: si /confirm
+        # llegaba primero —o el webhook se perdía— el cliente pagaba con `stripe_customer_id` vacío y sus facturas quedaban huérfanas.
+        user.stripe_customer_id = checkout.get("customer")
     profile = dict(user.profile_data or {})
     profile.update({
         "stripeCustomerId": checkout.get("customer"),

@@ -564,10 +564,13 @@ def negative_margin_users(session: Session, now: datetime, limit: int = 20) -> l
         .group_by(AiUsageEvent.firebase_uid)).all()}
     if not cost:
         return []
-    mrr = dict(session.execute(
-        select(BillingSubscription.firebase_uid, func.sum(BillingSubscription.net_mrr_cents))
-        .where(BillingSubscription.firebase_uid.in_(list(cost)), BillingSubscription.status.in_(admin_billing.LIVE_STATES))
-        .group_by(BillingSubscription.firebase_uid)).all())
+    # Fila por fila (no SUM en SQL): un cupón vencido desde el último evento ya no debe restar del MRR que aporta la persona.
+    mrr: dict[str, int] = {}
+    for sub in session.execute(
+        select(BillingSubscription).where(BillingSubscription.firebase_uid.in_(list(cost)),
+                                          BillingSubscription.status.in_(admin_billing.LIVE_STATES))
+    ).scalars():
+        mrr[sub.firebase_uid] = mrr.get(sub.firebase_uid, 0) + admin_billing.effective_net_mrr(sub, now)
     plans = dict(session.execute(select(AppUser.firebase_uid, AppUser.plan).where(AppUser.firebase_uid.in_(list(cost)),
                                                                                  AppUser.is_demo.is_(False))).all())
     out = []
@@ -866,5 +869,5 @@ def system_health(session: Session) -> dict[str, Any]:
         "stripeEventsRequired": [
             "customer.subscription.created", "customer.subscription.updated", "customer.subscription.deleted",
             "invoice.paid", "invoice.payment_failed", "charge.refunded", "charge.dispute.created",
-            "checkout.session.completed"],
+            "checkout.session.completed", "customer.discount.deleted"],
     }

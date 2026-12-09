@@ -54,8 +54,8 @@ _PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"otpauth://\S+", re.I), "otpauth://" + MASK),
     # Un secreto TOTP suelto (base32 de 16+ caracteres tras «secret=» / «secret»: «…»), como aparece en reprs de variables.
     (re.compile(r"(secret['\"]?\s*[:=]\s*['\"]?)[A-Z2-7]{16,}", re.I), r"\1" + MASK),
-    # Tokens de sesión 2FA y de App Check cuando llegan como texto («X-2FA-Token: abc…», «x-firebase-appcheck=…»).
-    (re.compile(r"(x-2fa-token|x-firebase-appcheck)(['\"]?\s*[:=]\s*['\"]?)[^\s'\",;]+", re.I), r"\1\2" + MASK),
+    # Tokens de sesión 2FA, de App Check y de Step-Up del panel admin cuando llegan como texto («X-2FA-Token: abc…», «x-firebase-appcheck=…»).
+    (re.compile(r"(x-2fa-token|x-firebase-appcheck|x-admin-stepup)(['\"]?\s*[:=]\s*['\"]?)[^\s'\",;]+", re.I), r"\1\2" + MASK),
     # Tokens de enlaces públicos y sesiones de pago que viajan en la URL (p.html?t=…, success?session_id=cs_…).
     (re.compile(r"([?&]t=)[A-Za-z0-9_\-]{16,}"), r"\1" + MASK),
     (re.compile(r"\bcs_(?:live|test)_[0-9A-Za-z]{10,}"), MASK),
@@ -208,7 +208,7 @@ def install_log_redaction() -> None:
 # Cabeceras que nunca deben salir hacia Sentry (comparación sin mayúsculas).
 SENSITIVE_HEADERS = frozenset({
     "authorization", "x-2fa-token", "cookie", "set-cookie", "bmx-token",
-    "x-rapidapi-key", "x-api-key", "proxy-authorization", "x-firebase-appcheck",
+    "x-rapidapi-key", "x-api-key", "proxy-authorization", "x-firebase-appcheck", "x-admin-stepup",
 })
 
 

@@ -459,7 +459,8 @@ def _run_purge(session: Session, request: Request, token: dict, *, uid: str | No
     (intento y resultado) que sobreviven a la purga: `admin_audit_log` no pertenece al usuario."""
     if (confirm or "").strip().lower() != (target_email or "").strip().lower() or not target_email:
         raise HTTPException(status_code=400, detail="El correo de confirmación no coincide con el del objetivo.")
-    target_id = uid or (email or "").strip().lower()
+    # La bitácora sobrevive a la purga: un correo en claro seguiría ahí DESPUÉS de borrar a la persona. Se guarda enmascarado.
+    target_id = uid or mask_email(email)
     log_admin_action(session, token, "client.purge_requested", request=request, target_type="user", target_id=target_id,
                      reason=reason, commit=True)
     result = persistence.purge_user(session, uid=uid, email=(email or None))

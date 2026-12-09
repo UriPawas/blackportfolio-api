@@ -293,7 +293,9 @@ function trapFocus(overlay, signal) {
 }
 
 // ── Alta de 2FA obligatoria tras crear cuenta ───────────────────────────
-function openTotpSetupModal(uid) {
+// `onDone`: qué hacer al activarse el 2FA (por omisión, seguir al pago o al dashboard). El alta con Google pasa su propia continuación
+// (canje de beta y selección de plan) para no perderla.
+function openTotpSetupModal(uid, onDone) {
   if (_totpCtl) _totpCtl.abort();
   _totpCtl = new AbortController();
   const signal = _totpCtl.signal;
@@ -305,33 +307,62 @@ function openTotpSetupModal(uid) {
   const grid       = document.getElementById('totpSetupOtpGrid');
   const verifyBtn  = document.getElementById('totpSetupVerifyBtn');
   const msg        = document.getElementById('totpSetupMsg');
+  const spinner    = document.getElementById('totpSetupSpinner');
+  const loadingMsg = document.getElementById('totpSetupLoadingMsg');
+  const retryWrap  = document.getElementById('totpSetupRetry');
+  const retryBtn   = document.getElementById('totpSetupRetryBtn');
+  const logoutBtn  = document.getElementById('totpSetupLogoutBtn');
   const boxes      = Array.from(grid.querySelectorAll('.otp-box'));
 
   modal.classList.remove('hidden');
   trapFocus(modal, signal);
-  loading.classList.remove('hidden');
-  content.classList.add('hidden');
 
-  window.BlackPortfolioAuth.setupTwoFactor().then(result => {
-    loading.classList.add('hidden');
-    if (!result.ok) {
+  // El 2FA es obligatorio: si el QR no se genera (red, servidor) la persona no puede quedarse en un diálogo sin salida. Se le da
+  // «Reintentar» y «Cerrar sesión» (al volver a entrar, el login le vuelve a pedir configurarlo).
+  function showSetupError(text) {
+    loading.classList.remove('hidden');
+    content.classList.add('hidden');
+    spinner.classList.add('hidden');
+    loadingMsg.textContent = text;
+    retryWrap.classList.remove('hidden');
+    retryBtn.focus({ preventScroll: true });
+  }
+
+  function runSetup() {
+    loading.classList.remove('hidden');
+    content.classList.add('hidden');
+    spinner.classList.remove('hidden');
+    loadingMsg.textContent = 'Generando código QR…';
+    retryWrap.classList.add('hidden');
+
+    window.BlackPortfolioAuth.setupTwoFactor().then(result => {
+      if (!result.ok) {
+        showSetupError(result.error || 'No se pudo generar el código QR. Revisa tu conexión y reintenta.');
+        return;
+      }
+      loading.classList.add('hidden');
+      if (typeof QRCode !== 'undefined') {
+        QRCode.toDataURL(result.otpauthUri, { width: 200, margin: 2 }, function (err, url) {
+          if (err) qrImg.removeAttribute('src'); else qrImg.src = url;   // nunca src="" (pediría la propia página)
+        });
+      } else {
+        qrImg.style.display = 'none';
+      }
+      manualKey.textContent = result.manualKey;
       content.classList.remove('hidden');
-      msg.textContent = 'No se pudo generar el código QR. Configura 2FA desde los Ajustes del dashboard.';
-      msg.className = 'totp-setup-msg form-message error';
-      verifyBtn.disabled = true;
-      return;
-    }
-    if (typeof QRCode !== 'undefined') {
-      QRCode.toDataURL(result.otpauthUri, { width: 200, margin: 2 }, function (err, url) {
-        if (err) qrImg.removeAttribute('src'); else qrImg.src = url;   // nunca src="" (pediría la propia página)
-      });
-    } else {
-      qrImg.style.display = 'none';
-    }
-    manualKey.textContent = result.manualKey;
-    content.classList.remove('hidden');
-    boxes[0].focus({ preventScroll: true });
-  });
+      boxes[0].focus({ preventScroll: true });
+    }).catch(() => {
+      showSetupError('No se pudo generar el código QR. Revisa tu conexión y reintenta.');
+    });
+  }
+
+  retryBtn.addEventListener('click', runSetup, { signal });
+  logoutBtn.addEventListener('click', async () => {
+    logoutBtn.disabled = true;
+    try { await window.BlackPortfolioAuth.clearSession(); } catch {}
+    window.location.href = 'login.html';
+  }, { signal });
+  runSetup();
 
   function getCode() { return boxes.map(b => b.value).join(''); }
   function syncBtn() { verifyBtn.disabled = !boxes.every(b => b.value !== ''); }
@@ -382,7 +413,7 @@ function openTotpSetupModal(uid) {
       try { localStorage.setItem('totp_trusted_' + uid, String(Date.now())); } catch {}
       msg.textContent = '✓ 2FA activado. Continuando…';
       msg.className = 'totp-setup-msg form-message success';
-      setTimeout(() => { proceedAfterAuth(); }, 1200);
+      setTimeout(() => { (onDone || proceedAfterAuth)(); }, 1200);
       return;
     }
 
@@ -456,7 +487,8 @@ if (googleSignupBtn) {
     googleSignupBtn.disabled = true;
     span.textContent = 'Abriendo Google…';
 
-    const result = await window.BlackPortfolioAuth.authenticateWithGoogle();
+    // deferProfile: la cuenta NUEVA no escribe su perfil en el servidor todavía; se escribe abajo, ya con el consentimiento
+    const result = await window.BlackPortfolioAuth.authenticateWithGoogle({ deferProfile: true });
 
     googleSignupBtn.classList.remove('is-loading');
     googleSignupBtn.disabled = false;
@@ -466,16 +498,24 @@ if (googleSignupBtn) {
       showFormMessage(result.error, 'error');
       return;
     }
-    try { window.BlackPortfolioAuth.setExtra(result.user.id, { consent: { terms: true, comms: !!(acceptComms && acceptComms.checked) } }); } catch {}
     showFormMessage(
       result.isNew
         ? `Cuenta creada con Google para ${result.user.fullName}.`
         : `Bienvenido de vuelta, ${result.user.fullName}.`,
       'success'
     );
+    // Primero el canje de beta (con la beta cerrada es lo que mete el correo en la allowlist) y después el perfil y el consentimiento.
     const redeemed = await redeemBetaCodeIfPresent();
-    if (redeemed) { window.location.href = 'main.html'; return; }
-    window.setTimeout(async () => {
+    // El consentimiento se ESPERA antes de cualquier redirección: antes se mandaba sin await y el salto a main.html o a Stripe
+    // cancelaba la petición en vuelo, así que la prueba del consentimiento (LFPDPPP) se perdía en silencio.
+    const consent = { terms: true, comms: !!(acceptComms && acceptComms.checked) };
+    try {
+      if (result.isNew) await window.BlackPortfolioAuth.completeGoogleSignup(consent);   // perfil diferido + consentimiento
+      await window.BlackPortfolioAuth.saveConsent(consent);                               // y por la ruta que no depende de la allowlist
+    } catch {}
+
+    const finish = async () => {
+      if (redeemed) { window.location.href = 'main.html'; return; }
       const needsPlanSelection = result.isNew || (
         result.profileSynced !== false &&
         !result.user.planSelectionCompleted &&
@@ -490,7 +530,14 @@ if (googleSignupBtn) {
       } else {
         showFormMessage('No se pudo cargar la selección de plan. Recarga la página e intenta de nuevo.', 'error');
       }
-    }, 1200);
+    };
+    // El 2FA es obligatorio también con Google (con correo ya se exigía): sin autenticador activo no se entra a main.html ni a Stripe.
+    // Al activarlo, el diálogo sigue con el mismo camino de arriba.
+    if (!(await window.BlackPortfolioAuth.isTwoFactorEnabled(result.user.id))) {
+      openTotpSetupModal(result.user.id, finish);
+      return;
+    }
+    window.setTimeout(finish, 1200);
   });
 }
 

@@ -494,7 +494,7 @@ def _backfill(engine) -> None:
             json_get = "json_extract(profile_data, '$.stripeCustomerId')" if sqlite else "profile_data ->> 'stripeCustomerId'"
             conn.execute(text(
                 f"UPDATE app_users SET stripe_customer_id = {json_get} "
-                f"WHERE stripe_customer_id IS NULL AND {json_get} IS NOT NULL"
+                f"WHERE stripe_customer_id IS NULL AND {json_get} IS NOT NULL AND {json_get} <> ''"   # un "" del perfil no es un cliente
             ))
     except Exception as exc:  # noqa: BLE001
         logger.warning("[admin] relleno de app_users falló (%s).", exc_label(exc, with_message=True))

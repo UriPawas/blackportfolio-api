@@ -15,6 +15,9 @@ from datetime import datetime
 
 from pathlib import Path
 
+from sqlalchemy import BigInteger, Integer, inspect, text
+
+from admin_models import AdminAuditLog
 from backup_service import (
     _backup_dir, _firebase_bucket, _local_backups,
     decrypt_backup, BACKUP_PREFIX, MODEL_TABLES,
@@ -26,6 +29,27 @@ def _revive_value(value):
     if isinstance(value, dict) and "__datetime__" in value:
         return datetime.fromisoformat(value["__datetime__"])
     return value
+
+
+def _reset_sequences(session) -> list[str]:
+    """PostgreSQL: tras insertar filas con su `id` explícito la secuencia serial se queda atrás y el siguiente INSERT
+    normal choca con la llave primaria. Se coloca cada secuencia en MAX(id)+1. SQLite no usa secuencias: no hace nada.
+    Los nombres de tabla/columna salen de los modelos (constantes del código), no de datos del respaldo."""
+    if session.get_bind().dialect.name != "postgresql":
+        return []
+    reset: list[str] = []
+    for table_name, model in MODEL_TABLES:
+        pks = inspect(model).primary_key
+        if len(pks) != 1 or not isinstance(pks[0].type, (Integer, BigInteger)):
+            continue
+        col = pks[0].name
+        seq = session.execute(text("SELECT pg_get_serial_sequence(:t, :c)"), {"t": table_name, "c": col}).scalar()
+        if not seq:
+            continue
+        session.execute(
+            text(f'SELECT setval(:s, COALESCE((SELECT MAX("{col}") FROM "{table_name}"), 0) + 1, false)'), {"s": seq})
+        reset.append(table_name)
+    return reset
 
 
 def load_encrypted(*, file: str | None, latest: bool, remote: str | None) -> bytes:
@@ -70,8 +94,18 @@ def restore(payload: dict) -> dict:
         for table_name, model in MODEL_TABLES:
             rows = payload["tables"].get(table_name, [])
             for row in rows:
-                session.merge(model(**{k: _revive_value(v) for k, v in row.items()}))
+                values = {k: _revive_value(v) for k, v in row.items()}
+                if model is AdminAuditLog:
+                    # La bitácora es INMUTABLE: merge() sobre una fila que ya existe dispara `before_update`, que lanza y
+                    # abortaba la restauración entera. Lo que ya está se deja tal cual; solo se añade lo que falta.
+                    if session.get(model, values["id"]) is not None:
+                        continue
+                    session.add(model(**values))
+                else:
+                    session.merge(model(**values))
             applied[table_name] = len(rows)
+        session.flush()
+        _reset_sequences(session)
         session.commit()
         return applied
     except Exception:

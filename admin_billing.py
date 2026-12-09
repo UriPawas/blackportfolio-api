@@ -95,8 +95,11 @@ def _as_aware(dt: datetime | None) -> datetime | None:
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
-def _coupon_of(discount: Any) -> dict:
-    """Cupón de un descuento, sea cual sea la versión de la API (coupon | source.coupon | promotion.coupon)."""
+def _coupon_of(discount: Any, coupons: dict[str, dict] | None = None) -> dict:
+    """Cupón de un descuento, sea cual sea la versión de la API (coupon | source.coupon | promotion.coupon).
+
+    Con la API nueva `source.coupon` llega como ID (`"abc123"`) salvo que se expanda: un ID suelto no dice si el cupón es del 100 %
+    ni cuánto dura, y el MRR neto salía igual al bruto. `coupons` (id → cupón completo, precargado por `sync_stripe`) lo resuelve."""
     if not isinstance(discount, dict):
         return {}
     for path in (("coupon",), ("source", "coupon"), ("promotion", "coupon")):
@@ -104,7 +107,7 @@ def _coupon_of(discount: Any) -> dict:
         if isinstance(c, dict):
             return c
         if isinstance(c, str):
-            return {"id": c}
+            return (coupons or {}).get(c) or {"id": c}
     return {}
 
 
@@ -141,9 +144,9 @@ def _resolve_plan(sub: dict) -> tuple[str | None, str | None]:
     return plan, meta.get("billing_cycle")
 
 
-def parse_subscription(obj: dict) -> dict[str, Any]:
+def parse_subscription(obj: dict, coupons: dict[str, dict] | None = None) -> dict[str, Any]:
     """Subscription de Stripe → campos del libro. Tolera las dos formas de la API (periodos y descuentos
-    a nivel suscripción o a nivel ítem)."""
+    a nivel suscripción o a nivel ítem). `coupons`: cupones completos por ID para resolver los que llegan sin expandir."""
     items = _dig(obj, "items", "data") or []
     item = next((i for i in items if isinstance(i, dict)), {})
     price = item.get("price") if isinstance(item.get("price"), dict) else {}
@@ -151,7 +154,7 @@ def parse_subscription(obj: dict) -> dict[str, Any]:
     plan, cycle = _resolve_plan(obj)
     cycle = cycle or {"month": "monthly", "year": "yearly"}.get(interval or "")
     disc = next(iter(_discounts_of(obj)), None)
-    coupon = _coupon_of(disc)
+    coupon = _coupon_of(disc, coupons)
     kind = pct = amt = None
     if coupon.get("percent_off") is not None:
         kind, pct = "percent", float(coupon["percent_off"])
@@ -208,6 +211,22 @@ def compute_mrr(parsed: dict[str, Any], now: datetime | None = None) -> tuple[in
     return gross, max(0, int(round(net)))
 
 
+def effective_net_mrr(s: BillingSubscription, now: datetime | None = None) -> int:
+    """MRR neto de una fila del espejo EN ESTE MOMENTO. `net_mrr_cents` se calculó cuando llegó el último evento de Stripe: un
+    cupón `repeating` que venció desde entonces sigue restando en el espejo hasta que llegue otro evento (y puede no llegar en
+    semanas: el siguiente suele ser la renovación). Si el descuento ya terminó se recalcula; si no, se usa el valor guardado."""
+    now = now or utc_now()
+    ends = _as_aware(s.discount_ends_at)
+    if s.discount_kind and ends is not None and ends <= now:
+        return compute_mrr({
+            "unit_amount_cents": s.unit_amount_cents, "quantity": s.quantity, "billing_cycle": s.billing_cycle,
+            "status": s.status, "discount_kind": s.discount_kind, "discount_duration": s.discount_duration,
+            "discount_ends_at": s.discount_ends_at, "discount_percent": s.discount_percent,
+            "discount_amount_cents": s.discount_amount_cents,
+        }, now)[1]
+    return int(s.net_mrr_cents or 0)
+
+
 _SUB_FIELDS = (
     "status", "plan", "billing_cycle", "price_id", "currency", "unit_amount_cents", "quantity", "discount_kind",
     "discount_percent", "discount_amount_cents", "discount_duration", "discount_ends_at", "coupon_id", "promo_code",
@@ -228,17 +247,22 @@ def _movement_kind(previous: int, new: int, had_value_before: bool) -> str | Non
 
 def apply_subscription(
     session: Session, sub: dict, *, event_id: str | None, event_created: int | None, uid: str | None,
+    force: bool = False, coupons: dict[str, dict] | None = None,
 ) -> dict[str, Any]:
-    """Upsert de la suscripción + fila de Waterfall si cambió el MRR neto. No hace commit."""
+    """Upsert de la suscripción + fila de Waterfall si cambió el MRR neto. No hace commit.
+
+    `force=True` (lo usa `sync_stripe`): el objeto viene de LEER Stripe ahora mismo, no de un evento, así que es la verdad más
+    reciente y no se compara contra el reloj del espejo. Sin esto la conciliación nunca corregía una fila con deriva: pasaba la
+    fecha de CREACIÓN de la suscripción como reloj, siempre anterior al último evento, y se saltaba con `older_than_mirror`."""
     sub_id = sub.get("id")
     if not sub_id:
         return {"ok": False, "reason": "sin id"}
-    parsed = parse_subscription(sub)
+    parsed = parse_subscription(sub, coupons)
     gross, net = compute_mrr(parsed)
     row = session.get(BillingSubscription, sub_id)
     # Un evento más viejo que el último aplicado a ESTA suscripción no pisa su espejo (el libro tiene su propio
     # reloj; no es la guarda `stale` del plan del usuario).
-    if row is not None and event_created and row.last_event_at and event_created < row.last_event_at:
+    if not force and row is not None and event_created and row.last_event_at and event_created < row.last_event_at:
         return {"ok": True, "skipped": "older_than_mirror"}
     previous_net = row.net_mrr_cents if row is not None else 0
     previous_plan = row.plan if row is not None else None
@@ -285,6 +309,28 @@ def _invoice_subscription_id(obj: dict) -> str | None:
     if isinstance(sid, dict):
         sid = sid.get("id")
     return sid or _dig(obj, "parent", "subscription_details", "subscription")
+
+
+def _ref_id(value: Any) -> str | None:
+    """ID de una referencia de Stripe, llegue como texto o como objeto expandido."""
+    if isinstance(value, str):
+        return value or None
+    if isinstance(value, dict) and isinstance(value.get("id"), str):
+        return value["id"]
+    return None
+
+
+def _invoice_payment_refs(obj: dict) -> tuple[str | None, str | None]:
+    """(cargo, payment_intent) con que se cobró una factura. Desde la API 2025-03 (stripe==15.x) la factura ya NO trae `charge` ni
+    `payment_intent`: viven en `payments.data[*].payment` (hay que expandir `data.payments`). Se prefiere el pago ya cobrado;
+    sin `payments` se cae a los campos heredados."""
+    pays = [p for p in (_dig(obj, "payments", "data") or []) if isinstance(p, dict) and isinstance(p.get("payment"), dict)]
+    pays.sort(key=lambda p: 0 if p.get("status") == "paid" else 1)       # estable: conserva el orden de Stripe entre iguales
+    charge = pi = None
+    for p in pays:
+        charge = charge or _ref_id(p["payment"].get("charge"))
+        pi = pi or _ref_id(p["payment"].get("payment_intent"))
+    return charge or _ref_id(obj.get("charge")), pi or _ref_id(obj.get("payment_intent"))
 
 
 def _invoice_plan(obj: dict) -> str | None:
@@ -342,8 +388,9 @@ def apply_invoice(session: Session, obj: dict, *, uid: str | None) -> BillingInv
         row.coupon_id = c.get("id") or row.coupon_id
         row.promo_code = _promo_id_of(disc) or row.promo_code
     row.plan_snapshot = _invoice_plan(obj) or row.plan_snapshot
-    row.stripe_charge_id = obj.get("charge") if isinstance(obj.get("charge"), str) else row.stripe_charge_id
-    row.payment_intent_id = obj.get("payment_intent") if isinstance(obj.get("payment_intent"), str) else row.payment_intent_id
+    charge_id, pi_id = _invoice_payment_refs(obj)
+    row.stripe_charge_id = charge_id or row.stripe_charge_id
+    row.payment_intent_id = pi_id or row.payment_intent_id
     return row
 
 
@@ -400,12 +447,24 @@ def _notify_payment_failed(session: Session, inv: BillingInvoice) -> bool:
 def _mark_dispute(session: Session, dispute: dict) -> str | None:
     """Disputa abierta: la cuenta pasa a `at_risk` en el CRM. Devuelve el uid afectado (si se pudo ubicar)."""
     inv = None
-    if dispute.get("charge"):
+    charge_id, pi_id = _ref_id(dispute.get("charge")), _ref_id(dispute.get("payment_intent"))
+    if charge_id:
         inv = session.execute(select(BillingInvoice).where(
-            BillingInvoice.stripe_charge_id == dispute["charge"])).scalars().first()
-    if inv is None and dispute.get("payment_intent"):
+            BillingInvoice.stripe_charge_id == charge_id)).scalars().first()
+    if inv is None and pi_id:
         inv = session.execute(select(BillingInvoice).where(
-            BillingInvoice.payment_intent_id == dispute["payment_intent"])).scalars().first()
+            BillingInvoice.payment_intent_id == pi_id)).scalars().first()
+    # Último recurso (igual que en los reembolsos): la factura pagada más reciente de ese cliente por el mismo importe. Sirve cuando
+    # la factura se registró sin cargo ni payment_intent (API nueva sin expandir `payments`, o factura anterior a esos campos).
+    customer = _ref_id(dispute.get("customer")) or _ref_id(_dig(dispute, "charge", "customer"))
+    if inv is None and customer:
+        inv = session.execute(
+            select(BillingInvoice).where(
+                BillingInvoice.stripe_customer_id == customer,
+                BillingInvoice.status == "paid",
+                BillingInvoice.amount_paid_cents == _int(dispute.get("amount")),
+            ).order_by(BillingInvoice.created_at.desc()).limit(1)
+        ).scalars().first()
     uid = inv.firebase_uid if inv is not None else None
     if uid:
         crm = session.get(CrmProfile, uid) or CrmProfile(firebase_uid=uid)
@@ -413,6 +472,45 @@ def _mark_dispute(session: Session, dispute: dict) -> str | None:
         crm.updated_at = utc_now()
         session.add(crm)
     return uid
+
+
+def _apply_discount_deleted(session: Session, discount: dict, *, event_id: str, event_created: int) -> dict[str, Any]:
+    """`customer.discount.deleted`: un cupón que vence (o que el equipo quita) NO siempre dispara `customer.subscription.updated`;
+    sin este evento el espejo seguía restando el descuento hasta la siguiente renovación. Se limpia el descuento de la
+    suscripción afectada y se recalcula su MRR neto (suele ser una «expansion» en el Waterfall)."""
+    sub_id, customer = _ref_id(discount.get("subscription")), _ref_id(discount.get("customer"))
+    if not (sub_id or customer):
+        return {"matched": 0}
+    stmt = select(BillingSubscription)
+    stmt = stmt.where(BillingSubscription.stripe_subscription_id == sub_id) if sub_id else stmt.where(
+        BillingSubscription.stripe_customer_id == customer)
+    rows = list(session.execute(stmt).scalars())
+    gone = _coupon_of(discount).get("id")
+    touched, moved = 0, None
+    for row in rows:
+        if not row.discount_kind and not row.coupon_id:
+            continue
+        if gone and row.coupon_id and row.coupon_id != gone:
+            continue                                  # se quitó OTRO descuento del cliente: el de esta suscripción sigue
+        previous = row.net_mrr_cents or 0
+        row.discount_kind = row.discount_percent = row.discount_amount_cents = None
+        row.discount_duration = row.discount_ends_at = row.coupon_id = row.promo_code = None
+        _, net = compute_mrr({
+            "unit_amount_cents": row.unit_amount_cents, "quantity": row.quantity, "billing_cycle": row.billing_cycle,
+            "status": row.status,
+        })
+        row.net_mrr_cents, row.updated_at = net, utc_now()
+        touched += 1
+        kind = _movement_kind(previous, net, True)
+        ev = event_id if len(rows) == 1 else f"{event_id}:{row.stripe_subscription_id}"
+        if kind and not session.execute(select(MrrMovement.id).where(MrrMovement.stripe_event_id == ev)).first():
+            session.add(MrrMovement(
+                firebase_uid=row.firebase_uid, stripe_subscription_id=row.stripe_subscription_id, kind=kind,
+                previous_plan=row.plan, new_plan=row.plan, previous_mrr_cents=previous, new_mrr_cents=net,
+                delta_mrr_cents=net - previous, stripe_event_id=ev, occurred_at=_ts(event_created) or utc_now(),
+            ))
+            moved = kind
+    return {"matched": touched, "movement": moved}
 
 
 def process_ledger_event(
@@ -439,6 +537,8 @@ def process_ledger_event(
         hit = _mark_dispute(session, obj)
         out.update({"priority": "high", "reason": obj.get("reason"), "amount_cents": _int(obj.get("amount")),
                     "matched_user": bool(hit)})
+    elif event_type == "customer.discount.deleted":
+        out.update(_apply_discount_deleted(session, obj, event_id=event_id, event_created=event_created))
     return out
 
 
@@ -448,7 +548,7 @@ def run_ledger(
     """Transacción PROPIA del libro (el plan del usuario ya se confirmó). Devuelve (estado, detalle_error, resumen).
     Nunca lanza: un fallo aquí queda como `error` en billing_events y lo concilia `sync-stripe`."""
     handled = event_type.startswith(("customer.subscription.", "invoice.")) or event_type in (
-        "charge.refunded", "charge.refund.updated", "charge.dispute.created")
+        "charge.refunded", "charge.refund.updated", "charge.dispute.created", "customer.discount.deleted")
     if not handled:
         return "processed", None, None
     try:
@@ -491,18 +591,20 @@ def mrr_summary(session: Session) -> dict[str, Any]:
         select(BillingSubscription).outerjoin(AppUser, AppUser.firebase_uid == BillingSubscription.firebase_uid)
         .where(or_(AppUser.firebase_uid.is_(None), AppUser.is_demo.is_(False)))
     ).scalars())
+    now = utc_now()
     live = [s for s in subs if s.status in LIVE_STATES]
-    paying = [s for s in live if s.net_mrr_cents > 0]
-    net = sum(s.net_mrr_cents for s in live)
+    nets = {s.stripe_subscription_id: effective_net_mrr(s, now) for s in live}   # con los descuentos ya vencidos descontados
+    paying = [s for s in live if nets[s.stripe_subscription_id] > 0]
+    net = sum(nets.values())
     gross = sum(s.gross_mrr_cents for s in live)
-    at_risk = sum(s.net_mrr_cents for s in live if s.status == "past_due")
-    cancelling = sum(s.net_mrr_cents for s in live if s.cancel_at_period_end)
+    at_risk = sum(nets[s.stripe_subscription_id] for s in live if s.status == "past_due")
+    cancelling = sum(nets[s.stripe_subscription_id] for s in live if s.cancel_at_period_end)
     by_plan: dict[str, dict[str, int]] = {}
     for s in live:
         b = by_plan.setdefault(s.plan or "—", {"subscriptions": 0, "paying": 0, "netMrrCents": 0, "grossMrrCents": 0})
         b["subscriptions"] += 1
-        b["paying"] += 1 if s.net_mrr_cents > 0 else 0
-        b["netMrrCents"] += s.net_mrr_cents
+        b["paying"] += 1 if nets[s.stripe_subscription_id] > 0 else 0
+        b["netMrrCents"] += nets[s.stripe_subscription_id]
         b["grossMrrCents"] += s.gross_mrr_cents
     return {
         "netMrrCents": net,
@@ -603,14 +705,17 @@ def dunning_queue(session: Session, limit: int = 100) -> list[dict[str, Any]]:
 
 def _list_all(fetch: Callable[..., Any], max_items: int = 5000, **params: Any) -> list[dict]:
     out: list[dict] = []
-    try:
-        pager = fetch(limit=100, **params)
-    except Exception:
-        if "expand" in params:           # una versión de la API sin ese campo expandible: se reintenta sin expand
-            params = {k: v for k, v in params.items() if k != "expand"}
-            pager = fetch(limit=100, **params)
-        else:
-            raise
+    expand = list(params.pop("expand", None) or [])
+    pager = None
+    # Una versión de la API sin alguno de los campos expandibles responde 400: se reintenta quitando el ÚLTIMO expand cada vez
+    # (los más seguros van primero) en vez de perderlos todos. El último intento, sin expand, deja pasar su error.
+    for n in range(len(expand), -1, -1):
+        try:
+            pager = fetch(limit=100, **({**params, "expand": expand[:n]} if n else params))
+            break
+        except Exception:
+            if n == 0:
+                raise
     for item in pager.auto_paging_iter():
         out.append(to_plain(item))
         if len(out) >= max_items:
@@ -628,9 +733,25 @@ def sync_stripe(session: Session, *, since_days: int = 90, dry_run: bool = True,
     if not getattr(stripe, "api_key", None):
         raise RuntimeError("stripe_not_configured")
     _release_connection(session)                       # antes de cualquier HTTP: sin conexión del pool retenida
-    since = int(time.time()) - max(1, int(since_days)) * 86400
-    subs = _list_all(stripe.Subscription.list, status="all", expand=["data.discounts"])
-    invoices = _list_all(stripe.Invoice.list, created={"gte": since}, expand=["data.discounts"])
+    # Reloj de la conciliación: se toma ANTES de leer Stripe. Un evento posterior a este instante nunca queda por debajo del
+    # reloj del espejo (no se pierde un cambio ocurrido mientras corre el sync).
+    now_ts = int(time.time())
+    since = now_ts - max(1, int(since_days)) * 86400
+    # API nueva (stripe>=15, 2026-04-22.dahlia): el cupón de un descuento llega como ID dentro de `source` y la factura ya no trae
+    # `charge`/`payment_intent` (están en `payments`): se expanden y, si la API no deja expandir, quedan las salvaguardas de abajo.
+    subs = _list_all(stripe.Subscription.list, status="all", expand=["data.discounts", "data.discounts.source.coupon"])
+    invoices = _list_all(stripe.Invoice.list, created={"gte": since}, expand=["data.discounts", "data.payments"])
+    # Catálogo de cupones SOLO si alguna suscripción trae un cupón sin expandir (un ID sin porcentaje ni monto): es una lectura
+    # extra a Stripe que casi nunca hace falta.
+    coupons_by_id: dict[str, dict] = {}
+    unresolved = any(
+        c.get("id") and c.get("percent_off") is None and c.get("amount_off") is None
+        for sub in subs for c in (_coupon_of(d) for d in _discounts_of(sub)))
+    if unresolved:
+        try:
+            coupons_by_id = {c["id"]: c for c in _list_all(stripe.Coupon.list) if isinstance(c.get("id"), str)}
+        except Exception as exc:  # noqa: BLE001 — un extra: sin él un cupón sin expandir se resuelve como «sin descuento»
+            logger.warning("[sync] sin catálogo de cupones (%s).", exc_label(exc))
     try:
         charges = _list_all(stripe.Charge.list, created={"gte": since}, expand=["data.balance_transaction"])
     except Exception as exc:  # noqa: BLE001 — las comisiones son un extra: sin ellas se estiman
@@ -661,7 +782,7 @@ def sync_stripe(session: Session, *, since_days: int = 90, dry_run: bool = True,
     live_by_uid: dict[str, dict] = {}
     for sub in subs:
         uid = uid_for(sub)
-        parsed = parse_subscription(sub)
+        parsed = parse_subscription(sub, coupons_by_id)
         _, net = compute_mrr(parsed)
         existing = session.get(BillingSubscription, sub["id"])
         if uid is None:
@@ -679,11 +800,15 @@ def sync_stripe(session: Session, *, since_days: int = 90, dry_run: bool = True,
         if uid and parsed["status"] in _ENTITLED_STATES and parsed["plan"]:
             live_by_uid[uid] = {"plan": parsed["plan"], "cycle": parsed["billing_cycle"], "status": parsed["status"]}
         if not dry_run:
+            # Fila nueva: su movimiento «new» se fecha en la creación de la suscripción. Fila existente: el dato es de AHORA
+            # (reloj del sync) y `force` evita que el reloj del espejo lo descarte, que es lo que dejaba la deriva sin corregir.
             apply_subscription(session, sub, event_id=f"sync:{sub['id']}:{net}:{parsed['status']}",
-                               event_created=int(sub.get("created") or 0) or None, uid=uid)
+                               event_created=(now_ts if existing is not None else (int(sub.get("created") or 0) or None)),
+                               uid=uid, force=True, coupons=coupons_by_id)
 
     fees_by_inv: dict[str, int] = {}
     fees_by_pi: dict[str, int] = {}
+    fees_by_charge: dict[str, int] = {}
     for ch in charges:
         bt = ch.get("balance_transaction")
         if isinstance(bt, dict) and bt.get("fee") is not None and ch.get("paid"):
@@ -691,6 +816,8 @@ def sync_stripe(session: Session, *, since_days: int = 90, dry_run: bool = True,
                 fees_by_inv[ch["invoice"]] = fees_by_inv.get(ch["invoice"], 0) + _int(bt["fee"])
             if isinstance(ch.get("payment_intent"), str):
                 fees_by_pi[ch["payment_intent"]] = fees_by_pi.get(ch["payment_intent"], 0) + _int(bt["fee"])
+            if isinstance(ch.get("id"), str):
+                fees_by_charge[ch["id"]] = fees_by_charge.get(ch["id"], 0) + _int(bt["fee"])
 
     for inv in invoices:
         existing = session.get(BillingInvoice, inv["id"])
@@ -703,14 +830,22 @@ def sync_stripe(session: Session, *, since_days: int = 90, dry_run: bool = True,
             report["invoices"]["ok"] += 1
         if not dry_run:
             row = apply_invoice(session, inv, uid=uid_for(inv))
+            # La API nueva ya no liga cargo→factura: se liga por el cargo y el payment_intent que trae la factura (`payments`),
+            # con la liga heredada `charge.invoice` como respaldo.
             fee = fees_by_inv.get(inv["id"]) if row is not None else None
+            if fee is None and row is not None and row.stripe_charge_id:
+                fee = fees_by_charge.get(row.stripe_charge_id)
             if fee is None and row is not None and row.payment_intent_id:
                 fee = fees_by_pi.get(row.payment_intent_id)
             if row is not None and fee is not None:
                 row.stripe_fee_cents = fee
                 report["feesFilled"] += 1
             if row is not None:
-                refunded = sum(_int(c.get("amount_refunded")) for c in charges if c.get("invoice") == inv["id"])
+                refunded = sum(
+                    _int(c.get("amount_refunded")) for c in charges
+                    if c.get("invoice") == inv["id"]
+                    or (row.stripe_charge_id and c.get("id") == row.stripe_charge_id)
+                    or (row.payment_intent_id and _ref_id(c.get("payment_intent")) == row.payment_intent_id))
                 row.amount_refunded_cents = max(row.amount_refunded_cents or 0, refunded)
 
     # Deriva plan Stripe → app_users.plan (solo se informa; se corrige con fix_plans y fuera de simulacro)

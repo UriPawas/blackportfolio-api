@@ -78,6 +78,14 @@
     busy = true; submit.disabled = true; submit.textContent = 'Guardando…'; setMsg('', '');
     fb.confirmPasswordReset(code, pw.value).then(function () {
       pw.value = ''; pw2.value = '';
+      // Cambiar la contraseña invalida la confianza en este navegador: cerrar sesión (a propósito) la conserva 7 días para no pedir el
+      // código en cada entrada, así que se borra AQUÍ, de forma explícita. Si no, quien restablece la contraseña con el correo
+      // entraba sin el segundo factor en un navegador que ya había sido verificado antes del cambio.
+      try {
+        ['bp-2fa-token', 'bp-2fa-owner'].forEach(function (k) { localStorage.removeItem(k); });
+        Object.keys(localStorage).filter(function (k) { return k.indexOf('totp_trusted_') === 0; })
+          .forEach(function (k) { localStorage.removeItem(k); });
+      } catch (e1) { /* almacenamiento bloqueado: no hay nada guardado que quitar */ }
       // una sesión anterior de este navegador (con la contraseña vieja) ya no vale: que el siguiente inicio sea limpio
       // clearSession también borra el token 2FA y los datos locales de la cuenta anterior de este navegador; signOut solo cerraba Firebase
       try { if (A.clearSession) A.clearSession(); else fb.signOut(); } catch (e2) { /* nada que cerrar */ }

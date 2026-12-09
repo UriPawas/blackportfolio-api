@@ -1,0 +1,322 @@
+/* Auditoría 9-dic-2026, commit 1 (frontend): consentimiento y 2FA del alta/entrada con Google y del restablecimiento de contraseña.
+   · restablecer.js borra token 2FA, dueño y TODA la confianza (totp_trusted_*) tras confirmPasswordReset.
+   · auth.js: saveConsent espera POST /account/consent; authenticateWithGoogle no escribe lastSeen de una cuenta nueva con perfil
+     diferido ni de quien aún no consintió, y detecta el consentimiento faltante por GET /account/consent (beta cerrada).
+   · registro.js: el alta con Google exige 2FA antes de main.html/Stripe, espera el consentimiento y el diálogo ofrece Reintentar / Cerrar sesión.
+   Correr: node --test tests/campo/auth-consentimiento-2fa.test.js */
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs'), path = require('path'), vm = require('vm');
+
+const leer = (f) => fs.readFileSync(path.join(__dirname, '../..', f), 'utf8');
+const tick = () => new Promise((r) => setImmediate(r));
+const esperar = async (n = 12) => { for (let i = 0; i < n; i++) await tick(); };
+
+// localStorage de navegador: las llaves son propiedades propias enumerables (Object.keys funciona) y los métodos no.
+function almacen(inicial) {
+  const s = {};
+  Object.defineProperty(s, 'getItem', { value: (k) => (Object.prototype.hasOwnProperty.call(s, k) ? s[k] : null) });
+  Object.defineProperty(s, 'setItem', { value: (k, v) => { s[k] = String(v); } });
+  Object.defineProperty(s, 'removeItem', { value: (k) => { delete s[k]; } });
+  Object.assign(s, inicial || {});
+  return s;
+}
+
+// Elemento genérico: lo que el script toca existe y registra sus escuchas.
+function el(id) {
+  const e = {
+    id, hidden: false, value: '', textContent: '', className: '', checked: false, disabled: false, style: {}, dataset: {},
+    attrs: {}, handlers: {}, clases: new Set(), children: [],
+    classList: {
+      add: (...c) => c.forEach((x) => e.clases.add(x)), remove: (...c) => c.forEach((x) => e.clases.delete(x)),
+      toggle: (c, f) => { const on = f === undefined ? !e.clases.has(c) : !!f; on ? e.clases.add(c) : e.clases.delete(c); return on; },
+      contains: (c) => e.clases.has(c),
+    },
+    setAttribute(k, v) { e.attrs[k] = v; }, getAttribute(k) { return e.attrs[k]; }, removeAttribute(k) { delete e.attrs[k]; },
+    addEventListener(t, fn) { (e.handlers[t] = e.handlers[t] || []).push(fn); },
+    removeEventListener() { }, focus() { }, click() { (e.handlers.click || []).forEach((f) => f({ preventDefault() { } })); },
+    querySelector: () => null, querySelectorAll: () => [], appendChild(c) { e.children.push(c); },
+    closest: () => null, validity: { valid: true }, remove() { },
+  };
+  return e;
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// restablecer.js
+// ═════════════════════════════════════════════════════════════════════════════
+test('restablecer: tras cambiar la contraseña se borra la confianza 2FA del navegador (no solo la sesión)', async () => {
+  const ids = {};
+  const doc = { getElementById: (id) => ids[id] || (ids[id] = el(id)), querySelector: () => null, querySelectorAll: () => [] };
+  const ls = almacen({
+    'bp-2fa-token': 'tok', 'bp-2fa-owner': 'u1', 'totp_trusted_u1': '1', 'totp_trusted_u2': '2',
+    'bp-theme': 'dark', 'campo-theme-pref': 'x',
+  });
+  const llamadas = [];
+  const fb = {
+    verifyPasswordResetCode: async () => 'ana@example.com',
+    confirmPasswordReset: async () => { llamadas.push('confirm'); },
+    signOut: () => llamadas.push('signOut'),
+  };
+  const A = { firebaseAuth: fb, clearSession: () => { llamadas.push('clearSession'); } };
+  const win = { BlackPortfolioAuth: A };
+  const ctx = vm.createContext({
+    window: win, document: doc, localStorage: ls, sessionStorage: almacen(), console,
+    location: { hash: '#codigo=' + 'A'.repeat(32), pathname: '/restablecer', search: '' }, history: { replaceState() { } },
+  });
+  vm.runInContext(leer('restablecer.js'), ctx);
+  await esperar();
+  ids.rPw.value = 'Abcdef1!xyz'; ids.rPw2.value = 'Abcdef1!xyz';
+  ids.rForm.handlers.submit[0]({ preventDefault() { } });
+  await esperar();
+  assert.deepEqual(llamadas, ['confirm', 'clearSession']);
+  assert.equal(ls.getItem('bp-2fa-token'), null);
+  assert.equal(ls.getItem('bp-2fa-owner'), null);
+  assert.deepEqual(Object.keys(ls).filter((k) => k.startsWith('totp_trusted_')), []);
+  // lo que no es de seguridad (preferencias del dispositivo) se conserva
+  assert.equal(ls.getItem('bp-theme'), 'dark');
+  assert.equal(ls.getItem('campo-theme-pref'), 'x');
+  assert.equal(ids.viewDone.hidden, false);
+});
+
+test('restablecer: aunque clearSession falle, la confianza ya se había borrado', async () => {
+  const ids = {};
+  const doc = { getElementById: (id) => ids[id] || (ids[id] = el(id)), querySelector: () => null, querySelectorAll: () => [] };
+  const ls = almacen({ 'bp-2fa-token': 'tok', 'totp_trusted_u1': '1' });
+  const A = { firebaseAuth: { verifyPasswordResetCode: async () => 'a@b.c', confirmPasswordReset: async () => { } },
+    clearSession: () => { throw new Error('boom'); } };
+  const ctx = vm.createContext({ window: { BlackPortfolioAuth: A }, document: doc, localStorage: ls, sessionStorage: almacen(), console,
+    location: { hash: '#codigo=' + 'B'.repeat(32), pathname: '/restablecer', search: '' }, history: { replaceState() { } } });
+  vm.runInContext(leer('restablecer.js'), ctx);
+  await esperar();
+  ids.rPw.value = 'Abcdef1!xyz'; ids.rPw2.value = 'Abcdef1!xyz';
+  ids.rForm.handlers.submit[0]({ preventDefault() { } });
+  await esperar();
+  assert.equal(ls.getItem('bp-2fa-token'), null);
+  assert.equal(Object.keys(ls).length, 0);
+});
+
+// ═════════════════════════════════════════════════════════════════════════════
+// auth.js
+// ═════════════════════════════════════════════════════════════════════════════
+function cargarAuth({ nuevo, rutas }) {
+  const llamadas = [];
+  const ls = almacen();
+  const usuario = { uid: 'u1', email: 'ana@example.com', displayName: 'Ana', providerData: [{ providerId: 'google.com' }],
+    getIdToken: async () => 'ID-TOKEN' };
+  const auth = { currentUser: null, signInWithPopup: async () => { auth.currentUser = usuario; return { user: usuario, additionalUserInfo: { isNewUser: nuevo } }; } };
+  const firebase = { apps: [{}], initializeApp() { }, auth: Object.assign(() => auth, { GoogleAuthProvider: function () { } }), firestore: undefined };
+  const win = { addEventListener() { }, removeEventListener() { } };
+  const ctx = vm.createContext({
+    firebase, window: win, location: { hostname: '127.0.0.1' }, localStorage: ls, sessionStorage: almacen(), console,
+    setTimeout, clearTimeout, Date, JSON, Promise, document: { createElement: () => el('x'), body: el('body') },
+    fetch: async (url, init) => {
+      const metodo = (init && init.method) || 'GET';
+      const ruta = url.replace('http://127.0.0.1:8000/api', '');
+      llamadas.push({ metodo, ruta, cuerpo: init && init.body ? JSON.parse(init.body) : null });
+      const r = rutas[`${metodo} ${ruta}`] || { status: 404, body: {} };
+      return { status: r.status, ok: r.status < 400, json: async () => r.body };
+    },
+  });
+  vm.runInContext(leer('auth.js'), ctx);
+  return { A: win.BlackPortfolioAuth, llamadas, ls, auth };
+}
+const escritosDePerfil = (llamadas) => llamadas.filter((c) => c.metodo === 'PATCH' && c.ruta === '/account/profile');
+
+test('auth.saveConsent: hace POST /account/consent y devuelve ok solo con 200 (se puede esperar antes de redirigir)', async () => {
+  const t = cargarAuth({ nuevo: false, rutas: { 'POST /account/consent': { status: 200, body: { ok: true } } } });
+  t.auth.currentUser = { uid: 'u1', email: 'a@b.c', getIdToken: async () => 'T', providerData: [] };
+  const r = await t.A.saveConsent({ terms: true, comms: false });
+  assert.equal(r.ok, true);
+  assert.deepEqual(t.llamadas.map((c) => [c.metodo, c.ruta]), [['POST', '/account/consent']]);
+  assert.deepEqual(t.llamadas[0].cuerpo, { consent: { terms: true, comms: false } });
+  const rf = cargarAuth({ nuevo: false, rutas: { 'POST /account/consent': { status: 403, body: { detail: '2fa_required' } } } });
+  rf.auth.currentUser = { uid: 'u1', email: 'a@b.c', getIdToken: async () => 'T', providerData: [] };
+  assert.equal((await rf.A.saveConsent({ terms: true })).ok, false);
+});
+
+test('auth.saveConsent sin sesión no sale a la red', async () => {
+  const t = cargarAuth({ nuevo: false, rutas: {} });
+  const r = await t.A.saveConsent({ terms: true });
+  assert.equal(r.ok, false);
+  assert.equal(t.llamadas.length, 0);
+});
+
+test('Google, cuenta NUEVA con perfil diferido: no se escribe nada en el servidor (ni perfil ni lastSeen)', async () => {
+  const t = cargarAuth({ nuevo: true, rutas: {} });
+  const r = await t.A.authenticateWithGoogle({ deferProfile: true });
+  await esperar();
+  assert.equal(r.ok, true);
+  assert.equal(r.isNew, true);
+  assert.deepEqual(t.llamadas, []);
+});
+
+test('Google, cuenta nueva SIN diferir: se escribe el perfil como siempre (app.js)', async () => {
+  const t = cargarAuth({ nuevo: true, rutas: { 'PATCH /account/profile': { status: 200, body: { ok: true } } } });
+  await t.A.authenticateWithGoogle();
+  await esperar();
+  assert.ok(escritosDePerfil(t.llamadas).length >= 1);
+});
+
+test('Google, cuenta existente con la beta cerrada: GET /account/consent decide y NO se escribe lastSeen sin consentimiento', async () => {
+  const t = cargarAuth({ nuevo: false, rutas: {
+    'GET /account/profile': { status: 403, body: { detail: 'beta_closed' } },      // el perfil está cerrado…
+    'GET /account/consent': { status: 200, body: { accepted: false } },            // …pero el consentimiento se puede consultar
+  } });
+  const r = await t.A.authenticateWithGoogle({ deferProfile: true });
+  await esperar();
+  assert.equal(r.profileSynced, false);
+  assert.equal(r.consentMissing, true);       // antes: profileSynced=false → «no sé» → el aviso no salía nunca
+  assert.deepEqual(escritosDePerfil(t.llamadas), []);
+});
+
+test('Google, cuenta existente que ya consintió: se registra lastSeen', async () => {
+  const t = cargarAuth({ nuevo: false, rutas: {
+    'GET /account/profile': { status: 200, body: { createdAt: '2026-12-01', plan: 'Explorer', consentAcceptedAt: '2026-12-01' } },
+    'GET /account/consent': { status: 200, body: { accepted: true } },
+    'PATCH /account/profile': { status: 200, body: { ok: true } },
+  } });
+  const r = await t.A.authenticateWithGoogle({ deferProfile: true });
+  await esperar();
+  assert.equal(r.consentMissing, false);
+  const escritos = escritosDePerfil(t.llamadas);
+  assert.equal(escritos.length, 1);
+  assert.ok(escritos[0].cuerpo.lastSeen);
+});
+
+test('Google: si /account/consent no responde (2FA pendiente en este navegador) se conserva la lectura vieja por el perfil', async () => {
+  const t = cargarAuth({ nuevo: false, rutas: {
+    'GET /account/profile': { status: 200, body: { createdAt: '2026-12-01', plan: 'Explorer' } },   // sin consentAcceptedAt
+    'GET /account/consent': { status: 403, body: { detail: '2fa_required' } },
+  } });
+  const r = await t.A.authenticateWithGoogle({ deferProfile: true });
+  assert.equal(r.profileSynced, true);
+  assert.equal(r.consentMissing, true);
+  const t2 = cargarAuth({ nuevo: false, rutas: {
+    'GET /account/profile': { status: 403, body: { detail: '2fa_required' } },
+    'GET /account/consent': { status: 403, body: { detail: '2fa_required' } },
+  } });
+  assert.equal((await t2.A.authenticateWithGoogle({ deferProfile: true })).consentMissing, false);   // sin saber, no se asume
+});
+
+// ═════════════════════════════════════════════════════════════════════════════
+// registro.js — alta con Google
+// ═════════════════════════════════════════════════════════════════════════════
+function cargarRegistro({ nuevo = true, dosFa = false, setup = { ok: true, otpauthUri: 'otpauth://x', manualKey: 'ABCD' }, plan = 'Explorer' } = {}) {
+  const ids = {};
+  const getEl = (id) => ids[id] || (ids[id] = el(id));
+  const cajas = Array.from({ length: 6 }, (_, i) => el('box' + i));
+  getEl('totpSetupOtpGrid').querySelectorAll = () => cajas;
+  getEl('googleSignupBtn').querySelector = () => el('span');
+  getEl('selectedPlan').value = plan;
+  getEl('acceptTerms').checked = true;
+  getEl('acceptComms').checked = true;
+  const doc = { documentElement: el('html'), getElementById: getEl, querySelector: () => null, querySelectorAll: () => [], fonts: null };
+  const orden = [];
+  const pendientes = [];
+  const loc = { href: '', search: '', hostname: 'x.test' };
+  const A = {
+    ensureDemoUser() { },
+    firebaseAuth: { currentUser: null },
+    authenticateWithGoogle: async (opts) => {
+      orden.push(['authenticateWithGoogle', opts]);
+      return { ok: true, isNew: nuevo, profileSynced: true, user: { id: 'u1', fullName: 'Ana', planSelectionCompleted: false, selectedPlan: 'Explorer', billingStatus: null } };
+    },
+    completeGoogleSignup: async (c) => { orden.push(['completeGoogleSignup', c]); return { _status: 200 }; },
+    saveConsent: async (c) => { await tick(); orden.push(['saveConsent', c]); return { ok: true }; },
+    isTwoFactorEnabled: async () => { orden.push(['isTwoFactorEnabled']); return dosFa; },
+    setupTwoFactor: async () => { orden.push(['setupTwoFactor']); return typeof setup === 'function' ? setup() : setup; },
+    verifyTwoFactorSetup: async () => ({ ok: true }),
+    clearSession: async () => { orden.push(['clearSession']); },
+  };
+  const win = { BlackPortfolioAuth: A, location: loc, addEventListener() { }, setTimeout: (fn) => { pendientes.push(fn); return 0; },
+    BlackPortfolioPlanPicker: { run: async () => ({ paid: false }) } };
+  const ctx = vm.createContext({
+    window: win, document: doc, location: loc, localStorage: almacen(), sessionStorage: almacen(), console, URLSearchParams,
+    CSS: { escape: (s) => s }, QRCode: undefined, fetch: async () => ({ ok: true, json: async () => ({}) }),
+    setTimeout: (fn) => { pendientes.push(fn); return 0; }, Promise, Date, String, Set, Array, Object, AbortController,
+  });
+  vm.runInContext(leer('registro.js'), ctx);
+  const correrTimers = async () => { while (pendientes.length) { await pendientes.shift()(); await esperar(); } };
+  return { ids, orden, loc, cajas, correrTimers, win };
+}
+const nombres = (orden) => orden.map((o) => o[0]);
+
+test('registro con Google: sin 2FA se abre el diálogo y NO se entra a main.html; el consentimiento ya se esperó', async () => {
+  const t = cargarRegistro({ nuevo: true, dosFa: false });
+  t.ids.googleSignupBtn.handlers.click[0]();
+  await esperar(30);
+  // (JSON: los objetos nacen dentro del contexto de vm y deepStrictEqual los vería de otro «reino»)
+  assert.equal(JSON.stringify(t.orden[0]), JSON.stringify(['authenticateWithGoogle', { deferProfile: true }]));   // perfil diferido
+  const n = nombres(t.orden);
+  assert.ok(n.indexOf('saveConsent') > -1 && n.indexOf('saveConsent') < n.indexOf('isTwoFactorEnabled'));   // se esperó ANTES
+  assert.ok(n.indexOf('completeGoogleSignup') < n.indexOf('saveConsent'));
+  assert.equal(JSON.stringify(t.orden.find((o) => o[0] === 'saveConsent')[1]), JSON.stringify({ terms: true, comms: true }));
+  assert.ok(n.includes('setupTwoFactor'));
+  assert.equal(t.ids.totpSetupModal.clases.has('hidden'), false);                          // el diálogo está visible
+  await t.correrTimers();
+  assert.equal(t.loc.href, '');                                                            // nada de main.html ni de Stripe
+});
+
+test('registro con Google: al activar el 2FA continúa con la selección de plan (no se pierde el resto del alta)', async () => {
+  const t = cargarRegistro({ nuevo: true, dosFa: false });
+  t.ids.googleSignupBtn.handlers.click[0]();
+  await esperar(30);
+  t.cajas.forEach((c, i) => { c.value = String(i + 1); });
+  t.ids.totpSetupVerifyBtn.disabled = false;
+  t.ids.totpSetupVerifyBtn.handlers.click[0]();
+  await esperar(30);
+  await t.correrTimers();
+  assert.equal(t.loc.href, 'main.html');         // plan gratuito elegido en el selector → al dashboard, ya con 2FA
+});
+
+test('registro con Google: con 2FA ya activo sigue directo (sin diálogo)', async () => {
+  const t = cargarRegistro({ nuevo: false, dosFa: true });
+  t.ids.googleSignupBtn.handlers.click[0]();
+  await esperar(30);
+  assert.equal(nombres(t.orden).includes('setupTwoFactor'), false);
+  await t.correrTimers();
+  assert.equal(t.loc.href, 'main.html');
+});
+
+test('diálogo de 2FA: si el QR falla hay Reintentar y Cerrar sesión (antes quedaba sin salida)', async () => {
+  let falla = true;
+  const t = cargarRegistro({ nuevo: true, dosFa: false, setup: () => (falla ? { ok: false, error: 'sin red' } : { ok: true, otpauthUri: 'x', manualKey: 'K' }) });
+  t.ids.googleSignupBtn.handlers.click[0]();
+  await esperar(30);
+  assert.equal(t.ids.totpSetupRetry.clases.has('hidden'), false);          // visibles los botones
+  assert.equal(t.ids.totpSetupLoadingMsg.textContent, 'sin red');
+  assert.equal(t.ids.totpSetupContent.clases.has('hidden'), true);
+  falla = false;
+  t.ids.totpSetupRetryBtn.handlers.click[0]();
+  await esperar(20);
+  assert.equal(nombres(t.orden).filter((n) => n === 'setupTwoFactor').length, 2);
+  assert.equal(t.ids.totpSetupContent.clases.has('hidden'), false);
+  assert.equal(t.ids.totpSetupRetry.clases.has('hidden'), true);
+  assert.equal(t.ids.totpManualKey.textContent, 'K');
+});
+
+test('diálogo de 2FA: «Cerrar sesión» cierra la sesión y manda al login (que vuelve a pedir el 2FA)', async () => {
+  const t = cargarRegistro({ nuevo: true, dosFa: false, setup: { ok: false, error: 'x' } });
+  t.ids.googleSignupBtn.handlers.click[0]();
+  await esperar(30);
+  t.ids.totpSetupLogoutBtn.handlers.click[0]();
+  await esperar(20);
+  assert.ok(nombres(t.orden).includes('clearSession'));
+  assert.equal(t.loc.href, 'login.html');
+});
+
+// ═════════════════════════════════════════════════════════════════════════════
+// Estructura (lo que no cabe en un arnés de DOM)
+// ═════════════════════════════════════════════════════════════════════════════
+test('registro.html trae los botones del diálogo y login.js espera el consentimiento', () => {
+  const html = leer('registro.html');
+  for (const id of ['totpSetupRetry', 'totpSetupRetryBtn', 'totpSetupLogoutBtn', 'totpSetupLoadingMsg', 'totpSetupSpinner']) {
+    assert.ok(html.includes(`id="${id}"`), id);
+  }
+  assert.match(html, /Reintentar<\/button>/);
+  assert.match(html, /Cerrar sesión<\/button>/);
+  const login = leer('login.js');
+  assert.match(login, /await window\.BlackPortfolioAuth\.saveConsent\(consent\)/);
+  assert.doesNotMatch(login, /setExtra\(result\.user\.id, \{ consent \}\)/);
+});

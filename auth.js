@@ -497,9 +497,16 @@
         profileSynced = await syncFromFirestore(user.uid);
         // El servidor es quien dice si hay consentimiento registrado: `isNewUser` solo vale para el PRIMER intento. Si esa vez se
         // canceló el aviso y la cuenta de Firebase sobrevivió, el segundo ya no es «nuevo» y se saltaba el consentimiento para siempre.
-        consentMissing = profileSynced && !getExtra(user.uid).consentAcceptedAt;
+        // GET /account/consent lo responde aunque la beta esté cerrada (el perfil, en cambio, da 403 beta_closed y `profileSynced` queda
+        // en false: con solo el perfil, quien no había consentido y no estaba en la allowlist nunca volvía a ver el aviso).
+        const c = await _2faApi("/account/consent", "GET");
+        consentMissing = c._status === 200 && typeof c.accepted === "boolean"
+          ? !c.accepted
+          : profileSynced && !getExtra(user.uid).consentAcceptedAt;
       }
-      writeLastSeen(user.uid);
+      // writeLastSeen es un PATCH del perfil: crea la fila del usuario en Postgres. Con una cuenta nueva de perfil diferido, o una
+      // que aún no consintió, eso guardaba nombre y correo de alguien que todavía no aceptó el aviso de privacidad.
+      if (!(isNew && opts.deferProfile) && !consentMissing) writeLastSeen(user.uid);
       return { ok: true, user: buildSession(user), isNew, profileSynced, consentMissing };
     } catch (err) {
       const c = err.code;
@@ -517,6 +524,20 @@
     const data = { ...getExtra(user.uid), consent };
     try { localStorage.setItem(EXTRA_KEY + user.uid, JSON.stringify(data)); } catch {}
     return _2faApi("/account/profile", "PATCH", data);
+  }
+
+  // Graba el consentimiento YA y lo ESPERA (POST /account/consent: exige 2FA pero no la allowlist, y solo acepta los campos del alta).
+  // Antes se mandaba con setExtra → PATCH sin await, y el salto inmediato a main.html o a Stripe cancelaba la petición en vuelo:
+  // la prueba del consentimiento (LFPDPPP art. 8) no llegaba a Postgres. Devuelve { ok, ... }.
+  async function saveConsent(consent) {
+    const user = firebaseAuth.currentUser;
+    if (!user) return { ok: false, _status: 0, detail: "no_auth" };
+    const r = await _2faApi("/account/consent", "POST", { consent });
+    if (r._status === 200) {
+      // La fecha y las versiones las pone el servidor; el caché local solo recuerda qué se aceptó.
+      try { localStorage.setItem(EXTRA_KEY + user.uid, JSON.stringify({ ...getExtra(user.uid), consent })); } catch {}
+    }
+    return { ...r, ok: r._status === 200 };
   }
 
   // La persona rechazó el consentimiento de una cuenta recién creada: se borra la cuenta de Firebase (que solo existe desde hace
@@ -844,6 +865,7 @@
     authenticate,
     authenticateWithGoogle,
     completeGoogleSignup,
+    saveConsent,
     discardUnconsentedAccount,
     redeemBetaCode,
     completePlanSelection,

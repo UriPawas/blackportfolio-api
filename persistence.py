@@ -2485,23 +2485,32 @@ def purge_user(session: Session, uid: str | None = None, email: str | None = Non
         for u in session.query(AppUser).filter(func.lower(AppUser.email) == email_l).all():
             uids.add(u.firebase_uid)
 
+    # Fase 1 — SOLO lectura y HTTP: se recogen los perfiles (en memoria) y se cancelan las suscripciones de Stripe con la conexión
+    # soltada. Antes esto ocurría DENTRO del bucle de borrado: el `_release_connection` (un rollback) de la segunda cuenta
+    # deshacía los DELETE aún sin confirmar de la primera, y una purga de varias identidades (mismo correo con dos uids) dejaba
+    # filas vivas mientras Firebase ya las había borrado.
+    profiles: dict[str, dict[str, Any]] = {}
     for u in uids:
         app_user = session.get(AppUser, u)
-        if app_user is not None:
-            # Limpieza administrativa (cuentas de prueba): si la cuenta tuviera una suscripción
-            # viva, también se cancela. Best-effort: un fallo de Stripe no frena la limpieza,
-            # pero queda en el log para cancelarla a mano.
-            profile_copy = dict(app_user.profile_data or {})
-            _release_connection(session)   # la cancelación es HTTP: se suelta la conexión antes (el perfil ya está en memoria)
-            try:
-                cancel_stripe_subscriptions(profile_copy)
-            except Exception as exc:  # noqa: BLE001
-                logger.error("purge_user: no se pudo cancelar la suscripción de %s: %s", u, exc_label(exc))
-            app_user = session.get(AppUser, u)   # tras el rollback la instancia anterior quedó expirada
+        if app_user is None:
+            continue
+        profiles[u] = dict(app_user.profile_data or {})
+        if not email_l:
+            email_l = (app_user.email or "").strip().lower() or None
+    _release_connection(session)   # la cancelación es HTTP: sin conexión del pool retenida mientras se habla con Stripe
+    for u, profile_copy in profiles.items():
+        # Limpieza administrativa (cuentas de prueba): si la cuenta tuviera una suscripción viva, también se cancela.
+        # Best-effort: un fallo de Stripe no frena la limpieza, pero queda en el log para cancelarla a mano.
+        try:
+            cancel_stripe_subscriptions(profile_copy)
+        except Exception as exc:  # noqa: BLE001
+            logger.error("purge_user: no se pudo cancelar la suscripción de %s: %s", u, exc_label(exc))
+
+    # Fase 2 — todos los uids y la allowlist se borran en UNA transacción, confirmada antes de tocar Firestore/Firebase Auth.
+    for u in uids:
+        app_user = session.get(AppUser, u)
         _erase_user_rows(session, u)
         if app_user is not None:
-            if not email_l:
-                email_l = (app_user.email or "").strip().lower() or None
             session.delete(app_user)
 
     # Quita el correo de la allowlist para que no quede autorizado tras el borrado.

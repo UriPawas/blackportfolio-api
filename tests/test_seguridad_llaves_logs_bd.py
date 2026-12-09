@@ -389,7 +389,7 @@ CON_SESION = {
 
 def _exige_sesion(route) -> bool:
     return any(d.call is persistence.verify_firebase_user or
-               getattr(d.call, "__name__", "") in ("require_2fa", "require_admin", "current_ai_user", "require_quant_access", "require_verified_session")
+               getattr(d.call, "__name__", "") in ("require_2fa", "require_2fa_billing", "require_admin", "current_ai_user", "require_quant_access", "require_verified_session")
                for d in route.dependant.dependencies)
 
 

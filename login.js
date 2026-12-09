@@ -281,8 +281,11 @@ googleLoginBtn.addEventListener("click", async () => {
   const betaRedeemed = await redeemLoginBetaCode();
   if (consent) {
     try {
+      // Cuenta nueva: su perfil diferido (nombre, plan pedido) se escribe junto con el consentimiento.
       if (result.isNew) await window.BlackPortfolioAuth.completeGoogleSignup(consent);
-      else window.BlackPortfolioAuth.setExtra(result.user.id, { consent });
+      // Y el consentimiento, SIEMPRE por la ruta dedicada y ESPERADO: el setExtra de antes lo mandaba sin await y la redirección
+      // posterior (a Stripe o a main.html) cancelaba la petición en vuelo; sin allowlist, además, el PATCH del perfil daba 403.
+      await window.BlackPortfolioAuth.saveConsent(consent);
     } catch {}
   }
   if (betaRedeemed) { await handlePostAuth(result.user); return; }
