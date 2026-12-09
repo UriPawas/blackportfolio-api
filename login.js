@@ -242,7 +242,7 @@ googleLoginBtn.addEventListener("click", async () => {
   span.textContent = "Abriendo Google…";
   _loginFlowActive = true;
 
-  const result = await window.BlackPortfolioAuth.authenticateWithGoogle();
+  const result = await window.BlackPortfolioAuth.authenticateWithGoogle({ deferProfile: true });
 
   googleLoginBtn.classList.remove("is-loading");
   googleLoginBtn.disabled = false;
@@ -254,20 +254,32 @@ googleLoginBtn.addEventListener("click", async () => {
     return;
   }
 
-  if (result.isNew) {
-    const consent = await askGoogleConsent();
+  // Se pide el consentimiento a toda cuenta SIN consentimiento registrado en el servidor (no solo a la que Firebase marca como
+  // nueva): si el primer intento se canceló y la cuenta sobrevivió en Firebase, el segundo ya no es «nuevo».
+  let consent = null;
+  if (result.isNew || result.consentMissing) {
+    consent = await askGoogleConsent();
     if (!consent) {
       _loginFlowActive = false;
+      // Cuenta recién creada: se borra de Firebase para que el próximo intento vuelva a ser un alta y pida el consentimiento.
+      // Una cuenta que ya existía no se toca: solo se cierra la sesión.
+      if (result.isNew) { try { await window.BlackPortfolioAuth.discardUnconsentedAccount(); } catch {} }
       try { await window.BlackPortfolioAuth.clearSession(); } catch {}
       showLoginMessage("Sin tu consentimiento no podemos abrir la cuenta.", "error");
       return;
     }
-    try { window.BlackPortfolioAuth.setExtra(result.user.id, { consent }); } catch {}
   }
 
   // Canjea código de invitación si hay uno (campo o pendiente). Con canje
   // exitoso el plan ya quedó otorgado: se salta la selección de plan.
+  // Va ANTES de escribir el perfil: con la beta cerrada, el canje es lo que mete el correo en la allowlist.
   const betaRedeemed = await redeemLoginBetaCode();
+  if (consent) {
+    try {
+      if (result.isNew) await window.BlackPortfolioAuth.completeGoogleSignup(consent);
+      else window.BlackPortfolioAuth.setExtra(result.user.id, { consent });
+    } catch {}
+  }
   if (betaRedeemed) { await handlePostAuth(result.user); return; }
 
   // Usuario NUEVO con Google: que elija plan. Si es de pago, el selector redirige

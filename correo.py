@@ -77,7 +77,8 @@ def recuperar_2fa(enlace: str) -> tuple[str, str, str]:
         "Abre el enlace, inicia sesión con tu contraseña y configura un autenticador nuevo. El enlace sirve una sola vez y caduca en 30 minutos.",
     ]
     motivo = ("Recibes este correo porque alguien pidió restablecer la verificación en dos pasos de tu cuenta. "
-              "Si no fuiste tú, ignóralo: sin tu contraseña nadie puede usar el enlace. Aun así, te conviene cambiarla.")
+              "Si no fuiste tú, ignóralo: el enlace solo sirve a quien ya inició sesión en tu cuenta. Si crees que alguien más tiene acceso a ella o a tu correo, cambia tu contraseña "
+              "y escríbenos: tras cambiarla, el restablecimiento del segundo factor queda bloqueado 24 horas.")
     return asunto, _texto(titulo, parrafos, enlace, motivo), _html(titulo, parrafos, ("Restablecer verificación", enlace), motivo)
 
 

@@ -87,6 +87,19 @@
         body: body ? JSON.stringify(body) : undefined,
       });
       const data = await res.json().catch(() => ({}));
+      // Beta cerrada: PATCH /account/profile responde 403 beta_closed a quien aún no está en la allowlist (nuevo cliente que va a
+      // pagar a Stripe, Google con un código BETA-* sin canjear). El consentimiento y los datos del alta NO pueden perderse en
+      // silencio: se reintentan por /account/consent, que no exige la allowlist y solo acepta esos campos.
+      if (res.status === 403 && data.detail === "beta_closed" && method === "PATCH" && path === "/account/profile" && body
+          && ["consent", "fullName", "requestedPlan", "planSelectionCompleted"].some(k => k in body)) {
+        const r2 = await fetch(API_BASE + "/account/consent", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${idToken}`, ...(t2 ? { "X-2FA-Token": t2 } : {}) },
+          body: JSON.stringify(body),
+        });
+        const d2 = await r2.json().catch(() => ({}));
+        return { _status: r2.status, ...d2 };
+      }
       return { _status: res.status, ...data };
     } catch {
       return { _status: 0, detail: "network" };
@@ -455,7 +468,9 @@
     }
   }
 
-  async function authenticateWithGoogle() {
+  // opts.deferProfile: no escribe el perfil de una cuenta NUEVA en el servidor todavía. El login pide primero el consentimiento y,
+  // si la persona lo rechaza, no queda en Postgres una fila (nombre y correo) de alguien que no aceptó el aviso de privacidad.
+  async function authenticateWithGoogle(opts = {}) {
     const provider = new firebase.auth.GoogleAuthProvider();
     try {
       const result = await firebaseAuth.signInWithPopup(provider);
@@ -463,6 +478,7 @@
       const user = result.user;
       const isNew = result.additionalUserInfo?.isNewUser;
       let profileSynced = true;
+      let consentMissing = false;
       if (isNew) {
         const googleUserData = {
           fullName: user.displayName,
@@ -474,12 +490,15 @@
           createdAt: new Date().toISOString()
         };
         try { localStorage.setItem(EXTRA_KEY + user.uid, JSON.stringify(googleUserData)); } catch {}
-        await _2faApi("/account/profile", "PATCH", googleUserData);
+        if (!opts.deferProfile) await _2faApi("/account/profile", "PATCH", googleUserData);
       } else {
         profileSynced = await syncFromFirestore(user.uid);
+        // El servidor es quien dice si hay consentimiento registrado: `isNewUser` solo vale para el PRIMER intento. Si esa vez se
+        // canceló el aviso y la cuenta de Firebase sobrevivió, el segundo ya no es «nuevo» y se saltaba el consentimiento para siempre.
+        consentMissing = profileSynced && !getExtra(user.uid).consentAcceptedAt;
       }
       writeLastSeen(user.uid);
-      return { ok: true, user: buildSession(user), isNew, profileSynced };
+      return { ok: true, user: buildSession(user), isNew, profileSynced, consentMissing };
     } catch (err) {
       const c = err.code;
       if (c === "auth/popup-closed-by-user" || c === "auth/cancelled-popup-request") {
@@ -487,6 +506,29 @@
       }
       return { ok: false, error: "Error al iniciar sesión con Google." };
     }
+  }
+
+  // Alta con Google ya consentida: escribe el perfil que authenticateWithGoogle({deferProfile}) dejó en local, junto con el consentimiento.
+  async function completeGoogleSignup(consent) {
+    const user = firebaseAuth.currentUser;
+    if (!user) return { _status: 0, detail: "no_auth" };
+    const data = { ...getExtra(user.uid), consent };
+    try { localStorage.setItem(EXTRA_KEY + user.uid, JSON.stringify(data)); } catch {}
+    return _2faApi("/account/profile", "PATCH", data);
+  }
+
+  // La persona rechazó el consentimiento de una cuenta recién creada: se borra la cuenta de Firebase (que solo existe desde hace
+  // segundos) para que el siguiente intento vuelva a ser un alta y vuelva a pedirlo. Si Firebase no deja borrarla, se cierra
+  // la sesión y el servidor (consentAcceptedAt vacío) se encarga de volver a preguntar.
+  async function discardUnconsentedAccount() {
+    const user = firebaseAuth.currentUser;
+    if (!user) return false;
+    const uid = user.uid;
+    let deleted = false;
+    try { await user.delete(); deleted = true; } catch (e) { console.warn("No se pudo borrar la cuenta sin consentimiento:", e); }
+    try { localStorage.removeItem(EXTRA_KEY + uid); } catch {}
+    if (!deleted) { try { await clearSession(); } catch {} }
+    return deleted;
   }
 
   async function changePassword(email, currentPassword, newPassword) {
@@ -799,6 +841,8 @@
     createUser,
     authenticate,
     authenticateWithGoogle,
+    completeGoogleSignup,
+    discardUnconsentedAccount,
     redeemBetaCode,
     completePlanSelection,
     syncFromFirestore,

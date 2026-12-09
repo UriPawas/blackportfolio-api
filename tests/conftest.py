@@ -58,6 +58,17 @@ def fresh_db():
     persistence.Base.metadata.drop_all(engine)
 
 
+@pytest.fixture(autouse=True)
+def sin_cambio_reciente_de_contrasena(monkeypatch):
+    """Sin Firebase real: por defecto la contraseña nunca se ha cambiado (la recuperación del 2FA no queda bloqueada).
+    Las pruebas del bloqueo lo sobrescriben."""
+    try:
+        import api
+        monkeypatch.setattr(api, "_password_changed_at", lambda uid: 0.0)
+    except Exception:  # pragma: no cover — algunas suites se saltan si api.py no importa
+        pass
+
+
 class FakeAuth:
     """Token de Firebase simulado y mutable: las pruebas ajustan uid/email/verified."""
 

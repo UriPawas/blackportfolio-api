@@ -1704,11 +1704,28 @@ def start_analytics_retention() -> bool:
 # ── Recuperación del segundo factor por correo ────────────────────────────────
 # Sustituye a los códigos de respaldo descargables. Quien perdió su autenticador pide un enlace a SU correo (el de la cuenta:
 # jamás uno que mande el cliente), inicia sesión con su contraseña y confirma con el enlace. Hacen falta LAS DOS cosas
-# (contraseña + buzón): con solo la contraseña no se puede quitar el 2FA, y con solo el correo tampoco.
+# (contraseña + buzón): con solo la contraseña no se puede quitar el 2FA. Con solo el correo tampoco SALVO que además se restablezca
+# la contraseña: por eso la recuperación queda bloqueada _RECOVERY_AFTER_PASSWORD_SECONDS después de cualquier cambio de contraseña.
 # El secreto del enlace vive únicamente en el correo; en la base queda su hash SHA-256, caduca a los 30 minutos y se gasta al usarse.
 _RECOVERY_KEY = "twofaRecovery"
 _RECOVERY_TTL_SECONDS = 30 * 60
 _RECOVERY_COOLDOWN_SECONDS = 60
+# Tras cambiar/restablecer la contraseña NO se puede pedir la recuperación del 2FA durante este tiempo. Sin esta espera, quien
+# tuviera el correo encadenaba «olvidé mi contraseña» → entrar → «perdí mi autenticador» en un minuto y se quedaba sin 2FA
+# (el correo era el único factor que quedaba). Aquí el dueño real tiene tiempo de enterarse: Firebase le avisa del cambio.
+_RECOVERY_AFTER_PASSWORD_SECONDS = int(os.environ.get("TWOFA_RECOVERY_PASSWORD_HOLD_HOURS", "24")) * 3600
+
+
+def _password_changed_at(uid: str) -> float:
+    """Cuándo se revocaron por última vez las sesiones de la cuenta (segundos epoch; 0 si nunca). Firebase mueve
+    `tokens_valid_after` al restablecer o cambiar la contraseña. Falla CERRADO: sin saberlo no se abre la recuperación."""
+    try:
+        initialize_firebase_admin()
+        ms = _fb_auth.get_user(uid).tokens_valid_after_timestamp
+    except Exception as exc:  # noqa: BLE001
+        logger.error("[2fa-recovery] no se pudo leer tokens_valid_after (%s).", exc_label(exc, with_message=True))
+        raise HTTPException(status_code=503, detail="No pudimos verificar tu cuenta ahora mismo. Inténtalo de nuevo en unos minutos.")
+    return float(ms or 0) / 1000.0
 
 
 class TwofaRecoveryConfirm(BaseModel):
@@ -1729,6 +1746,13 @@ def twofa_recovery_request(request: Request, token: dict = Depends(verify_fireba
     user = upsert_user(session, token)
     profile = dict(user.profile_data or {})
     now = _time_module.time()
+    espera = _password_changed_at(uid) + _RECOVERY_AFTER_PASSWORD_SECONDS - now
+    if espera > 0:
+        horas = max(1, int(espera // 3600) + 1)
+        raise HTTPException(
+            status_code=403,
+            detail=f"Cambiaste tu contraseña hace poco. Por seguridad, podrás restablecer la verificación en dos pasos en unas {horas} h.",
+        )
     if now - float((profile.get(_RECOVERY_KEY) or {}).get("at") or 0) < _RECOVERY_COOLDOWN_SECONDS:
         raise HTTPException(status_code=429, detail="Ya te enviamos un enlace hace un momento. Revisa tu correo (y la carpeta de spam).")
     raw = secrets.token_urlsafe(32)
@@ -1755,13 +1779,18 @@ def twofa_recovery_request(request: Request, token: dict = Depends(verify_fireba
 def twofa_recovery_confirm(request: Request, body: TwofaRecoveryConfirm, token: dict = Depends(verify_firebase_user), session=Depends(get_session)):
     ensure_writable_account(token)
     uid = token["uid"]
-    user = session.get(AppUser, uid)
+    # Con bloqueo de fila: dos POST simultáneos con el mismo enlace no pueden pasar ambos la validación (el enlace es de un uso).
+    user = session.get(AppUser, uid, with_for_update=True, populate_existing=True)
     rec = (user.profile_data or {}).get(_RECOVERY_KEY) if user else None
     valid = False
     if isinstance(rec, dict):
         digest = hashlib.sha256((body.token or "").encode("utf-8")).hexdigest()
         valid = secrets.compare_digest(digest, str(rec.get("h") or "")) and float(rec.get("exp") or 0) > _time_module.time()
+        # Un enlace pedido ANTES de cambiar la contraseña ya no vale: lo pudo pedir quien tenía la contraseña vieja.
+        if valid and float(rec.get("at") or 0) < _password_changed_at(uid):
+            valid = False
     if not valid:
+        session.rollback()   # suelta el bloqueo de la fila
         raise HTTPException(status_code=400, detail="El enlace no es válido o ya caducó. Pide uno nuevo.")
     profile = dict(user.profile_data or {})
     profile.pop(_RECOVERY_KEY, None)          # de un solo uso
@@ -1905,6 +1934,29 @@ def account_profile_patch(
     token: dict = Depends(require_2fa),
     session=Depends(get_session),
 ):
+    return _apply_profile_patch(body, token, session)
+
+
+# Lo único que se puede grabar SIN pasar por la beta cerrada: el consentimiento (LFPDPPP art. 8) y los datos del alta. Quien se
+# registra y va directo a pagar en Stripe, o usa Google con un código BETA-* aún sin canjear, no está en la allowlist: con el
+# PATCH normal recibía 403 beta_closed y la prueba del consentimiento no llegaba a Postgres. Mismo guardia que el cobro
+# (2FA sí, allowlist no) y el mismo saneado que el PATCH; el resto del perfil sigue exigiendo estar dentro.
+_CONSENT_ROUTE_KEYS = ("consent", "fullName", "requestedPlan", "createdAt", "planSelectionCompleted")
+
+
+@app.post("/api/account/consent")
+@limiter.limit("30/hour")
+def account_consent(
+    request: Request,
+    body: dict = Body(default={}),
+    token: dict = Depends(require_2fa_billing),
+    session=Depends(get_session),
+):
+    raw = body if isinstance(body, dict) else {}
+    return _apply_profile_patch({k: raw[k] for k in _CONSENT_ROUTE_KEYS if k in raw}, token, session)
+
+
+def _apply_profile_patch(body, token: dict, session):
     ensure_writable_account(token)
     user = upsert_user(session, token)
     raw = body if isinstance(body, dict) else {}

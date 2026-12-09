@@ -1,0 +1,125 @@
+"""Auditoría 8-dic-2026, hallazgos 3 y 5.
+
+3. El consentimiento (LFPDPPP) se graba aunque la beta esté cerrada y la persona aún no esté en la allowlist (alta que va directo a
+   pagar, Google con código BETA-* sin canjear): POST /api/account/consent, sin allowlist pero solo con los campos del alta.
+5. La recuperación del 2FA por correo se bloquea tras cambiar la contraseña; un enlace pedido antes del cambio ya no sirve.
+"""
+import re
+import time
+import urllib.parse
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session
+
+import api
+import persistence
+from conftest import FakeAuth, totp_now
+
+
+@pytest.fixture
+def auth():
+    return FakeAuth(uid="uid_c5", email="c5@example.test", name="Cinco")
+
+
+@pytest.fixture
+def client(auth):
+    api.app.dependency_overrides[persistence.verify_firebase_user] = auth
+    with TestClient(api.app) as c:
+        yield c
+    api.app.dependency_overrides.pop(persistence.verify_firebase_user, None)
+
+
+def _perfil(uid="uid_c5"):
+    with Session(persistence.get_engine()) as s:
+        u = s.get(persistence.AppUser, uid)
+        return dict((u.profile_data if u else None) or {})
+
+
+# ── 3. Consentimiento con la beta cerrada ─────────────────────────────────────
+
+def test_el_consentimiento_se_graba_con_la_beta_cerrada(client, monkeypatch):
+    monkeypatch.setattr(persistence, "BETA_CLOSED", True)
+    cuerpo = {"consent": {"terms": True, "comms": True}, "fullName": "Cinco", "requestedPlan": "Advisor Pro"}
+    # el PATCH normal sigue cerrado para quien no está en la allowlist…
+    r = client.patch("/api/account/profile", json=cuerpo)
+    assert r.status_code == 403 and r.json()["detail"] == "beta_closed"
+    # …pero el consentimiento y los datos del alta tienen su propia vía
+    r = client.post("/api/account/consent", json=cuerpo)
+    assert r.status_code == 200, r.text
+    p = _perfil()
+    assert p["consentAcceptedAt"] and p["termsVersion"] and p["privacyVersion"]
+    assert p["commsOptIn"] is True and p["fullName"] == "Cinco" and p["requestedPlan"] == "Advisor Pro"
+
+
+def test_la_ruta_de_consentimiento_ignora_todo_lo_demas(client, monkeypatch):
+    monkeypatch.setattr(persistence, "BETA_CLOSED", True)
+    r = client.post("/api/account/consent", json={
+        "consent": {"terms": True}, "investorProfile": {"x": 1}, "lastSeen": "hoy", "billingEventAt": 9, "plan": "Advisor Pro",
+    })
+    assert r.status_code == 200
+    p = _perfil()
+    assert "investorProfile" not in p and "lastSeen" not in p and "billingEventAt" not in p and "plan" not in p
+    # y la beta cerrada sigue cerrada para el resto del perfil
+    assert client.get("/api/account/profile").status_code == 403
+
+
+def test_la_primera_aceptacion_no_se_sobrescribe(client):
+    client.post("/api/account/consent", json={"consent": {"terms": True}})
+    antes = _perfil()["consentAcceptedAt"]
+    time.sleep(0.01)
+    client.post("/api/account/consent", json={"consent": {"terms": True, "comms": False}})
+    assert _perfil()["consentAcceptedAt"] == antes
+
+
+def test_la_ruta_de_consentimiento_pide_sesion(client):
+    api.app.dependency_overrides.pop(persistence.verify_firebase_user, None)
+    assert client.post("/api/account/consent", json={"consent": {"terms": True}}).status_code in (401, 403)
+
+
+# ── 5. Recuperación del 2FA tras cambiar la contraseña ────────────────────────
+
+@pytest.fixture
+def correos(monkeypatch):
+    enviados = []
+    monkeypatch.setattr(api, "_send_email", lambda to, a, t, h=None: enviados.append((to, a, t)) or True)
+    return enviados
+
+
+def _activar_2fa(client):
+    s = client.post("/api/2fa/setup").json()
+    secret = urllib.parse.parse_qs(urllib.parse.urlparse(s["otpauthUri"]).query)["secret"][0]
+    assert client.post("/api/2fa/verify-setup", json={"code": totp_now(secret)}).status_code == 200
+
+
+def test_tras_cambiar_la_contrasena_no_se_puede_pedir_la_recuperacion(client, correos, monkeypatch):
+    _activar_2fa(client)
+    monkeypatch.setattr(api, "_password_changed_at", lambda uid: time.time() - 60)       # hace un minuto
+    r = client.post("/api/2fa/recovery/request")
+    assert r.status_code == 403 and "contraseña" in r.json()["detail"]
+    assert correos == [] and "twofaRecovery" not in _perfil()
+
+
+def test_pasada_la_espera_la_recuperacion_se_abre(client, correos, monkeypatch):
+    _activar_2fa(client)
+    monkeypatch.setattr(api, "_password_changed_at", lambda uid: time.time() - api._RECOVERY_AFTER_PASSWORD_SECONDS - 60)
+    assert client.post("/api/2fa/recovery/request").status_code == 200 and len(correos) == 1
+
+
+def test_un_enlace_pedido_antes_del_cambio_de_contrasena_ya_no_sirve(client, correos, monkeypatch):
+    _activar_2fa(client)
+    assert client.post("/api/2fa/recovery/request").status_code == 200
+    crudo = re.search(r"#recover=([A-Za-z0-9_-]+)", correos[0][2]).group(1)
+    monkeypatch.setattr(api, "_password_changed_at", lambda uid: time.time() + 1)        # la contraseña cambió DESPUÉS
+    r = client.post("/api/2fa/recovery/confirm", json={"token": crudo})
+    assert r.status_code == 400
+    with Session(persistence.get_engine()) as s:
+        assert s.get(persistence.TotpCredential, "uid_c5").enabled is True                # el 2FA sigue puesto
+
+
+def test_si_firebase_no_responde_la_recuperacion_falla_cerrada(client, correos, monkeypatch):
+    _activar_2fa(client)
+    monkeypatch.undo()   # quita el valor por defecto del conftest y deja la función real
+    monkeypatch.setattr(api._fb_auth, "get_user", lambda uid: (_ for _ in ()).throw(RuntimeError("sin red")))
+    monkeypatch.setattr(api, "initialize_firebase_admin", lambda: None)
+    assert client.post("/api/2fa/recovery/request").status_code == 503 and correos == []
