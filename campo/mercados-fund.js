@@ -26,6 +26,8 @@
     var cols = []; for (var i = 0; i < n; i++) cols.push(i);
     var bal = j.balance, debt = row(bal, /^Deuda Total/), eq = row(bal, /^Patrimonio Total/), cash = row(bal, /^Efectivo/);
     var cf = j.cashflow, fcf = row(cf, /libre/i);
+    /* el flujo de efectivo puede traer otras fechas (p. ej. sin la columna TTM): se empata por la etiqueta de fecha, no por posición */
+    if (fcf && cf.dates) fcf = inc.dates.map(function (d) { var k = cf.dates.indexOf(d); return k < 0 ? null : fcf[k]; });
     var y = function (d) { return d === 'TTM' ? 'Últ. 12 m' : String(d).split('/').pop(); };
     var h = '<div class="panel-head"><h2>Estados financieros</h2><span class="muted">' + esc(sym) + ' · millones, moneda de reporte</span></div><div class="an-tw"><table class="an-tb mkf-t"><thead><tr><th scope="col"></th>' +
       cols.map(function (i) { return '<th scope="col">' + esc(y(inc.dates[i])) + '</th>'; }).join('') + '</tr></thead><tbody>' +

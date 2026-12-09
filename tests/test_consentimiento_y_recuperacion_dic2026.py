@@ -123,3 +123,85 @@ def test_si_firebase_no_responde_la_recuperacion_falla_cerrada(client, correos, 
     monkeypatch.setattr(api._fb_auth, "get_user", lambda uid: (_ for _ in ()).throw(RuntimeError("sin red")))
     monkeypatch.setattr(api, "initialize_firebase_admin", lambda: None)
     assert client.post("/api/2fa/recovery/request").status_code == 503 and correos == []
+
+
+# ── Auditoría 8-dic-2026, sección 4.2 / 4.3 ───────────────────────────────────
+
+def test_bootstrap_devuelve_el_estado_de_los_avisos_por_correo(client):
+    assert client.get("/api/account/bootstrap").json()["user"]["commsOptIn"] is False
+    client.patch("/api/account/profile", json={"consent": {"terms": True, "comms": True}})
+    assert client.get("/api/account/bootstrap").json()["user"]["commsOptIn"] is True
+
+
+def test_los_enlaces_de_correo_no_llegan_a_logs_ni_a_sentry():
+    import secret_redaction as sr
+    t = "GET /restablecer#codigo=abcdefghijklmnopqrstuvwxyz0123 y /login#recover=ABCDEFGHIJKLMNOPQRSTUVWXYZ_-12"
+    out = sr.redact_secrets(t)
+    assert "abcdefghijklmnop" not in out and "ABCDEFGHIJKLMNOP" not in out and "#codigo=" in out
+
+
+def test_vol_forecast_rechaza_pesos_que_suman_mas_de_100(client, monkeypatch):
+    client.get("/api/account/bootstrap")
+    with persistence._session_factory() as s:
+        s.get(persistence.AppUser, "uid_c5").plan = "Investor"   # el motor cuantitativo es de Investor hacia arriba
+        s.commit()
+    r = client.post("/api/quant/vol-forecast", json={"tickers": ["VOO", "QQQ"], "weights": [0.9, 0.9], "ccys": ["USD", "USD"]})
+    assert r.status_code == 400
+
+
+def test_la_ruta_publica_no_se_cachea(client):
+    r = client.get("/api/public/portfolio", params={"t": "x" * 32})
+    assert r.headers.get("cache-control") == "no-store"
+
+
+# ── Borrado de cuenta: restos de Firestore (auditoría 9-dic-2026) ─────────────
+
+def _firestore_falso(monkeypatch, fallo=False):
+    import firebase_admin.firestore as fs
+    borrados = []
+
+    class _Col:
+        def __init__(self, nombre): self.nombre = nombre
+        def document(self, uid): return (self.nombre, uid)
+
+    class _Cliente:
+        def collection(self, nombre): return _Col(nombre)
+        def recursive_delete(self, ref):
+            if fallo:
+                raise RuntimeError("PERMISSION_DENIED")
+            borrados.append(ref)
+
+    monkeypatch.setattr(fs, "client", lambda *a, **k: _Cliente())
+    monkeypatch.setattr(persistence, "initialize_firebase_admin", lambda: None)
+    monkeypatch.setenv("FIRESTORE_ERASE", "1")
+    return borrados
+
+
+def test_borrar_la_cuenta_borra_los_cuatro_documentos_de_firestore(client, monkeypatch):
+    borrados = _firestore_falso(monkeypatch)
+    client.get("/api/account/bootstrap")
+    assert client.delete("/api/account").status_code == 200
+    assert borrados == [("users", "uid_c5"), ("portfolios", "uid_c5"), ("hubState", "uid_c5"), ("analyzerState", "uid_c5")]
+    assert _perfil() == {}   # y la fila de PostgreSQL ya no existe
+
+
+def test_si_firestore_falla_la_cuenta_se_borra_igual(client, monkeypatch):
+    borrados = _firestore_falso(monkeypatch, fallo=True)
+    client.get("/api/account/bootstrap")
+    assert client.delete("/api/account").status_code == 200
+    assert borrados == []
+    with Session(persistence.get_engine()) as s:
+        assert s.get(persistence.AppUser, "uid_c5") is None
+
+
+def test_purge_user_tambien_borra_los_documentos_de_firestore(monkeypatch):
+    borrados = _firestore_falso(monkeypatch)
+    with persistence._session_factory() as s:
+        persistence.purge_user(s, uid="uid_purga")
+    assert ("users", "uid_purga") in borrados and ("analyzerState", "uid_purga") in borrados
+
+
+def test_el_cliente_ya_no_intenta_borrar_firestore_desde_el_navegador():
+    import pathlib
+    src = pathlib.Path(__file__).resolve().parents[1].joinpath("campo", "settings-account.js").read_text(encoding="utf-8")
+    assert "collection('users').doc(" not in src

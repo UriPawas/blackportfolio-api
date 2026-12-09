@@ -304,7 +304,6 @@ function openTotpSetupModal(uid) {
   const manualKey  = document.getElementById('totpManualKey');
   const grid       = document.getElementById('totpSetupOtpGrid');
   const verifyBtn  = document.getElementById('totpSetupVerifyBtn');
-  const skipBtn    = document.getElementById('totpSetupSkipBtn');
   const msg        = document.getElementById('totpSetupMsg');
   const boxes      = Array.from(grid.querySelectorAll('.otp-box'));
 
@@ -395,11 +394,6 @@ function openTotpSetupModal(uid) {
     boxes[0].focus();
   }, { signal });
 
-  skipBtn.addEventListener('click', () => {
-    sessionStorage.setItem('totp_verified', uid);
-    modal.classList.add('hidden');
-    proceedAfterAuth();
-  }, { signal });
 }
 
 // ── Envío del formulario ─────────────────────────────────────────────────
@@ -497,21 +491,6 @@ if (googleSignupBtn) {
         showFormMessage('No se pudo cargar la selección de plan. Recarga la página e intenta de nuevo.', 'error');
       }
     }, 1200);
-  });
-}
-
-// ── Reenviar verificación de correo (panel V4, si llega a mostrarse) ─────
-const resendBtn = document.getElementById('resendBtn');
-if (resendBtn) {
-  resendBtn.addEventListener('click', async () => {
-    const verifyMessage = document.getElementById('verifyMessage');
-    const result = await window.BlackPortfolioAuth.resendEmailVerification();
-    if (verifyMessage) {
-      verifyMessage.textContent = result.ok
-        ? 'Enlace reenviado. Si no llega en cinco minutos, revisa la carpeta de correo no deseado.'
-        : (result.error || 'No se pudo reenviar el correo.');
-      verifyMessage.className = `form-message ${result.ok ? 'success' : 'error'}`;
-    }
   });
 }
 

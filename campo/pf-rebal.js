@@ -36,7 +36,7 @@
     buys: 'Suma de todo lo que compras, sin contar comisiones.',
     sells: 'Suma de todo lo que vendes, antes de comisiones e impuestos.',
     commission: 'Comisión de 0,25 % por operación más IVA de 16 % (0,29 % en total), aplicada a cada compra y a cada venta.',
-    tax: 'ISR estimado: 10 % sobre la ganancia realizada en acciones y ETF de BMV y SIC, que se paga en la declaración anual (no al vender). Cripto, a una tasa marginal estimada de 30 %. No considera minusvalías de otros años ni tu situación fiscal.',
+    tax: 'ISR estimado: 10 % sobre la ganancia realizada en acciones y ETF de BMV y SIC, que se paga en la declaración anual (no al vender). Cripto, a una tasa marginal estimada de 30 %. Las FIBRAs no generan ISR aquí (su venta en bolsa puede estar exenta; confírmalo). La ganancia usa el costo histórico, sin ajuste por inflación (INPC): la pestaña Fiscal sí lo ajusta, así que su cifra puede ser menor. No considera minusvalías de otros años ni tu situación fiscal.',
     cash: 'Efectivo que queda después del plan: el efectivo de hoy, más tu aportación y las ventas, menos las compras y las comisiones.',
     turnover: 'Qué parte del portafolio cambia de manos: (compras + ventas) ÷ 2 ÷ valor del portafolio.',
     ops: 'Número de compras y ventas que tendrías que hacer. Las diferencias menores a la operación mínima se omiten.',

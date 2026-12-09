@@ -455,6 +455,8 @@
     return u;
   }
   var UNIVERSE = buildUniverse();
+  /* el universo (posiciones + mercados que se pueden seguir) se congelaba al arrancar: una posición nueva no aparecía hasta recargar */
+  if (window.CampoTracker && window.CampoTracker.on) window.CampoTracker.on('change', function (e) { if (e && e.type !== 'hover') { try { UNIVERSE = buildUniverse(); } catch (x) { } } });
   function uniFind(k) { for (var i = 0; i < UNIVERSE.length; i++) if (UNIVERSE[i].key === k) return UNIVERSE[i]; return null; }
   function sparkSvg(a, d1) {
     if (!a || a.length < 2) return '';

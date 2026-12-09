@@ -16,6 +16,8 @@
   var script = document.createElement("script");
   script.src = "https://browser.sentry-cdn.com/" + SENTRY_VERSION + "/bundle.tracing.min.js";
   script.crossOrigin = "anonymous";
+  // SRI: el SDK se fija a esta versión y a este hash; si el CDN sirviera otra cosa, el navegador no la ejecuta (Sentry queda en no-op).
+  script.integrity = "sha384-9ZvWTEhN6x0lFpGknfCt1VPoFP5Hi9jSgUeMyZZ5Is/TK6Wgw+QTeBtoeMQENXQW";
   // Lo que NUNCA debe llegar a Sentry: las URL de esta app llevan credenciales en la query (p.html?t=<enlace público>,
   // success?session_id=cs_…, login?next=…), los mensajes de error pueden traer correos o tokens, y el SDK registra por omisión el
   // texto del DOM donde se hizo clic (nombres de portafolios, importes). Se recorta todo antes de salir del navegador.
@@ -24,7 +26,9 @@
     [/eyJ[0-9A-Za-z_-]{8,}[.][0-9A-Za-z_-]{8,}[.][0-9A-Za-z_-]{8,}/g, "[token]"],
     [/cs_(?:live|test)_[0-9A-Za-z]{10,}/g, "[sesion-de-pago]"],
     [/([?&](?:t|session_id|next|token|code|oobCode|apiKey)=)[^&#\s"']+/g, "$1[x]"],
-    [/otpauth:[/][/][^\s"']+/g, "otpauth://[x]"]
+    [/otpauth:[/][/][^\s"']+/g, "otpauth://[x]"],
+    // enlaces de correo: la contraseña nueva (#codigo=…) y la recuperación del 2FA (#recover=…) viajan en el fragmento
+    [/([#?&](?:codigo|recover)=)[^&#\s"']+/g, "$1[x]"]
   ];
   function scrubText(t) {
     if (typeof t !== "string") return t;

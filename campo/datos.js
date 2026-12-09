@@ -91,7 +91,7 @@
     var isDemo = isDemoUser(user), trusted = false;
     try {
       var ts = parseInt(localStorage.getItem('totp_trusted_' + user.uid) || '', 10);
-      trusted = isFinite(ts) && (Date.now() - ts) <= 7 * 24 * 60 * 60 * 1000 && !!localStorage.getItem('bp-2fa-token'); /* 7 días, como login.js y el token del servidor: con 3.5 rebotaba al código entre el día 4 y el 7 */
+      trusted = isFinite(ts) && (Date.now() - ts) <= 7 * 24 * 60 * 60 * 1000 && !!localStorage.getItem('bp-2fa-token') && localStorage.getItem('bp-2fa-owner') === user.uid; /* el token es de ESTA cuenta; 7 días, como login.js y el token del servidor: con 3.5 rebotaba al código entre el día 4 y el 7 */
     } catch (e) { }
     if (!isDemo && !trusted && await A().isTwoFactorEnabled(user.uid)) return false;
     sessionStorage.setItem('totp_verified', user.uid);
@@ -343,7 +343,7 @@
       }
       if (!tk || !(q > 0)) return;
       var lc = (ctx.paths[tk] && ctx.paths[tk].origCcy) || ccyOf(tk, t.currency, pfCcy), fxL = toMXN(lc, idx, o.d), h = hp(tk, null, lc), ex = h.ccy === 'MXN' && lc !== 'MXN';
-      if (fin(t.fxRate) && t.fxRate > 0 && lc !== pfCcy) fxL = t.fxRate * fxP; /* el tipo de cambio que cobró el bróker (unidades del portafolio por unidad del activo) */
+      if (fin(t.fxRate) && t.fxRate > 0) fxL = t.fxRate * fxP; /* el tipo de cambio que cobró el bróker (unidades del portafolio por unidad del activo) */
       var gross = q * px, comm = fin(t.commCost) ? t.commCost : gross * (num(t.commissionPercent) || 0) / 100;
       var iva = fin(t.ivaCost) ? t.ivaCost : (t.applyIva ? comm * (num(t.ivaRate) || 0) / 100 : 0);
       var pxD = ex ? px * fxL : px, fxD = ex ? 1 : fxL;
@@ -614,7 +614,7 @@
     try { boot0 = await authGet('/account/bootstrap'); }
     catch (e) {
       if (e.status === 403 && /2fa/.test(e.detail || '')) {
-        try { sessionStorage.removeItem('totp_verified'); localStorage.removeItem('bp-2fa-token'); sessionStorage.removeItem('bp-2fa-token'); } catch (x) { }
+        try { sessionStorage.removeItem('totp_verified'); localStorage.removeItem('bp-2fa-token'); localStorage.removeItem('bp-2fa-owner'); sessionStorage.removeItem('bp-2fa-token'); } catch (x) { }
         location.href = 'login.html'; return;
       }
       if (e.status === 403 && e.detail === 'beta_closed') { try { await A().firebaseAuth.signOut(); sessionStorage.clear(); } catch (x) { } location.href = 'login.html?beta=closed'; return; }
@@ -622,6 +622,13 @@
       fail('No pudimos leer tus portafolios. Tus datos están a salvo; revisa tu conexión e inténtalo de nuevo.'); throw e;
     }
     var pfs = (Array.isArray(boot0.portfolios) ? boot0.portfolios : []).filter(function (p) { return p && p.id && p.id !== '__ALL__'; });
+    /* los avisos por correo se leen del servidor (Ajustes los pinta desde esta caché local) */
+    try {
+      if (boot0.user && typeof boot0.user.commsOptIn === 'boolean') {
+        var ekx = 'bp-extra-' + user.uid, ox = JSON.parse(localStorage.getItem(ekx) || '{}');
+        if (ox.commsOptIn !== boot0.user.commsOptIn) { ox.commsOptIn = boot0.user.commsOptIn; localStorage.setItem(ekx, JSON.stringify(ox)); }
+      }
+    } catch (e) { }
 
     /* emisoras con exposición en el último año: las de hoy y las que se movieron en la ventana */
     var since = isoAdd(todayLocal(), -380), tks = {}, ccys = {};

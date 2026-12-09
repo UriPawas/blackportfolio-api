@@ -76,7 +76,7 @@ async function redeemLoginBetaCode() {
 // ── Beta cerrada: aviso al llegar redirigido desde la app ────────────────────
 if (new URLSearchParams(window.location.search).get("beta") === "closed") {
   showLoginMessage(
-    "BlackPortfolio está en beta cerrada. Si tienes un código de invitación, ingrésalo abajo y vuelve a entrar; si no, escríbenos para solicitar uno.",
+    "Portify está en beta cerrada. Si tienes un código de invitación, ingrésalo abajo y vuelve a entrar; si no, escríbenos para solicitar uno.",
     "error"
   );
   betaRow?.classList.remove("hidden");
@@ -123,6 +123,11 @@ function isDeviceTrusted(uid) {
   } catch { return false; }
 }
 
+// El token de sesión 2FA vive en UNA clave global del navegador: solo vale si es de ESTA cuenta (bp-2fa-owner lo anota al guardarlo).
+function hasOwnTwoFactorToken(uid) {
+  try { return !!localStorage.getItem("bp-2fa-token") && localStorage.getItem("bp-2fa-owner") === uid; } catch { return false; }
+}
+
 function trustDevice(uid) {
   sessionStorage.setItem("totp_verified", uid);
   try { localStorage.setItem("totp_trusted_" + uid, String(Date.now())); } catch {}
@@ -151,7 +156,7 @@ window.BlackPortfolioAuth.firebaseAuth.onAuthStateChanged(async user => {
   // Dispositivo de confianza CON un token de sesión 2FA vivo: salta directo a la
   // app. El backend exige ese token (X-2FA-Token); sin él, main.html rebotaría al
   // login en bucle, así que solo tomamos este atajo cuando el token existe.
-  if (isDeviceTrusted(user.uid) && localStorage.getItem("bp-2fa-token")) {
+  if (isDeviceTrusted(user.uid) && hasOwnTwoFactorToken(user.uid)) {
     sessionStorage.setItem("totp_verified", user.uid); // sin renovar la ventana de 7 días
     window.location.href = afterLoginUrl();
     return;
@@ -205,7 +210,7 @@ async function handlePostAuth(session) {
   // Dispositivo de confianza dentro de la ventana de 7 días: salta el código SOLO si
   // todavía hay un token de sesión 2FA vivo. Sin él, el backend devuelve 403 y
   // main.html rebota al login en bucle, así que caemos al overlay OTP para emitir uno nuevo.
-  if (isDeviceTrusted(session.id) && localStorage.getItem("bp-2fa-token")) {
+  if (isDeviceTrusted(session.id) && hasOwnTwoFactorToken(session.id)) {
     sessionStorage.setItem("totp_verified", session.id); // sin renovar la ventana de 7 días
     showLoginMessage(`Bienvenido, ${session.fullName}. Redirigiendo...`, "success");
     setTimeout(() => { window.location.href = afterLoginUrl(); }, 600);

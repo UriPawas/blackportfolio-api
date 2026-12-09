@@ -270,7 +270,12 @@
   }
   syncNames();
   /* una posición nueva (registrar, importar) trae su nombre sin recargar la página */
-  if (win.CampoTracker && win.CampoTracker.on) win.CampoTracker.on('change', function (e) { if (e && e.type !== 'hover') syncNames(); });
+  if (win.CampoTracker && win.CampoTracker.on) win.CampoTracker.on('change', function (e) {
+    if (!e || e.type === 'hover') return;
+    syncNames();
+    /* editar una cartera (comprar, vender, importar) repinta «tu posición» y la lista de seguimiento sin recargar la página */
+    try { paintPos(); renderWatch(''); } catch (x) { }
+  });
   function nameOf(sym, meta) {
     var n = nm[sym];
     if (!n || n === sym) n = meta && meta.name && meta.name !== sym ? meta.name : (n || sym);

@@ -440,6 +440,8 @@
   }
   var BENCH = ['S&P 500', 'NASDAQ 100', 'S&P/BMV IPC', 'MSCI World'], CCY = ['MXN', 'USD', 'EUR', 'GBP', 'CAD', 'BRL'];
   function openCreate() {
+    /* demo: solo lectura. Antes se abría el formulario entero y el rechazo llegaba al guardar */
+    if (T.readonly) { toast((window.CAMPO_REAL && window.CAMPO_REAL.readonlyMsg) || 'Modo demo · solo lectura. Crea tu cuenta para armar tus propios portafolios.'); return; }
     if (atLimit()) { var s0 = openSheet('Límite de portafolios', limitHTML()); wirePlan(s0); return; }
     var sh = openSheet('Nuevo portafolio',
       '<form class="tkl-form" novalidate>' +

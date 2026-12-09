@@ -1862,6 +1862,9 @@ def account_bootstrap(
             # el cliente ya no adivina si es la cuenta demo (antes dependía de un dato en localStorage que solo
             # existía si ESTE navegador había creado la cuenta): solo lectura y sin alta obligatoria de 2FA
             "isDemo": demo,
+            # el servidor es la fuente de verdad de los avisos por correo (opt-in): Ajustes lo mostraba desde localStorage y
+            # en otro navegador o tras limpiar datos aparecía «Apagados» aunque estuvieran activos
+            "commsOptIn": profile.get("commsOptIn") is True,
         },
         "portfolios": portfolios,
         "portfolioChecksum": None if seeded else (snapshot.checksum if snapshot else None),
@@ -2226,6 +2229,50 @@ def purge_old_analytics(session: Session, days: int | None = None) -> int:
     return removed
 
 
+# ── Restos en Firestore ───────────────────────────────────────────────────────────────────────────────────────────────
+# Antes de PostgreSQL la app vivía en Firestore y quedaron documentos por uid: users/{uid} (con su subcolección secrets/*, los
+# secretos TOTP heredados), portfolios/{uid}, hubState/{uid} y analyzerState/{uid}. Las reglas prohíben borrar desde el navegador
+# (`allow create, delete: if false`), así que el borrado de cuenta solo puede hacerlo el servidor con el Admin SDK; el intento del
+# cliente fallaba siempre en silencio y los documentos (nombre, correo, perfil de inversionista, cartera vieja) sobrevivían.
+_FIRESTORE_USER_COLLECTIONS = ("users", "portfolios", "hubState", "analyzerState")
+_FIRESTORE_ERASE_TIMEOUT = float(os.environ.get("FIRESTORE_ERASE_TIMEOUT", "15") or 15)
+
+
+def _erase_firestore_user_docs(uid: str) -> bool:
+    """Borra los documentos de Firestore de `uid` (y sus subcolecciones). Mejor esfuerzo: si Firestore no está habilitado o la cuenta
+    de servicio no tiene permiso, queda en el log y NO frena el borrado de la cuenta. Acotado en tiempo: el cliente de Google
+    reintenta con esperas largas y no se le puede dejar colgada la petición del usuario. True si todo se borró."""
+    if not uid or os.environ.get("FIRESTORE_ERASE", "1").strip().lower() in ("0", "false", "no", "off"):
+        return False
+    result = {"ok": False}
+
+    def work() -> None:
+        try:
+            from firebase_admin import firestore as fb_firestore
+            initialize_firebase_admin()
+            client = fb_firestore.client()
+            for name in _FIRESTORE_USER_COLLECTIONS:
+                ref = client.collection(name).document(uid)
+                if hasattr(client, "recursive_delete"):
+                    client.recursive_delete(ref)        # el documento y todo lo que cuelga de él (users/{uid}/secrets/*)
+                else:  # google-cloud-firestore antiguo: la única subcolección conocida es users/{uid}/secrets
+                    if name == "users":
+                        for sub in ref.collection("secrets").stream():
+                            sub.reference.delete()
+                    ref.delete()
+            result["ok"] = True
+        except Exception as exc:  # noqa: BLE001
+            logger.error("[delete] no se pudieron borrar los documentos de Firestore de %s (%s): revísalos a mano.",
+                         uid, exc_label(exc, with_message=True))
+
+    t = threading.Thread(target=work, name="firestore-erase", daemon=True)
+    t.start()
+    t.join(_FIRESTORE_ERASE_TIMEOUT)
+    if t.is_alive():
+        logger.error("[delete] el borrado en Firestore de %s excedió %.0f s: revísalo a mano.", uid, _FIRESTORE_ERASE_TIMEOUT)
+    return result["ok"]
+
+
 def _erase_user_rows(session: Session, uid: str, email: str | None = None) -> None:
     for model in _USER_OWNED_MODELS + admin_models.USER_OWNED_MODELS:   # + CRM, canjes, actividad diaria, uso de IA
         session.execute(delete(model).where(model.firebase_uid == uid))
@@ -2379,8 +2426,10 @@ def account_delete(
     # Si Stripe no contesta, la cuenta NO se borra: es preferible que el usuario
     # reintente a que quede pagando sin cuenta.
     if user is not None:
+        profile_copy = dict(user.profile_data or {})
+        _release_connection(session)   # la cancelación es HTTP a Stripe: sin conexión del pool retenida mientras tanto
         try:
-            cancel_stripe_subscriptions(user.profile_data or {})
+            cancel_stripe_subscriptions(profile_copy)
         except Exception as exc:  # noqa: BLE001
             logger.error("No se pudo cancelar la suscripción de %s al borrar la cuenta: %s", uid, exc_label(exc))
             raise HTTPException(
@@ -2388,11 +2437,13 @@ def account_delete(
                 detail="No pudimos cancelar tu suscripción de pago, así que tu cuenta sigue intacta. "
                        "Inténtalo de nuevo en unos minutos o cancela desde Ajustes → Plan y facturación.",
             )
+        user = session.get(AppUser, uid)   # tras el rollback la instancia anterior quedó expirada
     _erase_user_rows(session, uid, (user.email if user is not None else None) or token.get("email"))
     if user is not None:
         session.delete(user)
     session.commit()
     _forget_cached_tokens(uid)
+    _erase_firestore_user_docs(uid)   # restos de antes de PostgreSQL; best-effort, el servidor es el único que puede (reglas: delete false)
     # La cuenta de autenticación se borra al final: los datos ya no existen. Si Firebase falla, la identidad queda viva y alguien
     # tiene que saberlo (antes el error se tragaba en silencio).
     try:
@@ -2461,6 +2512,7 @@ def purge_user(session: Session, uid: str | None = None, email: str | None = Non
     # Borra cada identidad de Firebase Auth (best-effort, ya sin datos en Postgres).
     fb_deleted: list[str] = []
     for u in uids:
+        _erase_firestore_user_docs(u)
         try:
             initialize_firebase_admin()
             firebase_auth.delete_user(u)

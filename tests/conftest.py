@@ -34,6 +34,7 @@ os.environ.setdefault("ADMIN_2FA_OPTIONAL", "1")
 # La semilla de la cuenta demo no sale a Yahoo en las pruebas: usa sus precios de respaldo.
 os.environ.setdefault("DEMO_SEED_FETCH", "0")
 os.environ.setdefault("ANALYTICS_PURGE", "0")  # la purga diaria de analitica corre en un hilo: en pruebas, no
+os.environ.setdefault("FIRESTORE_ERASE", "0")  # el borrado de Firestore sale a la red: las pruebas que lo cubren lo encienden y simulan el cliente
 os.environ.setdefault("QUANT_SCHEDULER", "0")  # la calibración del régimen sale a Yahoo: en pruebas, no
 # Sin SENTRY_DSN / BACKUP_* / STRIPE_SECRET_KEY: todo eso queda en no-op.
 

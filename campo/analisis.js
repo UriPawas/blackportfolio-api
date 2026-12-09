@@ -65,7 +65,7 @@
     });
     for (t = s + 1; t <= e; t++) { cashSum += Math.max(0, L.cashAt[t - 1]); valSum += Math.max(0, L.V[t - 1]); n++; }
     var rtB = T.rates(T.base || 'MXN');
-    return { s: s, e: e, from: T.dates[s], to: T.dates[e], lost: lost, idleAvg: n ? cashSum / n : 0, share: valSum > 0 ? cashSum / valSum : 0, cashNow: Math.max(0, L.cashAt[e]),
+    return { s: s, e: e, from: T.dates[s], to: T.dates[e], lost: lost, idleAvg: n ? cashSum / n : 0, share: valSum > 0 ? cashSum / valSum : 0, cashNow: cashParts,
       rfNow: cashParts > 0 ? yearNow / cashParts : rtB.rf, rfName: Object.keys(names).join(' · '), yearNow: cashParts > 0 ? yearNow : Math.max(0, L.cashAt[e]) * rtB.rf };
   }
   /* Cada posición que tienes hoy, desde que la tienes (dentro de la ventana): su rendimiento en la moneda de la vista contra la tasa

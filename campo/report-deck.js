@@ -32,7 +32,8 @@
 
   /* ---------- utilidades ---------- */
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
-  var FM = { money: F.money, smoney: F.smoney, pct: function (v) { return F.pct(v); }, pct2: function (v) { return F.pct(v, 2); }, n2: function (v) { return nf2.format(v); }, p0: function (v) { return nf0.format(v * 100) + ' %'; }, int: function (v) { return nf0.format(v); }, p1: function (v) { return nf1.format(v * 100) + ' %'; } };
+  /* money y smoney SIN guardar F.money al cargar el archivo: F cambia en cada render (moneda del informe) y la referencia fija imprimía siempre la del primero (pesos en un informe en dólares) */
+  var FM = { money: function (v) { return F.money(v); }, smoney: function (v) { return F.smoney(v); }, pct: function (v) { return F.pct(v); }, pct2: function (v) { return F.pct(v, 2); }, n2: function (v) { return nf2.format(v); }, p0: function (v) { return nf0.format(v * 100) + ' %'; }, int: function (v) { return nf0.format(v); }, p1: function (v) { return nf1.format(v * 100) + ' %'; } };
   function num(v, f, cls) { return '<span class="crk-n ' + (cls || '') + '" data-cu="' + v + '" data-f="' + f + '">' + FM[f](v) + '</span>'; }
   function tone(v) { return v > 0 ? 'up' : v < 0 ? 'dn' : ''; }
   function niceStep(raw) { var p = Math.pow(10, Math.floor(Math.log(raw) / Math.LN10)), n = raw / p; return (n < 1.5 ? 1 : n < 3 ? 2 : n < 7 ? 5 : 10) * p; }
@@ -239,9 +240,12 @@
   });
   /*@@SLIDES*/
 
+  /* moneda del informe que se pinta: formateadores y par de divisas. La usan render y _html (antes _html heredaba la del render anterior) */
+  function setCur(report) { F = RP.fmtFor ? RP.fmtFor(report.meta && report.meta.ccy) : RP.fmt; REPCUR = { b: report.meta && report.meta.ccy, f: report.meta && report.meta.fxForeign }; }
+
   /* ============================== motor ============================== */
   function render(mount, report, opts) {
-    opts = opts || {}; F = RP.fmtFor ? RP.fmtFor(report.meta && report.meta.ccy) : RP.fmt; REPCUR = { b: report.meta && report.meta.ccy, f: report.meta && report.meta.fxForeign };
+    opts = opts || {}; setCur(report);
     var S = STR.es, reduce = function () { return !!(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches); }, rafs = {}, timers = [], dead = false, scale = 1;
     var ctx = { r: report, S: S, hov: {} }, slides = [];
     SL.forEach(function (fn) { var o = null; try { o = fn(ctx); } catch (e) { if (window.console) console.error('crk slide', e); } if (o) slides.push(o); });
@@ -343,5 +347,5 @@
       }
     };
   }
-  window.CampoReportDeck = { render: render, STR: STR, _html: function (report) { var ctx = { r: report, S: STR.es, hov: {} }; return SL.map(function (fn) { return fn(ctx); }).filter(Boolean); } };
+  window.CampoReportDeck = { render: render, STR: STR, _html: function (report) { setCur(report); var ctx = { r: report, S: STR.es, hov: {} }; return SL.map(function (fn) { return fn(ctx); }).filter(Boolean); } };
 })();

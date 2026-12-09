@@ -137,3 +137,22 @@ test('costo del efectivo: la proyección usa la tasa de la moneda del portafolio
   assert.equal(d.rfNow, 0.04);              /* T-Bill de un portafolio en dólares; antes 0.07 (Cetes) por ser la base MXN */
   assert.equal(d.yearNow, 1000 * 0.04);
 });
+
+/* ───────── Informes: presentación y atribución del tipo de cambio (auditoría 9-dic-2026) ───────── */
+test('presentación: money/smoney no guardan F.money al cargar (F cambia con la moneda de cada informe)', () => {
+  const src = fs.readFileSync(path.join(__dirname, '../../campo/report-deck.js'), 'utf8');
+  assert.ok(!/money:\s*F\.money|smoney:\s*F\.smoney/.test(src), 'FM.money/smoney deben ser funciones que lean F en cada llamada');
+  assert.ok(/_html:\s*function \(report\) \{ setCur\(report\)/.test(src), '_html fija la moneda del informe como render');
+});
+
+test('informes: el efecto cambiario sale de CAMPO_REAL.attribute (como Resumen), no de la fórmula día a día', () => {
+  const src = fs.readFileSync(path.join(__dirname, '../../campo/report-model.js'), 'utf8');
+  assert.ok(/C\.attrOf \? C\.attrOf\(L, s, e\)/.test(src), 'fxEffects consulta attrOf');
+  assert.ok(!/\bfxs\[/.test(src), 'la serie del tipo de cambio se lee con fxs(), no con una copia tomada al cargar');
+  assert.ok(/y >= 0\.95 && r > -1/.test(src), 'annualOf con guarda r > −1');
+});
+
+test('metas: una cartera sin posiciones (solo efectivo) muestra el estado vacío en vez de simular $0', () => {
+  const src = fs.readFileSync(path.join(__dirname, '../../campo/pf-metas.js'), 'utf8');
+  assert.ok(/if \(!inp \|\| !inp\.assets \|\| !inp\.assets\.length\)/.test(src), 'Metas valida inp.assets como Monte Carlo');
+});

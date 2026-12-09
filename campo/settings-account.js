@@ -249,12 +249,12 @@
     }
     function wipeLocal() {
       /* nada de esta cuenta debe quedar en el navegador (claves campo.*, bp-* y la pestaña); solo se conservan las preferencias de tema */
-      try { Object.keys(localStorage).forEach(function (k) { if (/^(campo[.-]|bp-)/.test(k) && !/theme|tint/.test(k)) localStorage.removeItem(k); }); sessionStorage.clear(); } catch (e) { }
+      try { Object.keys(localStorage).forEach(function (k) { if (/^(campo[.-]|bp-|totp_trusted_)/.test(k) && !/theme|tint/.test(k)) localStorage.removeItem(k); }); sessionStorage.clear(); } catch (e) { }
     }
     async function run() {
       working = true; hold.querySelector('span').textContent = 'Eliminando…'; setErr(form, '');
-      /* el documento heredado de Firestore (users/{uid}) lo borra el cliente antes de perder la sesión; sin reglas o sin documento, se sigue */
-      try { if (AU.db && user()) await AU.db.collection('users').doc(user().uid).delete(); } catch (e) { }
+      /* los restos de Firestore (users/{uid} y demás) los borra el servidor dentro de DELETE /account: las reglas no dejan borrar desde el navegador,
+         y hacerlo aquí corría antes de confirmar el borrado en el backend */
       var r = await send('/account', 'DELETE');
       if (r.status === 403 && r.json && r.json.detail === 'reauth_required') {
         if (await reauth()) r = await send('/account', 'DELETE');

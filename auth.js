@@ -476,6 +476,7 @@
       const result = await firebaseAuth.signInWithPopup(provider);
       markFreshLogin();
       const user = result.user;
+      _dropForeignTwoFactorToken(user.uid);   // como el acceso con correo: el token 2FA de otra cuenta de este navegador no se manda como propio
       const isNew = result.additionalUserInfo?.isNewUser;
       let profileSynced = true;
       let consentMissing = false;

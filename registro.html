@@ -210,27 +210,6 @@
       </form>
     </div>
 
-    <!-- Estado posterior al alta: la cuenta existe, falta confirmar el correo -->
-    <div class="verify hidden" id="verifyPanel">
-      <span class="verify__mark" aria-hidden="true">
-        <svg viewBox="0 0 24 24"><path d="M3 6.5h18v11H3z"/><path d="m3 7 9 6 9-6"/></svg>
-      </span>
-      <h2>Revisa tu correo.</h2>
-      <p>
-        Mandamos un enlace de confirmación a <strong id="verifyEmail">tu@correo.com</strong>.
-        La cuenta ya existe, pero no entra hasta que lo abras.
-      </p>
-      <ul class="verify__next">
-        <li><span class="step__n">2</span><span>Abre el enlace. Vence en 24 horas; si expira puedes pedir otro.</span></li>
-        <li><span class="step__n">3</span><span>En el primer acceso la app te pide activar el autenticador. Si algún día lo pierdes, lo recuperas por correo.</span></li>
-      </ul>
-      <div class="verify__actions">
-        <a class="btn btn-primary" href="login.html">Ir a iniciar sesión</a>
-        <button class="btn btn-secondary" type="button" id="resendBtn">Reenviar el correo</button>
-      </div>
-      <p id="verifyMessage" class="form-message" aria-live="polite"></p>
-    </div>
-
     <p class="switch">¿Ya tienes cuenta? <a href="login.html" class="lnk" data-gate>Inicia sesión</a> · <a href="planes.html" class="lnk">Comparar planes</a></p>
 
     <div class="acc-foot">
@@ -286,7 +265,6 @@
 
       <div class="totp-setup-actions">
         <button id="totpSetupVerifyBtn" class="btn btn-primary" type="button" disabled>Activar 2FA y acceder al dashboard</button>
-        <button id="totpSetupSkipBtn" class="btn btn-ghost" type="button">Omitir por ahora</button>
       </div>
     </div>
   </div>

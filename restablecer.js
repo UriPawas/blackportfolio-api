@@ -79,7 +79,8 @@
     fb.confirmPasswordReset(code, pw.value).then(function () {
       pw.value = ''; pw2.value = '';
       // una sesión anterior de este navegador (con la contraseña vieja) ya no vale: que el siguiente inicio sea limpio
-      try { fb.signOut(); } catch (e2) { /* nada que cerrar */ }
+      // clearSession también borra el token 2FA y los datos locales de la cuenta anterior de este navegador; signOut solo cerraba Firebase
+      try { if (A.clearSession) A.clearSession(); else fb.signOut(); } catch (e2) { /* nada que cerrar */ }
       show('Done');
     }).catch(function (err) {
       var c = err && err.code;

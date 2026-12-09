@@ -303,7 +303,8 @@
      o.mode: 'full' (compra y vende) | 'contrib' (solo compra con el efectivo y la aportación: no genera impuestos)
      o.extra: aportación adicional en MXN · o.useCash: usar el efectivo disponible (sí) · o.minTrade: operación mínima (MXN 500) */
   function lotStep(a) { return a.ck === 'crypto' ? 1e-4 : 1; }
-  function taxRate(a) { return a.ck === 'crypto' ? A.isrCrypto : a.ck === 'debt' ? 0 : A.isr; }
+  /* FIBRAs sin ISR del 10 %: igual que la pestaña Fiscal (la venta en bolsa de CBFIs puede estar exenta para personas físicas) */
+  function taxRate(a) { return a.ck === 'crypto' ? A.isrCrypto : a.ck === 'debt' || a.ck === 'fibra' ? 0 : A.isr; }
   function rebalance(inp, target, o) {
     o = o || {};
     /* operación mínima: 500 PESOS en la moneda de la vista (en dólares ≈ 25), no 500 unidades de la base (500 dólares bloqueaban rebalanceos de 400) */
@@ -339,11 +340,11 @@
     trades.forEach(function (t, i) {
       var a = as[i]; commT += t.commission;
       if (t.amount > 0) buys += t.amount;
-      if (t.amount < 0) { sells -= t.amount; var f = -t.amount / a.mv; t.gain = -t.amount - t.commission - f * a.basis; /* la comisión (con IVA) de la venta es deducible: sin ella el ISR salía de más */ if (a.ck === 'crypto') gCr += t.gain; else if (a.ck !== 'debt') gSec += t.gain; }
+      if (t.amount < 0) { sells -= t.amount; var f = -t.amount / a.mv; t.gain = -t.amount - t.commission - f * a.basis; /* la comisión (con IVA) de la venta es deducible: sin ella el ISR salía de más */ if (a.ck === 'crypto') gCr += t.gain; else if (a.ck !== 'debt' && a.ck !== 'fibra') gSec += t.gain; }
       t.valueAfter = a.mv + t.amount;
     });
     var taxSec = Math.max(0, gSec) * A.isr, taxCr = Math.max(0, gCr) * A.isrCrypto;
-    trades.forEach(function (t) { if (t.gain > 0) t.tax = t.gain * (t.ck === 'crypto' ? A.isrCrypto : t.ck === 'debt' ? 0 : A.isr); });
+    trades.forEach(function (t) { if (t.gain > 0) t.tax = t.gain * taxRate(t); });
     var Va = 0; trades.forEach(function (t) { Va += t.valueAfter; }); var wA = trades.map(function (t) { t.wAfter = Va ? t.valueAfter / Va : 0; return t.wAfter; });
     function dist(x) { var s = 0; for (var i = 0; i < k; i++) s += Math.abs(x[i] - w[i]); return s / 2; }
     return { mode: mode, trades: trades, target: w,
@@ -911,7 +912,7 @@
       if (!(r.qty > 0)) return;
       rec.forEach(function (x) {
         if (x.ticker !== r.ticker || x.date <= from || !(x.dps > 0)) return;
-        var pk = x.ticker + '|' + x.date + '|' + x.dps; if (seenPay[pk]) return; seenPay[pk] = 1;
+        var pk = x.ticker + '|' + x.date + '|' + (+x.dps).toFixed(4); if (seenPay[pk]) return; seenPay[pk] = 1;
         var d = isoAddDays(x.date, 365); if (d <= asOf || d > to) return;
         var amt = r.qty * x.dps * rNow(r), w = x.roc ? 0 : wh(r.ticker, r.ccy);
         proj.push({ date: d, ticker: r.ticker, name: r.name, qty: r.qty, dps: x.dps, ccy: r.ccy, gross: amt, withholding: amt * w, net: amt * (1 - w), estimated: true, roc: x.roc });
@@ -930,7 +931,7 @@
     var perA = Object.keys(per).map(function (k) { var x = per[k]; x.yield = x.mv ? x.projected / x.mv : 0; x.yoc = x.cost ? x.projected / x.cost : 0; return x; }).filter(function (x) { return x.ttm || x.projected; }).sort(function (a, b) { return b.projected - a.projected; });
     var mvAll = 0, costAll = 0; L.rows.forEach(function (r) { mvAll += r.mv; costAll += r.cost; });
     return { asOf: asOf, received: rec, projected: proj, perAsset: perA, byMonth: Object.keys(bm).sort().map(function (k) { return bm[k]; }),
-      totals: { ttm: ttm, ttmNet: ttmNet, projected: pj, projectedNet: pjNet, allTime: sum(rec.map(function (r) { return r.gross; })), yield: L.value ? pj / L.value : 0, yoc: costAll ? pj / costAll : 0, payers: perA.length } };
+      totals: { ttm: ttm, ttmNet: ttmNet, projected: pj, projectedNet: pjNet, allTime: sum(rec.map(function (r) { return r.gross; })), yield: L.value > 0 ? pj / L.value : 0, yoc: costAll ? pj / costAll : 0, payers: perA.length } };
   }
 
   function irr(V0, flows, VT, M) { return Q.irr(V0, flows, VT, M); }

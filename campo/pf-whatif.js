@@ -340,7 +340,7 @@
     var detEl = $('[data-det]'), custEl = $('[data-cust]'), rowEls = {}, noteEl = $('[data-note]'), insEl = $('[data-ins]'), shown = null;
     $$('.pwi-ar', detEl).forEach(function (n) { rowEls[n.dataset.t] = n; });
     function insight(r) {
-      var loc = r.impactLocal, fx = r.fxEffect, usd = inp.assets.some(function (a) { return a.isU; });
+      var loc = r.impactLocal, fx = r.fxEffect, usd = inp.assets.some(function (a) { var c = a.lc || a.ccy; return a.isU || (c && c !== FW().b); });
       if (!usd) return 'Todo lo que tienes está en ' + FW().b + ': el tipo de cambio no mueve tu resultado.';
       if (Math.abs(fx) < 1) return 'En este escenario el ' + FW().n + ' casi no se mueve, así que el resultado viene del mercado.';
       if (Math.abs(loc) < 1) return fx > 0 ? 'El mercado casi no cambia; el ' + FW().n + ' más caro suma ' + fS(fx) + ' a tus posiciones en ' + FW().pl + '.' : 'El mercado casi no cambia; el ' + FW().n + ' más barato resta ' + fA(fx) + ' a tus posiciones en ' + FW().pl + '.';

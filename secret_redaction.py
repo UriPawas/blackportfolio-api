@@ -59,6 +59,8 @@ _PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     # Tokens de enlaces públicos y sesiones de pago que viajan en la URL (p.html?t=…, success?session_id=cs_…).
     (re.compile(r"([?&]t=)[A-Za-z0-9_\-]{16,}"), r"\1" + MASK),
     (re.compile(r"\bcs_(?:live|test)_[0-9A-Za-z]{10,}"), MASK),
+    # Enlaces de correo con el secreto en el fragmento o la query: contraseña nueva (#codigo=) y recuperación del 2FA (#recover=).
+    (re.compile(r"([#?&](?:codigo|recover)=)[A-Za-z0-9_\-]{16,}"), r"\1" + MASK),
     # Correos: son datos personales y no hacen falta para depurar.
     (re.compile(r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b"), "[correo]"),
     # …?api_key=XXXX&token=YYYY en cualquier URL.

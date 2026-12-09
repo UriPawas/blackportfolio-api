@@ -99,8 +99,9 @@
     show(els.go, state === 'confirmed' || state === 'current' || state === 'pending');
     setPrimary(els.go, state === 'confirmed' || (state === 'current' && !free));
     show(els.sub, (state === 'confirmed' || state === 'current') && !free);
-    show(els.retry, state === 'pending');
-    show(els.login, state === 'signin' || (state === 'pending' && !!o.login));
+    var loginShown = state === 'signin' || (state === 'pending' && !!o.login);
+    show(els.retry, state === 'pending' && !loginShown);   /* con «Iniciar sesión» a la vista, «Reintentar» sobra: sin sesión no puede confirmar */
+    show(els.login, loginShown);
     show(els.plans, free);
     show(els.home, state !== 'loading');
 

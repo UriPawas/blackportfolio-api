@@ -724,7 +724,7 @@ app.add_middleware(_BodyLimitMiddleware, max_bytes=_MAX_BODY_BYTES)
 # /api/logo). Solo /api/*: en local `python api.py` también sirve las páginas, que llevan su propia CSP.
 _NO_STORE_PREFIXES = (
     "/api/2fa", "/api/account", "/api/billing", "/api/admin", "/api/demo", "/api/beta",
-    "/api/ai", "/api/quant", "/api/feedback", "/api/analytics",
+    "/api/ai", "/api/quant", "/api/feedback", "/api/analytics", "/api/public",
 )
 
 @app.middleware("http")
@@ -997,7 +997,7 @@ def financials(request: Request, symbol: str):
 
         def safe_val(v, kind):
             try:
-                if v is None or (isinstance(v, float) and np.isnan(v)):
+                if v is None or (isinstance(v, float) and not math.isfinite(v)):   # NaN e ±inf
                     return None
                 if kind == "eps":
                     return round(float(v), 2)
@@ -1414,19 +1414,25 @@ def _evaluate_alerts_once() -> int:
         if not alerts:
             return 0
         symbols = sorted({a.symbol for a in alerts if a.symbol})
+        pending = [(a.id, a.symbol, a.kind, a.threshold) for a in alerts]   # datos planos: la sesión se suelta abajo
+        session.rollback()   # sin conexión del pool retenida durante las cotizaciones (HTTP)
         prices: dict[str, float] = {}
         for sym in symbols:
             p, _prev = _price_and_prev_for_ticker(sym)
             if p is not None:
                 prices[sym] = float(p)
         now = utc_now()
-        for a in alerts:
-            price = prices.get(a.symbol)
+        mails: list[tuple[str, str, str]] = []   # el correo (SMTP) sale DESPUÉS del commit, no con la transacción abierta
+        for alert_id, symbol, kind, threshold in pending:
+            price = prices.get(symbol)
             if price is None:
                 continue
-            hit = (a.kind == "price_above" and price >= a.threshold) or \
-                  (a.kind == "price_below" and price <= a.threshold)
+            hit = (kind == "price_above" and price >= threshold) or \
+                  (kind == "price_below" and price <= threshold)
             if not hit:
+                continue
+            a = session.get(UserAlert, alert_id)
+            if a is None or not a.active:   # la borraron o la apagaron mientras se cotizaba
                 continue
             arrow = "subió a" if a.kind == "price_above" else "bajó a"
             title = f"{a.symbol} {arrow} {price:,.2f}"
@@ -1441,8 +1447,10 @@ def _evaluate_alerts_once() -> int:
             triggered += 1
             owner = session.get(AppUser, a.firebase_uid)
             if owner and owner.email:
-                _send_email(owner.email, f"🔔 Alerta de precio: {title}", body)
+                mails.append((owner.email, f"🔔 Alerta de precio: {title}", body))
         session.commit()
+        for to_, subj_, body_ in mails:
+            _send_email(to_, subj_, body_)
         return triggered
     except Exception as exc:  # noqa: BLE001
         logger.error("[alerts] evaluación falló (%s).", exc_label(exc, with_message=True))
@@ -1601,24 +1609,25 @@ def _send_digests_once() -> int:
                     t = str(pos.get("ticker") or "").upper()
                     if t:
                         symbols.add(t)
-            candidates.append((user, portfolios))
+            candidates.append((user.firebase_uid, user.email, user.display_name, portfolios))   # datos planos: la sesión se suelta abajo
         if not candidates:
             return 0
+        session.rollback()   # sin conexión del pool retenida durante los precios (HTTP) y el envío de correos (SMTP)
         prices = {}
         for sym in sorted(symbols):
             try:
                 prices[sym] = _price_and_prev_for_ticker(sym)
             except Exception:
                 continue
-        for user, portfolios in candidates:
+        for uid_, email_, name_, portfolios in candidates:
             summary = _digest_summary_for_snapshot(portfolios, prices)
             if not summary:
                 continue
-            body = _digest_email_body(user.display_name, summary)
-            if not _send_email(user.email, "📊 Tu portafolio esta semana — Portify", body):
+            body = _digest_email_body(name_, summary)
+            if not _send_email(email_,"📊 Tu portafolio esta semana — Portify", body):
                 continue
             session.add(UserNotification(
-                firebase_uid=user.firebase_uid,
+                firebase_uid=uid_,
                 title="Resumen semanal enviado a tu correo",
                 body="Te mandamos el digest semanal de tu portafolio.",
                 kind=_DIGEST_KIND, read=False, created_at=now,
@@ -4123,6 +4132,7 @@ def stripe_customer_portal(
     ensure_writable_account(token)
     user = upsert_user(session, token)
     customer_id = (user.profile_data or {}).get("stripeCustomerId")
+    session.commit()   # upsert_user pudo crear la fila; el commit suelta la conexión del pool antes de hablar con Stripe
     if not customer_id:
         raise HTTPException(status_code=404, detail="No hay una suscripcion de Stripe asociada.")
     try:
@@ -4289,6 +4299,9 @@ def quant_vol_forecast(request: Request, body: QuantVolBody, token: dict = Depen
     base = str(body.base or "MXN").upper()[:3]
     if not tks:
         raise HTTPException(status_code=400, detail="Sin emisoras válidas")
+    # los pesos son fracciones del portafolio (el resto es deuda/efectivo): más de 100 % es una entrada inválida, no apalancamiento
+    if sum(ws) > 1.01:
+        raise HTTPException(status_code=400, detail="Los pesos suman más de 100 %.")
     ensure_demo_quant_universe(token, tks)
     # los pesos van SIN normalizar: el motor escala la serie por su suma (el resto del portafolio es deuda/efectivo), así que
     # 10 % de VOO y 100 % de VOO son pronósticos distintos y no pueden compartir entrada de caché (3 cifras significativas)

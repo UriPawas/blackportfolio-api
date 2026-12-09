@@ -50,7 +50,7 @@
   function clean(g, i) {
     var n = String(g && g.name != null ? g.name : '').trim().slice(0, 40), t = +g.target, y = Math.round(+g.years), m = +g.monthly, s = Math.round(+g.share);
     if (!n || !isFinite(t) || !isFinite(y) || !isFinite(m) || !isFinite(s)) return null;
-    return { id: String(g.id || 'g' + (i + 1)), name: n, target: clamp(t, 1000, 1e9), years: clamp(y, 1, 40), monthly: clamp(m, 0, 1e6), share: clamp(s, 1, 100) };
+    return { id: String(g.id || 'g' + (i + 1)), name: n, target: clamp(t, Math.min(1000, mxs(10000)), 1e9) /* mismo piso que la validación del formulario: en dólares una meta de 600 es válida y no se sube a 1,000 */, years: clamp(y, 1, 40), monthly: clamp(m, 0, 1e6), share: clamp(s, 1, 100) };
   }
   function load(id, value) {
     try {
@@ -91,7 +91,8 @@
     function destroy() { if (dead) return; dead = true; off.forEach(function (f) { try { f(); } catch (e) { } }); off = []; if (mount) mount.innerHTML = ''; }
     var api = { destroy: destroy };
     var inp = null; try { inp = CM.inputs(pf); } catch (e) { inp = null; }
-    if (!inp) { mount.innerHTML = '<div class="pmt"><div class="pmt-empty"><strong>Este portafolio aún no tiene historial</strong><p>Cuando agregues posiciones, aquí podrás fijar metas y ver qué tan probable es alcanzarlas.</p></div></div>'; return api; }
+    /* sin posiciones (cartera solo de efectivo) el motor no tiene qué simular: el efectivo salía como $0 en el mes 1 y la probabilidad de meta, 0 % */
+    if (!inp || !inp.assets || !inp.assets.length) { mount.innerHTML = '<div class="pmt"><div class="pmt-empty"><strong>Este portafolio aún no tiene historial</strong><p>Cuando agregues posiciones, aquí podrás fijar metas y ver qué tan probable es alcanzarlas.</p></div></div>'; return api; }
     var id = 'pmt' + (++uid), key = pfKey(pf), B = baseDate(T), st = load(key, inp.value), cards = {}, started = false, sheet = null, toastEl = null, toastT = 0;
     function nextGoalId() { var n = 1; st.goals.forEach(function (g) { var k = +String(g.id).replace(/\D/g, ''); if (k >= n) n = k + 1; }); return 'g' + n; }
     function when(years) { var m = B.m + Math.round(years * 12); return MES[((m % 12) + 12) % 12] + ' ' + (B.y + Math.floor(m / 12)); }

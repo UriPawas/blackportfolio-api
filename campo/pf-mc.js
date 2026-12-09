@@ -325,7 +325,9 @@
     var id = 'pmc' + (++uid);
     var TR = Mod.tier ? Mod.tier() : { regime: false, retire: false, tails: false }, BASE = BS();
     var foreign = inp.assets.some(function (a) { return (a.lc || a.ccy || BASE) !== BASE; });
-    var wd0 = Math.max(500, Math.round(inp.value * 0.04 / 12 / 500) * 500); /* regla del 4 % como punto de partida */
+    /* el deslizador y el retiro mínimo son montos pensados en PESOS: en la moneda de la vista (500 MXN ≈ 28 USD, no 500 USD, que serían 12 %/año de una cartera de 50 mil) */
+    var MSMAX = mxs(50000), MSTEP = mxs(500);
+    var wd0 = Math.max(MSTEP, Math.round(inp.value * 0.04 / 12 / MSTEP) * MSTEP); /* regla del 4 % como punto de partida */
     var P = { years: 10, monthly: mxs(5000), goal: 0, real: true, dist: TR.regime ? 'regime' : 'normal', drift: 'blend', reb: 'annual', fee: 0, tc: 0.29, tax: false, indexed: false, unc: true,
       mode: 'acc', wd: wd0, gk: false, fx: 'unhedged', infl: 'variable' };
     var YEARS = [1, 3, 5, 10, 20, 30];
@@ -344,8 +346,8 @@
       '<div class="pmc-row"><div class="pmc-hz">' + (TR.retire ? '<div class="pmc-g pmc-gmd"><span class="pmc-l" id="' + id + '-ml0">Fase</span><div class="seg pmc-seg pmc-md" role="group" aria-labelledby="' + id + '-ml0" style="--n:2;--i:0"><span class="seg-pill" aria-hidden="true"></span><button type="button" data-md="acc" aria-pressed="true">Acumular</button><button type="button" data-md="ret" aria-pressed="false">Retirar</button></div></div>' : '') +
       '<div class="pmc-g"><span class="pmc-l" id="' + id + '-hl">Horizonte, en años <em data-hc hidden></em></span><div class="seg pmc-seg" data-yseg role="group" aria-labelledby="' + id + '-hl" style="--n:6;--i:3"><span class="seg-pill" aria-hidden="true"></span>' +
       YEARS.map(function (y) { return '<button type="button" data-y="' + y + '" aria-label="' + y + (y === 1 ? ' año' : ' años') + '" aria-pressed="' + (y === P.years) + '">' + y + '</button>'; }).join('') + '</div></div>' +
-      '</div><div class="pmc-g pmc-gm"><label class="pmc-l" for="' + id + '-mn" data-ml>Aporte mensual</label><div class="pmc-sl"><input type="range" id="' + id + '-ms" min="0" max="50000" step="500" value="' + P.monthly + '" aria-label="Aporte mensual, deslizador" data-ms>' +
-      '<div class="pmc-num"><span aria-hidden="true">' + SYM() + '</span><input type="number" id="' + id + '-mn" min="0" max="1000000" step="500" inputmode="numeric" value="' + P.monthly + '" data-mn></div></div></div>' +
+      '</div><div class="pmc-g pmc-gm"><label class="pmc-l" for="' + id + '-mn" data-ml>Aporte mensual</label><div class="pmc-sl"><input type="range" id="' + id + '-ms" min="0" max="' + MSMAX + '" step="' + MSTEP + '" value="' + P.monthly + '" aria-label="Aporte mensual, deslizador" data-ms>' +
+      '<div class="pmc-num"><span aria-hidden="true">' + SYM() + '</span><input type="number" id="' + id + '-mn" min="0" max="1000000" step="' + MSTEP + '" inputmode="numeric" value="' + P.monthly + '" data-mn></div></div></div>' +
       '<div class="pmc-g pmc-gg" data-gg><label class="pmc-l" for="' + id + '-gl">Meta <em>(opcional)</em></label><div class="pmc-num pmc-numg"><span aria-hidden="true">' + SYM() + '</span><input type="number" id="' + id + '-gl" min="0" step="10000" inputmode="numeric" placeholder="Ej. 2,000,000" data-gl></div></div>' +
       '<div class="pmc-g pmc-gr"><span class="pmc-l" id="' + id + '-rl">Valores en</span><button type="button" class="pmc-sw" role="switch" aria-checked="true" aria-labelledby="' + id + '-rl ' + id + '-rt" data-real><span class="pmc-swt" aria-hidden="true"><i></i></span><span id="' + id + '-rt">Valor de hoy</span></button></div></div>' +
       (GL0.length ? '<div class="pmc-gs" data-gs><span class="pmc-l" id="' + id + '-gsl">Usar una meta guardada</span><div class="pmc-gchips" role="group" aria-labelledby="' + id + '-gsl">' +
@@ -521,7 +523,7 @@
 
     /* ---------- controles ---------- */
     var seg = $('[data-yseg]'), ms = $('[data-ms]'), mn = $('[data-mn]'), gl = $('[data-gl]'), sw = $('[data-real]');
-    function fill() { ms.style.setProperty('--pct', (clamp(P.mode === 'ret' ? P.wd : P.monthly, 0, 50000) / 50000 * 100).toFixed(2) + '%'); }
+    function fill() { ms.style.setProperty('--pct', (clamp(P.mode === 'ret' ? P.wd : P.monthly, 0, MSMAX) / MSMAX * 100).toFixed(2) + '%'); }
     fill();
     /* metas guardadas (pestaña Metas): al elegir una se cargan su monto, plazo y aporte; si luego se toca cualquier control, deja de estar marcada */
     var hc = $('[data-hc]'), gnote = $('[data-gnote]');
@@ -538,7 +540,7 @@
     function setAmt(v) { if (P.mode === 'ret') P.wd = v; else P.monthly = v; }
     function amt() { return P.mode === 'ret' ? P.wd : P.monthly; }
     on(ms, 'input', function () { clearGoal(); setAmt(+ms.value); mn.value = amt(); fill(); queue(); });
-    on(mn, 'input', function () { clearGoal(); var v = clamp(parseNum(mn.value), 0, 1000000); setAmt(v); ms.value = clamp(v, 0, 50000); fill(); queue(); });
+    on(mn, 'input', function () { clearGoal(); var v = clamp(parseNum(mn.value), 0, 1000000); setAmt(v); ms.value = clamp(v, 0, MSMAX); fill(); queue(); });
     on(mn, 'blur', function () { mn.value = amt(); });
     on(gl, 'input', function () { clearGoal(); P.goal = Math.max(0, parseNum(gl.value)); queue(); });
     $$('[data-g]').forEach(function (b) {
@@ -549,7 +551,7 @@
         /* la meta se fijó en Metas en valor de hoy o nominal: la proyección usa la misma base (si no, la probabilidad no coincidía) */
         var gr = window.CampoPfMetas && window.CampoPfMetas.realOf ? window.CampoPfMetas.realOf(pf) : null;
         if (typeof gr === 'boolean' && gr !== P.real) { P.real = gr; sw.setAttribute('aria-checked', String(P.real)); }
-        gl.value = P.goal; mn.value = P.monthly; ms.value = clamp(P.monthly, 0, 50000); fill();
+        gl.value = P.goal; mn.value = P.monthly; ms.value = clamp(P.monthly, 0, MSMAX); fill();
         if (gnote) { gnote.hidden = !(g.share < 100); gnote.textContent = g.share < 100 ? 'En Metas, esta meta usa el ' + g.share + ' % del portafolio; aquí se proyecta todo el portafolio, así que la probabilidad puede ser mayor.' : ''; }
         queue();
       });
@@ -560,7 +562,7 @@
       P.mode = md; reg = {};
       if (mdSeg) { $$('button', mdSeg).forEach(function (x) { x.setAttribute('aria-pressed', String(x.dataset.md === md)); }); mdSeg.style.setProperty('--i', md === 'ret' ? 1 : 0); }
       $('[data-ml]').textContent = md === 'ret' ? 'Retiro mensual (valor de hoy)' : 'Aporte mensual';
-      var v = md === 'ret' ? P.wd : P.monthly; mn.value = v; ms.value = clamp(v, 0, 50000); fill();
+      var v = md === 'ret' ? P.wd : P.monthly; mn.value = v; ms.value = clamp(v, 0, MSMAX); fill();
       var gg = $('[data-gg]'); if (gg) gg.hidden = md === 'ret';
       var aw = $('[data-accw]'), rw = $('[data-retw]'); if (aw) aw.hidden = md === 'ret'; if (rw) rw.hidden = md !== 'ret';
       $('[data-led]').innerHTML = items(md === 'ret' ? RET_K : ACC_K);

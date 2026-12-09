@@ -881,8 +881,11 @@
     function reveal() { foot.classList.add('in'); }
     if (reduce() || !('IntersectionObserver' in window)) reveal();
     else {
-      var io = new IntersectionObserver(function (es) { if (es.some(function (e) { return e.isIntersecting; })) { reveal(); io.disconnect(); } }, { threshold: 0.12 });
+      /* umbral 0 y red de seguridad al llegar al fondo, como en /planes: con 0.12 un pie alto o un salto directo al final no lo revelaba */
+      var io = new IntersectionObserver(function (es) { if (es.some(function (e) { return e.isIntersecting; })) { reveal(); io.disconnect(); removeEventListener('scroll', atEnd); } }, { threshold: 0 });
       io.observe(foot);
+      var atEnd = function () { if (innerHeight + scrollY >= doc.documentElement.scrollHeight - 4) { reveal(); io.disconnect(); removeEventListener('scroll', atEnd); } };
+      addEventListener('scroll', atEnd, { passive: true }); atEnd();
     }
 
     /* estado de la BMV (lun-vie 08:30-15:00 CDMX; horario regular, no considera días festivos) */
