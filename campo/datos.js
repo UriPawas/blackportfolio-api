@@ -107,6 +107,28 @@
     if (!r.ok) { var e = new Error(j && j.detail || ('HTTP ' + r.status)); e.status = r.status; e.detail = j && j.detail; throw e; }
     return j;
   }
+  /* Telemetría de producto (la lee el panel de administración). Solo viaja el NOMBRE del evento y propiedades chicas (tipo, conteo,
+     sección): nunca montos, emisoras, nombres de portafolio ni datos personales. El servidor pone uid y plan, descarta la cuenta demo
+     y las cuentas sin correo verificado. Falla en silencio: jamás bloquea ni retrasa nada. */
+  var TRACKED = /^(app_open|route_view|portfolio_created|tx_added|csv_imported|report_generated|mc_run|market_chart_view|plan_upgrade_clicked|feedback_sent)$/;
+  var trackSeen = {};
+  W.bpTrack = function (name, props) {
+    try {
+      if (!TRACKED.test(name)) return;
+      var clean = {}; Object.keys(props || {}).slice(0, 6).forEach(function (k) {
+        var v = props[k]; if (typeof v === 'number' && isFinite(v)) clean[k] = v; else if (typeof v === 'boolean') clean[k] = v; else if (typeof v === 'string') clean[k] = v.slice(0, 40);
+      });
+      var key = name + '|' + JSON.stringify(clean), now = Date.now();
+      if (trackSeen[key] && now - trackSeen[key] < 2000) return; trackSeen[key] = now;   /* rebotes del mismo gesto */
+      var u = A().firebaseAuth.currentUser; if (!u) return;
+      u.getIdToken().then(function (tok) {
+        var path = (location.hash || '').replace(/^#/, '').split(/[/?]/)[0].slice(0, 30);   /* solo la sección: nunca la emisora de #mercados/AAPL */
+        return fetch(API + '/analytics/event', { method: 'POST', keepalive: true,
+          headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + tok },
+          body: JSON.stringify({ event: name, props: clean, path: path ? '#' + path : null }) });
+      }).catch(function () { });
+    } catch (e) { }
+  };
   function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
   /* El API exige sesión en todo menos esto (lo usan la landing y p.html, que no tienen). Lo que no esté en la lista va
      CON token: ante la duda, protegido. El token solo viaja a nuestro propio API, nunca a un tercero. */
@@ -1377,6 +1399,18 @@
       });
     });
   }
+  /* Telemetría de las escrituras: solo el hecho de que ocurrieron (y el tipo de movimiento o cuántas filas), jamás los valores. */
+  [['createPortfolio', 'portfolio_created', function () { return {}; }],
+   ['addTx', 'tx_added', function (a) { var t = (a[1] || {}).t; return { type: /^(buy|sell|div|dep|wd)$/.test(t) ? t : 'other' }; }],
+   ['importTx', 'csv_imported', function (a, res) { return { rows: Math.min(5000, res.imported | 0) }; }]].forEach(function (m) {
+    var f = WRITE[m[0]]; if (typeof f !== 'function') return;
+    WRITE[m[0]] = function () {
+      var a = arguments, r = f.apply(this, a);
+      Promise.resolve(r).then(function (res) { if (res && !res.error) W.bpTrack(m[1], m[2](a, res)); }).catch(function () { });
+      return r;
+    };
+  });
+
   W.CampoDatos = {
     ready: load().then(function (ok) {
       if (!ok) return new Promise(function () { }); /* redirigiendo al login: no cargues nada */

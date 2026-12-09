@@ -1425,6 +1425,7 @@
   /* ================= cargar un símbolo ================= */
   function loadSymbol() {
     var sym = st.sym, tok = ++rt.tok; rt.loaded = true; ++rt.ptok;
+    try { if (win.bpTrack) win.bpTrack('market_chart_view', {}); } catch (e) { } /* telemetría: el hecho, no la emisora */
     try { doc.dispatchEvent(new CustomEvent('campo:mk-symbol', { detail: { sym: sym } })); } catch (e) { } /* fundamentales y estacionalidad (mercados-fund.js) y analistas (mercados-analistas.js) */
     pushRecent(sym); save();
     st.cmp = st.cmp.filter(function (c) { return c.s !== sym; });

@@ -268,6 +268,20 @@
   }).observe(doc.body, { childList: true, subtree: true });
   hardenTree(doc.body);
 
+  /* ================= telemetría de producto (bpTrack lo define campo/datos.js; sin montos ni datos personales) ================= */
+  var bt = function (n, p) { try { if (window.bpTrack) window.bpTrack(n, p); } catch (e) { } };
+  var lastRoute = '';
+  function trackRoute() {
+    var seg = (location.hash || '').replace(/^#/, '').split(/[/?]/)[0] || 'inicio';
+    if (seg !== lastRoute) { lastRoute = seg; bt('route_view', { route: seg.slice(0, 24) }); }
+  }
+  bt('app_open', { app: 'campo' });
+  window.addEventListener('hashchange', trackRoute); window.addEventListener('popstate', trackRoute); trackRoute();
+  doc.addEventListener('click', function (e) {
+    var b = e.target.closest && e.target.closest('[data-act="billBuy"]');   /* «Contratar» de Ajustes → Plan y facturación */
+    if (b) bt('plan_upgrade_clicked', { plan: String(b.dataset.plan || '').slice(0, 24), from: lastRoute });
+  }, true);
+
   window.__campo = {
     go: function () { /* la app ya es la vista; landing y acceso son páginas aparte */ },
     setTheme: setTheme, repaints: repaints, toast: toast, ccySeg: ccySeg, reveal: reveal

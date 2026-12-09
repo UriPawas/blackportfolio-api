@@ -508,6 +508,7 @@
     /* el motor corre en un Worker (CampoModel.mcAsync): primero 1 000 trayectorias y luego todas las del plan; la vista previa es un
        subconjunto exacto de la corrida completa, así que el abanico solo se afina. La primera vista sale aquí mismo con 600. */
     function run(anim, first) {
+      if (first) { try { if (window.bpTrack) window.bpTrack('mc_run', { first: true }); } catch (e) { } } /* telemetría: una por apertura de la vista, no por cada ajuste de control */
       if (first) { try { var r0 = Mod.mc(inp, Object.assign(opts(), { n: 600 })); r0._pv = true; show(r0, false, true); } catch (e) { return; } }
       try { Mod.mcAsync(inp, opts(), ch, function (r, pv) { if (dead) return; r._pv = pv; show(r, true, false); }); } catch (e) { }
     }
