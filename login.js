@@ -243,6 +243,22 @@ function askGoogleConsent() {
 googleLoginBtn.addEventListener("click", async () => {
   const span = googleLoginBtn.querySelector("span");
   const original = span.textContent;
+  try {
+    await runGoogleLogin(span, original);
+  } catch (e) {
+    // Una excepción en cualquier paso dejaba la pantalla con el último aviso y sin ningún error (promesa rechazada sin capturar).
+    console.error("[login] Google:", e);
+    _loginFlowActive = false;
+    googleLoginBtn.classList.remove("is-loading");
+    googleLoginBtn.disabled = false;
+    span.textContent = original;
+    const motivo = e && (e.code || e.message);
+    showLoginMessage(`No pudimos completar el acceso${motivo ? ` (${motivo})` : ""}. Inténtalo de nuevo.`, "error");
+  }
+});
+
+// El click llama a esta función en el mismo turno: la ventana de Google se abre dentro del gesto del usuario (sin awaits antes).
+async function runGoogleLogin(span, original) {
   googleLoginBtn.classList.add("is-loading");
   googleLoginBtn.disabled = true;
   span.textContent = "Abriendo Google…";
@@ -269,6 +285,7 @@ googleLoginBtn.addEventListener("click", async () => {
   // nueva): si el primer intento se canceló y la cuenta sobrevivió en Firebase, el segundo ya no es «nuevo».
   let consent = null;
   if (result.isNew || result.consentMissing) {
+    showLoginMessage("Necesitamos tu consentimiento para continuar: revisa la ventana «Antes de continuar».", "info");
     consent = await askGoogleConsent();
     if (!consent) {
       _loginFlowActive = false;
@@ -286,6 +303,7 @@ googleLoginBtn.addEventListener("click", async () => {
   // Va ANTES de escribir el perfil: con la beta cerrada, el canje es lo que mete el correo en la allowlist.
   const betaRedeemed = await redeemLoginBetaCode();
   if (consent) {
+    showLoginMessage("Guardando tu consentimiento…", "info");
     try {
       // Cuenta nueva: su perfil diferido (nombre, plan pedido) se escribe junto con el consentimiento.
       if (result.isNew) await window.BlackPortfolioAuth.completeGoogleSignup(consent);
@@ -311,12 +329,13 @@ googleLoginBtn.addEventListener("click", async () => {
     return;
   }
   if (needsPlanSelection) {
+    showLoginMessage("Elige tu plan para continuar…", "info");
     const choice = await window.BlackPortfolioPlanPicker.run();
     if (choice && choice.paid) return; // redirigiendo a Stripe
   }
 
   await handlePostAuth(result.user);
-});
+}
 
 // ── Probar la demo: la cuenta demo no usa contraseña (entra con un token del servidor), así que un clic basta ──
 document.getElementById("demoBtn")?.addEventListener("click", () => {

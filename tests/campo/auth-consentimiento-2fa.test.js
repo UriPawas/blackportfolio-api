@@ -375,5 +375,8 @@ test('registro.html trae los botones del diálogo y login.js espera el consentim
   // el acceso con Google anuncia cada paso en pantalla y el de 2FA también
   assert.match(login, /authenticateWithGoogle\(\{\s*deferProfile: true,\s*onStatus: \(text\) => showLoginMessage\(text, "info"\)/);
   assert.match(login, /Completa el acceso en la ventana de Google/);
+  // y una excepción en cualquier paso ya no deja la pantalla muda: el manejador del botón la captura y la muestra
+  assert.match(login, /try \{\s*await runGoogleLogin\(span, original\);\s*\} catch \(e\) \{[\s\S]*?No pudimos completar el acceso/);
+  assert.match(login, /Necesitamos tu consentimiento para continuar/);
   assert.match(login, /Comprobando tu verificación en dos pasos/);
 });
