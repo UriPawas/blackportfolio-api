@@ -28,6 +28,9 @@ os.environ.setdefault("STRIPE_WEBHOOK_SECRET", "whsec_test_dummy_secret")
 # Por defecto la beta corre ABIERTA en las pruebas; el test del gate la cierra
 # explícitamente vía monkeypatch (persistence.BETA_CLOSED).
 os.environ.setdefault("BETA_CLOSED", "0")
+# Panel de administración: las pruebas anteriores al CRM usan un admin sin 2FA. Esta bandera (ignorada en Railway) relaja el
+# 2FA obligatorio y el Step-Up; tests/test_admin_crm.py la apaga para probar el cierre real.
+os.environ.setdefault("ADMIN_2FA_OPTIONAL", "1")
 # La semilla de la cuenta demo no sale a Yahoo en las pruebas: usa sus precios de respaldo.
 os.environ.setdefault("DEMO_SEED_FETCH", "0")
 os.environ.setdefault("ANALYTICS_PURGE", "0")  # la purga diaria de analitica corre en un hilo: en pruebas, no

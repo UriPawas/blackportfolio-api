@@ -53,13 +53,10 @@ service cloud.firestore {
     // PostgreSQL (/api/account/profile), que ignora todo lo que no esté en su lista blanca.
     match /users/{userId} {
 
-      // Lectura: solo el propio usuario, o un administrador. El administrador se reconoce por el custom
-      // claim `admin: true`, que SOLO puede poner el servidor (Admin SDK, scripts/grant_admin_claim.py) y
-      // viaja firmado en el ID token. Antes aquí estaba escrito el correo personal del dueño: en un
-      // repositorio público, y sin forma de cambiarlo sin editar y volver a publicar las reglas.
-      allow read: if request.auth != null
-        && (request.auth.uid == userId
-            || request.auth.token.get('admin', false) == true);
+      // Lectura: SOLO el propio usuario. Los administradores ya NO leen este documento: el panel de administración
+      // (admin.html) trabaja contra /api/admin/* (PostgreSQL, 2FA obligatorio, bitácora) y nunca toca Firestore;
+      // el permiso `admin` de aquí era una puerta lateral que se saltaba esos controles.
+      allow read: if request.auth != null && request.auth.uid == userId;
 
       // Sin creación ni borrado desde el cliente.
       allow create, delete: if false;
