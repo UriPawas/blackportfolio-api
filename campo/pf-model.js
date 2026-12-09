@@ -59,9 +59,9 @@
   function bondTerm(t) { var u = String(t || '').toUpperCase(); return BOND_L.test(u) ? 'long' : BOND_S.test(u) ? 'short' : BOND_I.test(u) ? 'int' : null; }
   /* tasa libre de riesgo e inflación de la MONEDA BASE de la vista (producción: cada portafolio en su moneda): la misma tabla de Desempeño */
   function syncBase() { var r = T.rates ? T.rates(T.base || 'MXN') : null; A.rf = r ? r.rf : 0.062; A.infl = r ? r.infl : 0.03; A.rfName = r ? r.rfName : ''; A.inflName = r ? r.inflName : ''; A.rfLive = !!(r && r.rfLive); A.inflLive = !!(r && r.inflLive); }
-  function clsKey(t, ccy) {
+  function clsKey(t, ccy, cls) {
     if (bondTerm(t)) return 'bond';
-    var c = C.clsOf ? C.clsOf(t) : '';
+    var c = C.clsOf ? C.clsOf(t) : ''; if ((!c || c === 'Otros') && cls) c = cls;   /* cls: la del movimiento, para lo ya vendido (fuera del catálogo) */
     if (/Cripto/.test(c)) return 'crypto'; if (/Deuda/.test(c)) return 'debt'; if (/FIBRA/i.test(c)) return 'fibra';
     if (/MX/.test(c)) return 'eq-mx'; if (/EE\. UU\./.test(c)) return 'eq-us'; return ccy === 'USD' ? 'eq-us' : 'eq-mx';
   }
@@ -893,14 +893,16 @@
     /* retención por tipo de activo (A.divWh, editable en Ajustes): FIBRAs, emisoras de la BMV, EE. UU. y otros países, por la moneda
        REAL de la emisora (lc: un dividendo de SAP llega en pesos, pero es alemán) */
     var lcOf = {}; L.rows.forEach(function (r) { lcOf[r.ticker] = r.lc || r.ccy; });
-    function wh(tk, ccy) {
-      var t = A.divWh, c = lcOf[tk] || ccy || 'MXN', ck = clsKey(tk, c);
+    function wh(tk, ccy, cls) {
+      var t = A.divWh, c = lcOf[tk] || ccy || 'MXN', ck = clsKey(tk, c, cls);
       if (ck === 'fibra') return t.fibra; if (ck === 'crypto') return 0;
+      /* EUR, GBP… (SAP.DE, AZN.L): otro país, aunque el catálogo los clasifique «Acción EE. UU.» por no ser mexicanos */
+      if (c !== 'USD' && c !== 'MXN') return t.intl;
       if (c === 'USD' || ck === 'eq-us' || ck === 'bond') return t.us;
       return c === 'MXN' ? t.mx : t.intl;
     }
     /* e.roc: la emisora está marcada como reembolso de capital (datos.js, P.capitalReturn): no retiene ISR */
-    var rec = L.events.filter(function (e) { return e.t === 'div'; }).map(function (e) { var w = e.roc ? 0 : e.mxn * wh(e.tk, e.ccy); return { date: e.date, ticker: e.tk, name: e.name, qty: e.qty, dps: e.px, ccy: e.ccy, lc: lcOf[e.tk] || e.ccy, fx: e.fx, gross: e.mxn, withholding: w, net: e.mxn - w, roc: !!e.roc }; });
+    var rec = L.events.filter(function (e) { return e.t === 'div'; }).map(function (e) { var w = e.roc ? 0 : e.mxn * wh(e.tk, e.lc || e.ccy, e.cls); return { date: e.date, ticker: e.tk, name: e.name, cls: e.cls, qty: e.qty, dps: e.px, ccy: e.ccy, lc: lcOf[e.tk] || e.lc || e.ccy, fx: e.fx, gross: e.mxn, withholding: w, net: e.mxn - w, roc: !!e.roc }; });
     var last = {}; rec.forEach(function (r) { if (!last[r.ticker] || r.date > last[r.ticker]) last[r.ticker] = r.date; });
     var proj = [], per = {};
     /* producción: sin tabla de dividendos fija. Se repite, un año después, cada pago que recibiste en los últimos 12 meses

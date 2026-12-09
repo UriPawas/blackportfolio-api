@@ -38,12 +38,12 @@ test('TIR real del Monte Carlo: con "valor de hoy" apagado también se descuenta
 });
 
 /* ───────── Fiscal: arrastre de pérdidas y dividendos por moneda local ───────── */
-function fiscal(eventos, recibidos) {
+function fiscal(eventos, recibidos, clsOf) {
   const T = { dates: ['2024-01-02', '2025-12-31', '2026-12-05'], base: 'MXN' };
-  const R = { calc: { clsOf: tk => /WALMEX/.test(tk) ? 'Acciones México' : /SAP/.test(tk) ? 'Acciones Europa' : 'Acciones EE. UU.' } };
+  const R = { calc: { clsOf: clsOf || (tk => /WALMEX/.test(tk) ? 'Acciones México' : /SAP/.test(tk) ? 'Acciones Europa' : 'Acciones EE. UU.') } };
   const M = { ledger: () => ({ events: eventos, rows: [] }), dividends: () => ({ received: recibidos || [] }) };
   const win = { PORTIFY_DEMO: { fmt: {} }, CampoModel: M, CampoTracker: T, CampoPfResumen: R,
-    CAMPO_REAL: { api: () => Promise.resolve({ freq: 'M', label: 'INPC', points: [['2025-11-15', 100], ['2026-11-15', 104]] }) } };
+    CAMPO_REAL: { api: () => Promise.resolve({ freq: 'M', label: 'INPC', points: [['2025-11-15', 99], ['2025-12-15', 100], ['2026-11-15', 107], ['2026-12-15', 104]] }) } };
   cargarArchivo('pf-fiscal.js', win);
   return win.CampoPfFiscal.calc;
 }
@@ -155,4 +155,45 @@ test('informes: el efecto cambiario sale de CAMPO_REAL.attribute (como Resumen),
 test('metas: una cartera sin posiciones (solo efectivo) muestra el estado vacío en vez de simular $0', () => {
   const src = fs.readFileSync(path.join(__dirname, '../../campo/pf-metas.js'), 'utf8');
   assert.ok(/if \(!inp \|\| !inp\.assets \|\| !inp\.assets\.length\)/.test(src), 'Metas valida inp.assets como Monte Carlo');
+});
+
+test('fiscal: la pérdida se actualiza de DICIEMBRE a DICIEMBRE (antes noviembre a noviembre)', async () => {
+  const c = fiscal(PERDIDA_2025_GANANCIA_2026);
+  await c.loadInpc();
+  const f = c.compute('pf', '2026');
+  assert.ok(Math.abs(f.tot.carry - 52000) < 1, 'dic 100 → dic 104 = 1.04; con noviembre (99 → 107) saldría 54,040: ' + f.tot.carry);
+});
+
+test('fiscal: una pérdida del año 10 ya vencida no se reporta «por amortizar» (< 10, no <= 10)', () => {
+  const perdida = a => [ev('buy', 'AAA', a + '-01-05', 100, 100000), ev('sell', 'AAA', a + '-06-01', 100, 50000)];
+  const vencida = fiscal(perdida('2016')).compute('pf', '2026');
+  assert.equal(Math.round(vencida.tot.carryLeft), 0);              /* se pudo usar hasta 2026; para 2027 ya no existe */
+  const viva = fiscal(perdida('2017')).compute('pf', '2026');
+  assert.equal(Math.round(viva.tot.carryLeft), 50000);             /* todavía sirve en 2027 */
+});
+
+test('fiscal: una cripto vendida hace más de un año (fuera del catálogo) NO baja el ISR de las acciones', () => {
+  const otros = tk => (/BTC/.test(tk) ? 'Otros' : 'Acciones EE. UU.');      /* el catálogo ya no conoce a BTC-USD */
+  const btc = { ...ev('buy', 'BTC-USD', '2024-03-01', 1, 100000), cls: 'Cripto' };
+  const btcVenta = { ...ev('sell', 'BTC-USD', '2025-02-01', 1, 40000), cls: 'Cripto' };      /* pérdida de 60,000 en cripto */
+  const c = fiscal([btc, btcVenta, ev('buy', 'AAA', '2026-01-10', 100, 100000), ev('sell', 'AAA', '2026-09-01', 100, 160000)], [], otros);
+  const f = c.compute('pf', '2026');
+  assert.equal(Math.round(f.tot.carry), 0);                        /* antes: −60,000 de «bolsa» se restaban de la ganancia de AAA */
+  assert.equal(Math.round(f.tot.tax), 6000);
+});
+
+test('dividendos: SAP en EUR retiene como «otros países» y una FIBRA vendida hace años conserva su 30 % (clase y moneda viajan en el movimiento)', () => {
+  const fechas = []; for (let i = 0; i < 252; i++) fechas.push(new Date(Date.UTC(2026, 0, 1 + i)).toISOString().slice(0, 10));
+  const T = { base: 'MXN', dates: fechas, fx: { usdmxn: 18, series: new Array(252).fill(18) }, rate: () => 1, rates: () => ({ rf: 0.07, infl: 0.04 }), get: () => ({ id: 'pf' }) };
+  const clsOf = tk => (/WALMEX/.test(tk) ? 'Acción MX' : 'Otros');            /* SAP y la FIBRA vendida ya no están en el catálogo */
+  const events = [
+    { t: 'div', tk: 'SAP.DE', date: '2026-05-10', mxn: 1000, ccy: 'MXN', lc: 'EUR', cls: 'Acción EE. UU.', qty: 1, px: 1000, fx: 1 },
+    { t: 'div', tk: 'FUNO11.MX', date: '2024-05-10', mxn: 1000, ccy: 'MXN', lc: 'MXN', cls: 'FIBRA', qty: 1, px: 1000, fx: 1 },
+    { t: 'div', tk: 'WALMEX.MX', date: '2026-05-11', mxn: 1000, ccy: 'MXN', lc: 'MXN', cls: 'Acción MX', qty: 1, px: 1000, fx: 1 }];
+  const win = { PORTIFY_DEMO: { fmt: {} }, CampoTracker: T, CampoPfResumen: { calc: { clsOf, buildLedger: () => ({ events, rows: [], value: 0 }) } }, CampoQuant: {}, addEventListener() { }, CAMPO_REAL: { demo: true } };
+  try { cargarArchivo('pf-model.js', win); } catch (e) { assert.fail('no cargó pf-model.js: ' + e.message); }
+  const r = win.CampoModel.dividends('pf').received, por = tk => r.find(x => x.ticker === tk);
+  assert.equal(Math.round(por('SAP.DE').withholding), 200);      /* intl 20 %: antes 20 % «EE. UU.» abierta / 10 % «México» vendida */
+  assert.equal(Math.round(por('FUNO11.MX').withholding), 300);   /* FIBRA 30 % aunque ya no esté en el catálogo */
+  assert.equal(Math.round(por('WALMEX.MX').withholding), 100);
 });

@@ -39,7 +39,9 @@
   function factor(d1, d2) { if (!INPC || !d1 || !d2 || d2 <= d1) return 1; var a = inpcOf(prevMonth(d2.slice(0, 7))), b = inpcOf(prevMonth(d1.slice(0, 7))); return a > 0 && b > 0 ? Math.max(1, a / b) : 1; }
 
   /* ============================== cálculo ============================== */
-  function regime(tk) { var c = C.clsOf ? C.clsOf(tk) : ''; return /Cripto/.test(c) ? 'cripto' : /Deuda/.test(c) ? 'deuda' : /FIBRA/i.test(c) ? 'fibra' : 'bolsa'; }
+  /* cls: la clase que el libro guardó en el movimiento. T.catalog solo trae lo que se tuvo en el último año: una cripto o FIBRA vendida antes
+     caía a «Otros» y se contaba como bolsa (su pérdida bajaba el ISR de las acciones). */
+  function regime(tk, cls) { var c = C.clsOf ? C.clsOf(tk) : ''; if ((!c || c === 'Otros') && cls) c = cls; return /Cripto/.test(c) ? 'cripto' : /Deuda/.test(c) ? 'deuda' : /FIBRA/i.test(c) ? 'fibra' : 'bolsa'; }
   function idxOf(iso) { var lo = 0, hi = LAST, k = -1; while (lo <= hi) { var m = (lo + hi) >> 1; if (T.dates[m] <= iso) { k = m; lo = m + 1; } else hi = m - 1; } return k; }
   /* el libro está en la moneda de la vista: a pesos con el tipo de cambio de la fecha de cada movimiento */
   function toMxn(v, idx, iso) { var B = T.base || 'MXN'; if (B === 'MXN' || !RL || !RL.mxnAt) return v; return v * RL.mxnAt(B, idx, iso); }
@@ -49,7 +51,9 @@
      lo que queda por amortizar. */
   function carryLosses(prev, year, net) {
     var pools = [];
-    function dec(y) { return y + '-12-31'; }
+    /* factor() toma el INPC del mes ANTERIOR a cada fecha: con el 31 de diciembre usaba noviembre (nov→nov). Se le pasa el 1.º de enero
+       siguiente para que sea el de DICIEMBRE de cada año (dic→dic). */
+    function dec(y) { return (+y + 1) + '-01-01'; }
     function take(y, room) {
       var used = 0;
       pools.forEach(function (p) {
@@ -61,7 +65,8 @@
     }
     Object.keys(prev).sort().forEach(function (y) { if (prev[y] < 0) pools.push({ y: +y, left: -prev[y] }); else take(y, prev[y]); });
     var used = net > 0 ? take(year, net) : 0, left = 0;
-    pools.forEach(function (p) { if (+year - p.y <= 10) left += p.left * factor(dec(p.y), dec(year)); });
+    /* lo que queda por amortizar son los años SIGUIENTES: una pérdida de 2016 se aplica hasta 2026 y, ya declarado 2026, vence (< 10, no <= 10) */
+    pools.forEach(function (p) { if (+year - p.y < 10) left += p.left * factor(dec(p.y), dec(year)); });
     return { used: used, left: left };
   }
   function compute(pf, year) {
@@ -70,7 +75,7 @@
       .sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : (a.seq || 0) - (b.seq || 0); });
     var st = {}, sales = [], prev = {};
     ev.forEach(function (e) {
-      var s = st[e.tk] || (st[e.tk] = { tk: e.tk, name: e.name || e.tk, q: 0, avg: 0, d: null, reg: regime(e.tk) }), amt = toMxn(e.mxn, e.idx, e.date);
+      var s = st[e.tk] || (st[e.tk] = { tk: e.tk, name: e.name || e.tk, q: 0, avg: 0, d: null, reg: regime(e.tk, e.cls) }), amt = toMxn(e.mxn, e.idx, e.date);
       if (e.t === 'buy') {
         if (s.q > 1e-9 && s.d) s.avg *= factor(s.d, e.date);
         s.avg = (s.q * s.avg + amt) / (s.q + e.qty); s.q += e.qty; s.d = e.date;
@@ -90,8 +95,8 @@
     var dv = M.dividends(pf), divs = { mx: 0, ext: 0, fibra: 0, wh: 0, n: 0 };
     (dv && dv.received || []).forEach(function (r) {
       if (!r.date || r.date.slice(0, 4) !== year) return;
-      var ix = idxOf(r.date), g = toMxn(r.gross, ix, r.date), w = toMxn(r.withholding, ix, r.date), reg = regime(r.ticker);
-      divs.n++; divs.wh += w; if (reg === 'fibra') divs.fibra += g; else if ((r.lc || r.ccy) === 'MXN' && !/EE\. UU\./.test(C.clsOf ? C.clsOf(r.ticker) : '')) divs.mx += g; else divs.ext += g;
+      var ix = idxOf(r.date), g = toMxn(r.gross, ix, r.date), w = toMxn(r.withholding, ix, r.date), reg = regime(r.ticker, r.cls);
+      divs.n++; divs.wh += w; if (reg === 'fibra') divs.fibra += g; else if ((r.lc || r.ccy) === 'MXN' && !/EE\. UU\./.test(C.clsOf && C.clsOf(r.ticker) !== 'Otros' ? C.clsOf(r.ticker) : (r.cls || ''))) divs.mx += g; else divs.ext += g;
     });
     /* pérdidas latentes de bolsa (al día de hoy, con el costo actualizado a hoy) */
     var today = T.dates[LAST], fxNow = toMxn(1, LAST, today), tlh = [], room = tot.taxable;

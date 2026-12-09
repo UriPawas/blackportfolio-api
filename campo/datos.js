@@ -303,7 +303,9 @@
       order.push(tk); return h;
     }
     var curUid = null; /* id de la transacción que se está repitiendo: la pestaña Transacciones lo usa para editarla o borrarla */
-    function add(e) { e.seq = seq++; e.pf = P.id; e.real = true; if (curUid && !e.auto) e.uid = curUid; ev.push(e); return e; }
+    /* cls: la clase del activo al momento de armar el libro; lc: su moneda REAL. T.catalog solo conoce lo que se tuvo en el último año, y lo vendido
+       antes perdía su clasificación (cripto y FIBRAs contadas como bolsa) y la moneda de sus dividendos (SAP en EUR caía como «México»). */
+    function add(e) { if (e.tk && e.cls == null) { var pth = ctx.paths && ctx.paths[e.tk]; e.cls = pth && pth.cls ? pth.cls : clsOf(e.tk, null, e.lc || e.ccy); } e.seq = seq++; e.pf = P.id; e.real = true; if (curUid && !e.auto) e.uid = curUid; ev.push(e); return e; }
 
     /* 1) transacciones válidas, en orden de fecha (las guardadas van de la más nueva a la más vieja) */
     var TY = { COMPRA: 'buy', VENTA: 'sell', DIVIDENDO: 'div', DEPOSITO: 'dep', RETIRO: 'wd' };
@@ -364,7 +366,7 @@
       } else if (typ === 'div') {
         var amtL = fin(t.net) && t.net > 0 ? t.net : gross, dPf = fin(t.cashApplied) && t.cashApplied > 0 ? t.cashApplied : amtL * fxL / fxP;
         if (!(dPf > 0)) return; cash += dPf;
-        add({ t: 'div', idx: idx, date: o.d, mxn: r2(dPf * fxP), cpf: dPf, tk: tk, name: h.name, qty: q, px: pxD, ccy: h.ccy, fx: fxD, note: 'Dividendo ' + tk, roc: isRoc(P, tk) });
+        add({ t: 'div', idx: idx, date: o.d, mxn: r2(dPf * fxP), cpf: dPf, tk: tk, name: h.name, qty: q, px: pxD, ccy: h.ccy, fx: fxD, lc: lc, note: 'Dividendo ' + tk, roc: isRoc(P, tk) });
       }
     });
 
