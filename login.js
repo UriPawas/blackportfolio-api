@@ -281,10 +281,10 @@ async function runGoogleLogin(span, original) {
     return;
   }
 
-  // Se pide el consentimiento a toda cuenta SIN consentimiento registrado en el servidor (no solo a la que Firebase marca como
-  // nueva): si el primer intento se canceló y la cuenta sobrevivió en Firebase, el segundo ya no es «nuevo».
+  // El consentimiento se pide SOLO a una cuenta que se crea en este momento con Google (no pasó por el formulario de registro).
+  // A una cuenta que ya existe no se le pide nada: entra directo (antes la casilla bloqueaba el acceso a usuarios existentes).
   let consent = null;
-  if (result.isNew || result.consentMissing) {
+  if (result.isNew) {
     showLoginMessage("Necesitamos tu consentimiento para continuar: revisa la ventana «Antes de continuar».", "info");
     consent = await askGoogleConsent();
     if (!consent) {

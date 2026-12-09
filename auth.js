@@ -1,13 +1,9 @@
 (function attachBlackPortfolioAuth() {
-  // authDomain de PRIMERA PARTE en portify.lat. Hosting ya sirve /__/auth/handler y /__/auth/iframe en el dominio propio. Con
-  // portify-6467f.firebaseapp.com (otro sitio) los navegadores que aíslan el almacenamiento de terceros (Brave con Shields, Safari,
-  // Firefox) dejan colgado el popup de Google: se elige la cuenta, la ventana se cierra y la página no avanza ni dice nada.
-  // REQUIERE https://portify.lat/__/auth/handler como URI de redireccionamiento autorizado en el cliente OAuth web de Google Cloud
-  // (APIs y servicios → Credenciales). En localhost y en los canales de vista previa se queda el dominio de Firebase.
-  const AUTH_DOMAIN = /(^|\.)portify\.lat$/.test(location.hostname) ? "portify.lat" : "portify-6467f.firebaseapp.com";
+  // authDomain: el de Firebase, como funcionó siempre. Probar portify.lat (9-dic-2026) dio «redirect_uri_mismatch» intermitente
+  // mientras Google propagaba la URI nueva del cliente OAuth: no se vuelve a tocar sin probarlo antes en un canal de vista previa.
   const FIREBASE_CONFIG = {
     apiKey: "AIzaSyC4MLLdR6N_8Kt9kpKylpVhtACmCH7yqXw",
-    authDomain: AUTH_DOMAIN,
+    authDomain: "portify-6467f.firebaseapp.com",
     projectId: "portify-6467f",
     storageBucket: "portify-6467f.firebasestorage.app",
     messagingSenderId: "875656821131",
@@ -25,12 +21,18 @@
   // Fraud Defense (reCAPTCHA Enterprise): la clave de sitio es PÚBLICA por diseño (dominios portify.lat y los de Firebase).
   // reCAPTCHA v3 clásico está obsoleto y pedía pegar una clave secreta. Pendiente, a propósito: "Aplicar" en
   // Authentication y Firestore (rompería la app móvil, que no está registrada) tras mirar las métricas de peticiones
-  // verificadas. Debe activarse ANTES de usar firebase.auth()/firestore(). No se activa en localhost (haría falta un
-  // token de depuración).
+  // verificadas. No se activa en localhost (haría falta un token de depuración).
+  //
+  // SE ACTIVA SOLO CUANDO HACE FALTA (la sesión demo, que el servidor exige con App Check), NUNCA al cargar la página. Activado al
+  // cargar, el SDK de Auth espera un token de reCAPTCHA ANTES de cada petición de inicio de sesión: en un navegador que frena
+  // reCAPTCHA (Brave con Shields) Google confirmaba la cuenta y la página se quedaba esperando para siempre (9-dic-2026).
   const APPCHECK_SITE_KEY = "6LeoI0MuAAAAAOaDDPQ4YRROzWissWp_GV5-GwR6";
+  const APPCHECK_TIMEOUT_MS = 8000;
   let appCheck = null;
-  if (APPCHECK_SITE_KEY && typeof firebase.appCheck === "function" && firebase.appCheck.ReCaptchaEnterpriseProvider
-      && !/^(127\.0\.0\.1|localhost)$/.test(location.hostname)) {
+  function _activateAppCheck() {
+    if (appCheck) return appCheck;
+    if (!(APPCHECK_SITE_KEY && typeof firebase.appCheck === "function" && firebase.appCheck.ReCaptchaEnterpriseProvider
+        && !/^(127\.0\.0\.1|localhost)$/.test(location.hostname))) return null;
     try {
       appCheck = firebase.appCheck();
       appCheck.activate(new firebase.appCheck.ReCaptchaEnterpriseProvider(APPCHECK_SITE_KEY), true);   // true = renovar el token solo
@@ -38,12 +40,14 @@
       appCheck = null;
       console.warn("App Check no se pudo activar:", err);
     }
+    return appCheck;
   }
-  // Cabecera para NUESTRA API (el SDK ya adjunta el token a las peticiones de Firebase por su cuenta).
+  // Cabecera para NUESTRA API. Con tope de tiempo: si reCAPTCHA no responde, se sigue sin token (el servidor decide) en vez de colgar.
   async function appCheckHeaders() {
-    if (!appCheck) return {};
+    const ac = _activateAppCheck();
+    if (!ac) return {};
     try {
-      const r = await appCheck.getToken();
+      const r = await Promise.race([ac.getToken(), new Promise((res) => setTimeout(() => res(null), APPCHECK_TIMEOUT_MS))]);
       return r && r.token ? { "X-Firebase-AppCheck": r.token } : {};
     } catch { return {}; }
   }
@@ -513,20 +517,13 @@
         try { localStorage.setItem(EXTRA_KEY + user.uid, JSON.stringify(googleUserData)); } catch {}
         if (!opts.deferProfile) await _2faApi("/account/profile", "PATCH", googleUserData);
       } else {
+        // Una cuenta que YA existe entra directo: no se le vuelve a pedir el consentimiento al iniciar sesión (lo dio al registrarse).
+        // Pedirlo aquí bloqueaba el acceso con una casilla a quien ya era usuario, incluido el administrador (9-dic-2026).
         profileSynced = await syncFromFirestore(user.uid);
-        // El servidor es quien dice si hay consentimiento registrado: `isNewUser` solo vale para el PRIMER intento. Si esa vez se
-        // canceló el aviso y la cuenta de Firebase sobrevivió, el segundo ya no es «nuevo» y se saltaba el consentimiento para siempre.
-        // GET /account/consent lo responde aunque la beta esté cerrada (el perfil, en cambio, da 403 beta_closed y `profileSynced` queda
-        // en false: con solo el perfil, quien no había consentido y no estaba en la allowlist nunca volvía a ver el aviso).
-        say("Comprobando tu consentimiento…");
-        const c = await _2faApi("/account/consent", "GET");
-        consentMissing = c._status === 200 && typeof c.accepted === "boolean"
-          ? !c.accepted
-          : profileSynced && !getExtra(user.uid).consentAcceptedAt;
       }
-      // writeLastSeen es un PATCH del perfil: crea la fila del usuario en Postgres. Con una cuenta nueva de perfil diferido, o una
-      // que aún no consintió, eso guardaba nombre y correo de alguien que todavía no aceptó el aviso de privacidad.
-      if (!(isNew && opts.deferProfile) && !consentMissing) writeLastSeen(user.uid);
+      // writeLastSeen es un PATCH del perfil: crea la fila del usuario en Postgres. Con una cuenta nueva de perfil diferido eso
+      // guardaba nombre y correo de alguien que todavía no aceptó el aviso de privacidad.
+      if (!(isNew && opts.deferProfile)) writeLastSeen(user.uid);
       return { ok: true, user: buildSession(user), isNew, profileSynced, consentMissing };
     } catch (err) {
       const c = err.code;

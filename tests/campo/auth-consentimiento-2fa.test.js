@@ -99,7 +99,7 @@ test('restablecer: aunque clearSession falle, la confianza ya se había borrado'
 // ═════════════════════════════════════════════════════════════════════════════
 // auth.js
 // ═════════════════════════════════════════════════════════════════════════════
-function cargarAuth({ nuevo, rutas, hostname = '127.0.0.1', errorPopup = null, colgar = false }) {
+function cargarAuth({ nuevo, rutas, hostname = '127.0.0.1', errorPopup = null, colgar = false, appCheck = null }) {
   const llamadas = [];
   const ls = almacen();
   const usuario = { uid: 'u1', email: 'ana@example.com', displayName: 'Ana', providerData: [{ providerId: 'google.com' }],
@@ -111,11 +111,12 @@ function cargarAuth({ nuevo, rutas, hostname = '127.0.0.1', errorPopup = null, c
   const config = {};
   const firebase = { apps: [], initializeApp(c) { Object.assign(config, c); firebase.apps.push({}); },
     auth: Object.assign(() => auth, { GoogleAuthProvider: function () { } }), firestore: undefined };
+  if (appCheck) firebase.appCheck = Object.assign(() => appCheck, { ReCaptchaEnterpriseProvider: function (k) { this.k = k; } });
   const win = { addEventListener() { }, removeEventListener() { } };
   const ctx = vm.createContext({
-    firebase, window: win, location: { hostname }, localStorage: ls, sessionStorage: almacen(), console: { ...console, warn() { } },
-    // el tope de la API (25 s) se vence de inmediato; lo demás corre normal
-    setTimeout: (fn, ms, ...a) => (ms >= 20000 ? setImmediate(fn) : setTimeout(fn, ms, ...a)), clearTimeout, AbortController,
+    firebase, window: win, location: { hostname }, localStorage: ls, sessionStorage: almacen(), console: { ...console, warn() { }, info() { } },
+    // los topes de tiempo (API 25 s, App Check 8 s) se vencen de inmediato; lo demás corre normal
+    setTimeout: (fn, ms, ...a) => (ms >= 5000 ? setImmediate(fn) : setTimeout(fn, ms, ...a)), clearTimeout, AbortController,
     Date, JSON, Promise, document: { createElement: () => el('x'), body: el('body') },
     fetch: async (url, init) => {
       if (colgar) {   // una llamada que nunca responde: solo termina si se aborta
@@ -142,27 +143,51 @@ test('una llamada a la API que nunca responde ya no cuelga el acceso: vence a lo
 
 test('Google: cada paso se anuncia con onStatus (la pantalla dice dónde va; antes no decía nada tras cerrarse el popup)', async () => {
   const t = cargarAuth({ nuevo: false, rutas: {
-    'GET /account/profile': { status: 200, body: { createdAt: '2026-12-01', plan: 'Explorer', consentAcceptedAt: '2026-12-01' } },
-    'GET /account/consent': { status: 200, body: { accepted: true } },
+    'GET /account/profile': { status: 200, body: { createdAt: '2026-12-01', plan: 'Explorer' } },
     'PATCH /account/profile': { status: 200, body: { ok: true } },
   } });
   const avisos = [];
   const r = await t.A.authenticateWithGoogle({ deferProfile: true, onStatus: (x) => avisos.push(x) });
   assert.equal(r.ok, true);
-  assert.deepEqual([...avisos], ['Google confirmó tu cuenta. Cargando tu perfil…', 'Comprobando tu consentimiento…']);
+  assert.deepEqual([...avisos], ['Google confirmó tu cuenta. Cargando tu perfil…']);
   // un onStatus que falla no rompe el acceso
   const t2 = cargarAuth({ nuevo: true, rutas: {} });
   assert.equal((await t2.A.authenticateWithGoogle({ deferProfile: true, onStatus: () => { throw new Error('x'); } })).ok, true);
 });
 
-test('authDomain: de primera parte en portify.lat (Brave/Safari/Firefox aíslan el de terceros); Firebase en localhost y vistas previas', () => {
-  const dominio = (hostname) => cargarAuth({ nuevo: false, rutas: {}, hostname }).config.authDomain;
-  assert.equal(dominio('portify.lat'), 'portify.lat');
-  assert.equal(dominio('www.portify.lat'), 'portify.lat');
-  assert.equal(dominio('127.0.0.1'), 'portify-6467f.firebaseapp.com');
-  assert.equal(dominio('localhost'), 'portify-6467f.firebaseapp.com');
-  assert.equal(dominio('portify-6467f--v4-preview-4xu4351n.web.app'), 'portify-6467f.firebaseapp.com');
-  assert.equal(dominio('notportify.lat'), 'portify-6467f.firebaseapp.com');       // no basta con terminar en «portify.lat»
+test('authDomain: siempre el de Firebase (el propio dio redirect_uri_mismatch mientras Google propagaba la URI nueva)', () => {
+  for (const hostname of ['portify.lat', 'www.portify.lat', '127.0.0.1', 'portify-6467f--v4-preview-4xu4351n.web.app']) {
+    assert.equal(cargarAuth({ nuevo: false, rutas: {}, hostname }).config.authDomain, 'portify-6467f.firebaseapp.com', hostname);
+  }
+});
+
+function appCheckFalso(token) {
+  const ac = { activaciones: 0, activate() { ac.activaciones += 1; }, getToken: () => (token === null ? new Promise(() => { }) : Promise.resolve({ token })) };
+  return ac;
+}
+
+test('App Check NO se activa al cargar la página (si reCAPTCHA se frena, el acceso con Google se quedaba esperando para siempre)', async () => {
+  const ac = appCheckFalso('TOKEN-AC');
+  const t = cargarAuth({ nuevo: false, rutas: { 'GET /account/profile': { status: 200, body: { createdAt: 'x', plan: 'Explorer' } } },
+    hostname: 'portify.lat', appCheck: ac });
+  assert.equal(ac.activaciones, 0);                                   // cargar la página no lo toca
+  assert.equal((await t.A.authenticateWithGoogle({ deferProfile: true })).ok, true);
+  assert.equal(ac.activaciones, 0);                                   // ni iniciar sesión con Google
+  const h = await t.A.appCheckHeaders();                              // solo cuando hace falta (la sesión demo)
+  assert.equal(ac.activaciones, 1);
+  assert.equal(h['X-Firebase-AppCheck'], 'TOKEN-AC');
+  await t.A.appCheckHeaders();
+  assert.equal(ac.activaciones, 1);                                   // una sola vez
+});
+
+test('App Check colgado: la cabecera se rinde a los 8 s en vez de bloquear', async () => {
+  const t = cargarAuth({ nuevo: false, rutas: {}, hostname: 'portify.lat', appCheck: appCheckFalso(null) });
+  assert.equal(JSON.stringify(await t.A.appCheckHeaders()), '{}');
+  // y en localhost no se activa (haría falta un token de depuración)
+  const ac = appCheckFalso('T');
+  const local = cargarAuth({ nuevo: false, rutas: {}, hostname: '127.0.0.1', appCheck: ac });
+  assert.equal(JSON.stringify(await local.A.appCheckHeaders()), '{}');
+  assert.equal(ac.activaciones, 0);
 });
 
 test('Google: el cierre del popup sin resultado ya no se lee como «cancelado»: dice qué hacer; los demás errores traen su código', async () => {
@@ -211,45 +236,17 @@ test('Google, cuenta nueva SIN diferir: se escribe el perfil como siempre (app.j
   assert.ok(escritosDePerfil(t.llamadas).length >= 1);
 });
 
-test('Google, cuenta existente con la beta cerrada: GET /account/consent decide y NO se escribe lastSeen sin consentimiento', async () => {
-  const t = cargarAuth({ nuevo: false, rutas: {
-    'GET /account/profile': { status: 403, body: { detail: 'beta_closed' } },      // el perfil está cerrado…
-    'GET /account/consent': { status: 200, body: { accepted: false } },            // …pero el consentimiento se puede consultar
-  } });
-  const r = await t.A.authenticateWithGoogle({ deferProfile: true });
-  await esperar();
-  assert.equal(r.profileSynced, false);
-  assert.equal(r.consentMissing, true);       // antes: profileSynced=false → «no sé» → el aviso no salía nunca
-  assert.deepEqual(escritosDePerfil(t.llamadas), []);
-});
-
-test('Google, cuenta existente que ya consintió: se registra lastSeen', async () => {
-  const t = cargarAuth({ nuevo: false, rutas: {
-    'GET /account/profile': { status: 200, body: { createdAt: '2026-12-01', plan: 'Explorer', consentAcceptedAt: '2026-12-01' } },
-    'GET /account/consent': { status: 200, body: { accepted: true } },
-    'PATCH /account/profile': { status: 200, body: { ok: true } },
-  } });
-  const r = await t.A.authenticateWithGoogle({ deferProfile: true });
-  await esperar();
-  assert.equal(r.consentMissing, false);
-  const escritos = escritosDePerfil(t.llamadas);
-  assert.equal(escritos.length, 1);
-  assert.ok(escritos[0].cuerpo.lastSeen);
-});
-
-test('Google: si /account/consent no responde (2FA pendiente en este navegador) se conserva la lectura vieja por el perfil', async () => {
-  const t = cargarAuth({ nuevo: false, rutas: {
-    'GET /account/profile': { status: 200, body: { createdAt: '2026-12-01', plan: 'Explorer' } },   // sin consentAcceptedAt
-    'GET /account/consent': { status: 403, body: { detail: '2fa_required' } },
-  } });
-  const r = await t.A.authenticateWithGoogle({ deferProfile: true });
-  assert.equal(r.profileSynced, true);
-  assert.equal(r.consentMissing, true);
-  const t2 = cargarAuth({ nuevo: false, rutas: {
-    'GET /account/profile': { status: 403, body: { detail: '2fa_required' } },
-    'GET /account/consent': { status: 403, body: { detail: '2fa_required' } },
-  } });
-  assert.equal((await t2.A.authenticateWithGoogle({ deferProfile: true })).consentMissing, false);   // sin saber, no se asume
+test('Google, cuenta EXISTENTE sin consentimiento registrado: entra directo, sin casilla ni consulta de consentimiento', async () => {
+  for (const perfil of [{ status: 200, body: { createdAt: '2026-12-01', plan: 'Explorer' } },   // sin consentAcceptedAt
+    { status: 403, body: { detail: 'beta_closed' } }, { status: 403, body: { detail: '2fa_required' } }]) {
+    const t = cargarAuth({ nuevo: false, rutas: { 'GET /account/profile': perfil, 'PATCH /account/profile': { status: 200, body: { ok: true } } } });
+    const r = await t.A.authenticateWithGoogle({ deferProfile: true });
+    await esperar();
+    assert.equal(r.ok, true);
+    assert.equal(r.consentMissing, false);                                         // login.js no abre «Antes de continuar»
+    assert.equal(t.llamadas.some((c) => c.ruta === '/account/consent'), false);    // ni consulta el consentimiento
+    assert.equal(escritosDePerfil(t.llamadas).length, 1);                          // lastSeen como siempre
+  }
 });
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -378,5 +375,8 @@ test('registro.html trae los botones del diálogo y login.js espera el consentim
   // y una excepción en cualquier paso ya no deja la pantalla muda: el manejador del botón la captura y la muestra
   assert.match(login, /try \{\s*await runGoogleLogin\(span, original\);\s*\} catch \(e\) \{[\s\S]*?No pudimos completar el acceso/);
   assert.match(login, /Necesitamos tu consentimiento para continuar/);
+  // la casilla de consentimiento SOLO para una cuenta que se crea en este momento; una existente entra directo
+  assert.match(login, /let consent = null;\s*if \(result\.isNew\) \{/);
+  assert.doesNotMatch(login, /result\.consentMissing/);
   assert.match(login, /Comprobando tu verificación en dos pasos/);
 });
