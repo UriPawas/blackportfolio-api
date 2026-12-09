@@ -277,6 +277,7 @@
   }
   bt('app_open', { app: 'campo' });
   window.addEventListener('hashchange', trackRoute); window.addEventListener('popstate', trackRoute); trackRoute();
+  window.addEventListener('campo:section', trackRoute);   /* CampoSections.navigate usa history.pushState: no dispara hashchange */
   doc.addEventListener('click', function (e) {
     var b = e.target.closest && e.target.closest('[data-act="billBuy"]');   /* «Contratar» de Ajustes → Plan y facturación */
     if (b) bt('plan_upgrade_clicked', { plan: String(b.dataset.plan || '').slice(0, 24), from: lastRoute });

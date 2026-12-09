@@ -189,11 +189,12 @@ def overview(session: Session, range_key: str = "30d") -> dict[str, Any]:
     u = user_kpis(session, now, days)
     rev = admin_billing.mrr_summary(session)
     ai = ai_totals(session, now - timedelta(days=30))
-    non_admin = max(1, u["total"] - u["admins"])
+    non_admin = u["total"] - u["admins"]
     return {
         "generatedAt": now.isoformat(), "range": range_key if range_key in RANGE_DAYS else "30d",
         "users": u,
-        "revenue": {**rev, "conversionFreeToPaidPct": _pct(rev["payingCustomers"], non_admin)},
+        # numerador y denominador sin administradores; sin cuentas (no admin) no hay conversión que medir: None, no 0 %
+        "revenue": {**rev, "conversionFreeToPaidPct": _pct(rev["payingNonAdmin"], non_admin) if non_admin > 0 else None},
         "waterfall": admin_billing.waterfall(session, since, now),
         "waterfallSeries": admin_billing.waterfall_series(session, since, "week" if days <= 90 else "month"),
         "ai": {
@@ -411,7 +412,9 @@ def funnel(session: Session) -> dict[str, Any]:
     tx = session.execute(snap.where(PortfolioSnapshot.tx_count > 0)).scalar() or 0
     returned = session.execute(
         select(func.count()).select_from(
-            select(UserDailyActivity.firebase_uid).group_by(UserDailyActivity.firebase_uid)
+            select(UserDailyActivity.firebase_uid)
+            .join(AppUser, AppUser.firebase_uid == UserDailyActivity.firebase_uid).where(AppUser.is_demo.is_(False))
+            .group_by(UserDailyActivity.firebase_uid)
             .having(func.count(UserDailyActivity.activity_date) >= 2).subquery())).scalar() or 0
     paid = session.execute(base.where(_paying_exists())).scalar() or 0
     steps = [("Registrados", total), ("Correo verificado", verified), ("2FA activo", twofa),
@@ -440,9 +443,13 @@ def cohorts(session: Session, weeks: int = 12) -> dict[str, Any]:
     """Retención por cohorte de alta (semanal) y D1/D7/D30 (actividad EN ese día exacto)."""
     now = utc_now()
     since = (now - timedelta(weeks=weeks)).replace(hour=0, minute=0, second=0, microsecond=0)
+    since -= timedelta(days=since.weekday())          # lunes: la cohorte más vieja entra completa, no recortada a media semana
+    first_day = session.execute(select(func.min(UserDailyActivity.activity_date))).scalar()
+    if first_day is None:                             # sin telemetría no hay retención que medir (no es 0 %)
+        return {"telemetryStartsOn": None, "d1Pct": None, "d7Pct": None, "d30Pct": None,
+                "eligible": {"d1": 0, "d7": 0, "d30": 0}, "weekly": []}
     users = session.execute(select(AppUser.firebase_uid, AppUser.created_at).where(
         AppUser.is_demo.is_(False), AppUser.created_at >= since)).all()
-    first_day = session.execute(select(func.min(UserDailyActivity.activity_date))).scalar()
     act: dict[str, set[str]] = {}
     for uid, day in session.execute(
         select(UserDailyActivity.firebase_uid, UserDailyActivity.activity_date).where(
@@ -464,14 +471,14 @@ def cohorts(session: Session, weeks: int = 12) -> dict[str, Any]:
         for k in range(0, weeks + 1):
             start = day_of(c, 7 * k - c.weekday())
             end = day_of(c, 7 * k - c.weekday() + 6)
-            if start > today or (first_day and end < first_day):
+            if start > today or end < first_day:
                 continue                                          # periodo futuro o anterior a la telemetría
             w["eligible"][k] += 1
             if any(start <= d <= end for d in days):
                 w["retained"][k] += 1
         for n in dn:
             target = day_of(c, n)
-            if target <= today and (not first_day or target >= first_day):
+            if target < today and target >= first_day:   # solo días UTC cerrados: hoy aún puede volver
                 dn[n][1] += 1
                 dn[n][0] += 1 if target in days else 0
     rows = []
@@ -496,13 +503,17 @@ def features(session: Session, days: int = 30) -> dict[str, Any]:
         .group_by(AnalyticsEvent.event).order_by(func.count(AnalyticsEvent.id).desc())).all()
     routes: dict[str, int] = {}
     for (props,) in session.execute(
-        select(AnalyticsEvent.props).where(AnalyticsEvent.event == "route_view", AnalyticsEvent.created_at >= since).limit(50_000)):
+        select(AnalyticsEvent.props)
+        .outerjoin(AppUser, AppUser.firebase_uid == AnalyticsEvent.firebase_uid)
+        .where(AnalyticsEvent.event == "route_view", AnalyticsEvent.created_at >= since,
+               or_(AppUser.firebase_uid.is_(None), AppUser.is_demo.is_(False))).limit(50_000)):
         r = (props or {}).get("route") if isinstance(props, dict) else None
         if isinstance(r, str):
             routes[r[:40]] = routes.get(r[:40], 0) + 1
     dau = session.execute(
-        select(UserDailyActivity.activity_date, func.count()).where(
-            UserDailyActivity.activity_date >= since.strftime("%Y-%m-%d"))
+        select(UserDailyActivity.activity_date, func.count())
+        .join(AppUser, AppUser.firebase_uid == UserDailyActivity.firebase_uid)
+        .where(UserDailyActivity.activity_date >= since.strftime("%Y-%m-%d"), AppUser.is_demo.is_(False))
         .group_by(UserDailyActivity.activity_date).order_by(UserDailyActivity.activity_date)).all()
     return {
         "days": days,
@@ -534,16 +545,20 @@ def ai_margin(session: Session, now: datetime) -> dict[str, Any]:
     tarifa publicada (estimación) aplicada al MRR mensual; el costo de IA es el real registrado."""
     since = now - timedelta(days=30)
     rev = admin_billing.mrr_summary(session)
-    cost_by_plan = {
-        (p or "Explorer"): float(c) for p, c in session.execute(
+    # el plan del evento viene como lo escribió cada versión ("investor", "pro", "Investor"…): se normaliza para que
+    # cruce con las filas de MRR, que también vienen normalizadas
+    cost_by_plan: dict[str, float] = {}
+    for p, c in session.execute(
             select(AiUsageEvent.plan, func.coalesce(func.sum(AiUsageEvent.cost_usd), 0.0))
-            .where(AiUsageEvent.created_at >= since).group_by(AiUsageEvent.plan)).all()
-    }
+            .where(AiUsageEvent.created_at >= since).group_by(AiUsageEvent.plan)).all():
+        k = normalize_plan(p) if p else "Explorer"
+        cost_by_plan[k] = cost_by_plan.get(k, 0.0) + float(c)
     plans: dict[str, dict[str, Any]] = {}
     for plan in set(cost_by_plan) | set(rev["byPlan"]):
-        b = rev["byPlan"].get(plan, {"paying": 0, "netMrrCents": 0})
+        b = rev["byPlan"].get(plan, {"paying": 0, "netMrrCents": 0, "fixedFeeCents": 0.0})
         net = b["netMrrCents"] / 100.0
-        fees = (net * admin_billing.STRIPE_FEE_PCT / 100.0 + b["paying"] * admin_billing.STRIPE_FEE_FIXED_CENTS / 100.0) if net > 0 else 0.0
+        # la cuota fija va por mes según el ciclo de cada suscripción (anual = 1/12 de la cuota)
+        fees = (net * admin_billing.STRIPE_FEE_PCT / 100.0 + b.get("fixedFeeCents", 0.0) / 100.0) if net > 0 else 0.0
         ai = cost_by_plan.get(plan, 0.0)
         margin = net - fees - ai
         plans[plan] = {"netMrrUsd": round(net, 2), "stripeFeesUsd": round(fees, 2), "aiCostUsd": round(ai, 4),
@@ -566,11 +581,15 @@ def negative_margin_users(session: Session, now: datetime, limit: int = 20) -> l
         return []
     # Fila por fila (no SUM en SQL): un cupón vencido desde el último evento ya no debe restar del MRR que aporta la persona.
     mrr: dict[str, int] = {}
+    fixed: dict[str, float] = {}
     for sub in session.execute(
         select(BillingSubscription).where(BillingSubscription.firebase_uid.in_(list(cost)),
                                           BillingSubscription.status.in_(admin_billing.LIVE_STATES))
     ).scalars():
-        mrr[sub.firebase_uid] = mrr.get(sub.firebase_uid, 0) + admin_billing.effective_net_mrr(sub, now)
+        n = admin_billing.effective_net_mrr(sub, now)
+        mrr[sub.firebase_uid] = mrr.get(sub.firebase_uid, 0) + n
+        if n > 0:
+            fixed[sub.firebase_uid] = fixed.get(sub.firebase_uid, 0.0) + admin_billing.monthly_fixed_fee_cents(sub.billing_cycle)
     plans = dict(session.execute(select(AppUser.firebase_uid, AppUser.plan).where(AppUser.firebase_uid.in_(list(cost)),
                                                                                  AppUser.is_demo.is_(False))).all())
     out = []
@@ -578,7 +597,7 @@ def negative_margin_users(session: Session, now: datetime, limit: int = 20) -> l
         if uid not in plans:
             continue                                   # la demo o una cuenta ya purgada
         net = (mrr.get(uid) or 0) / 100.0
-        fee = (net * admin_billing.STRIPE_FEE_PCT / 100.0 + admin_billing.STRIPE_FEE_FIXED_CENTS / 100.0) if net > 0 else 0.0
+        fee = (net * admin_billing.STRIPE_FEE_PCT / 100.0 + fixed.get(uid, 0.0) / 100.0) if net > 0 else 0.0
         margin = net - fee - c
         if margin < 0:
             out.append({"uid": uid, "plan": normalize_plan(plans[uid]), "netMrrUsd": round(net, 2),

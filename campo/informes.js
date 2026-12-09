@@ -183,7 +183,10 @@
   function createReport() {
     if (overLimit() || !form.pf || !resolvePeriod(formPeriod())) return;
     var it = { id: uid(), title: '', pf: form.pf, per: formPeriod(), fmt: form.fmt, created: todayIso() };
-    store.items.unshift(it); save(); navigate('#informes/' + it.id);
+    store.items.unshift(it); save();
+    /* telemetría al CREAR (no al reabrir ni cambiar de formato en el visor): solo formato y periodo */
+    try { if (win.bpTrack) win.bpTrack('report_generated', { fmt: it.fmt === 'doc' ? 'doc' : 'pres', per: String((it.per && it.per.id) || it.per || '').slice(0, 12) }); } catch (e) { }
+    navigate('#informes/' + it.id);
   }
   function navigate(h) { if (win.CampoSections && win.CampoSections.navigate) win.CampoSections.navigate(h, false); else { location.hash = h; } }
 
@@ -243,7 +246,6 @@
       $('#infBack').onclick = function () { navigate('#informes'); }; focusH1(); return;
     }
     view.id = id; view.mode = it.fmt === 'doc' ? 'doc' : 'pres';
-    try { if (win.bpTrack) win.bpTrack('report_generated', { fmt: view.mode, per: String(it.per || '').slice(0, 12) }); } catch (e) { } /* telemetría: solo formato y periodo */
     root.innerHTML = '<div class="inf-viewer" id="infV"><div class="inf-bar"><button type="button" class="btn btn-ghost inf-bk" id="infBack">' + icon('arrow') + '<span>' + S.back + '</span></button>' +
       '<div class="inf-bt"><h1 tabindex="-1">' + esc(itemTitle(it)) + '</h1><p>' + esc(pfName(it.pf)) + ' · ' + esc(periodName(it.per)) + '</p></div>' +
       '<div class="seg inf-sw2" role="group" aria-label="' + S.fmt + '" style="--n:2;--i:' + (view.mode === 'doc' ? 1 : 0) + '"><span class="seg-pill" aria-hidden="true"></span><button type="button" data-m="pres" aria-pressed="' + (view.mode === 'pres') + '">' + S.pres + '</button><button type="button" data-m="doc" aria-pressed="' + (view.mode === 'doc') + '">' + S.docu + '</button></div>' +

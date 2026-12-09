@@ -142,7 +142,7 @@
       byCls[cls] = (byCls[cls] || 0) + v; tot += v; if (hasHeld ? isF[k] : usdT[k]) usd += v; rows.push({ ticker: k, name: acc[k].name, cls: cls, value: v });
     });
     var cash = Math.max(0, L.cashAt ? L.cashAt[i] : 0); tot += cash;
-    if (hasHeld) parts.forEach(function (P) { if (P.pfCcy === FC && P.cashAt) usd += Math.max(0, P.cashAt[i]); });   /* el efectivo en la moneda de fuera también es exposición */
+    parts.forEach(function (P) { if (P.pfCcy === FC && P.cashAt) usd += Math.max(0, P.cashAt[i]); });   /* el efectivo en la moneda de fuera también es exposición (aunque no haya posiciones en P.held) */
     rows.sort(function (a, b) { return b.value - a.value; }); rows.forEach(function (r) { r.w = tot ? r.value / tot : 0; });
     var cls = Object.keys(byCls).map(function (k) { return { cls: k, value: byCls[k], w: tot ? byCls[k] / tot : 0 }; }).sort(function (a, b) { return b.value - a.value; });
     if (cash > 0.5) cls.push({ cls: 'Efectivo', value: cash, w: cash / tot });
@@ -191,8 +191,8 @@
     if (top && bot && top !== bot) h.push(bot.c < -0.0005 ? { headline: top.ticker + ' fue lo que más sumó (' + pts(top.c * 100) + ') y ' + bot.ticker + ' lo que más restó (' + pts(bot.c * 100) + ').',
       body: 'Entre las dos explican ' + money(Math.abs(top.pnl) + Math.abs(bot.pnl)) + ' de movimiento en ' + (T.base || 'MXN') + '.' } : top.c > 0.0005 ? { headline: top.ticker + ' fue lo que más sumó (' + pts(top.c * 100) + ').',
       body: 'Ninguna posición restó en el periodo; ' + top.ticker + ' sola explica ' + smoney(top.pnl) + '.' } : { headline: 'Ninguna posición se movió lo suficiente para destacar.', body: '' });
-    if (comp.usdShare > 0.15 && Math.abs(fx.effect) > 0.002 * K.vEnd) h.push({ headline: 'El ' + FXW().n + ' ' + (fx.effect >= 0 ? 'sumó ' : 'restó ') + money(Math.abs(fx.effect)) + '.',
-      body: 'El ' + FXW().pair + ' pasó de ' + nf2.format(fx.start) + ' a ' + nf2.format(fx.end) + ' (' + pct(fx.r) + ') y el ' + nf0.format(comp.usdShare * 100) + ' % de tu portafolio está en ' + FXW().pl + '.' });
+    if (Math.abs(fx.effect) > 0.002 * Math.abs(K.vEnd)) h.push({ headline: 'El ' + FXW().n + ' ' + (fx.effect >= 0 ? 'sumó ' : 'restó ') + money(Math.abs(fx.effect)) + '.',
+      body: 'El ' + FXW().pair + ' pasó de ' + nf2.format(fx.start) + ' a ' + nf2.format(fx.end) + ' (' + pct(fx.r) + ')' + (comp.usdShare >= 0.005 ? ' y el ' + nf0.format(comp.usdShare * 100) + ' % de tu portafolio está en ' + FXW().pl + '.' : ' mientras tuviste ' + FXW().pl + ' dentro del periodo.') });
     else if (risk.maxDD < -0.05) h.push({ headline: 'La caída más profunda del periodo fue de ' + pct(risk.maxDD) + '.', body: 'Del ' + dShort(risk.ddPeak) + ' al ' + dShort(risk.ddTrough) + '.' });
     return h;
   }

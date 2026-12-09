@@ -120,7 +120,7 @@
       });
       var key = name + '|' + JSON.stringify(clean), now = Date.now();
       if (trackSeen[key] && now - trackSeen[key] < 2000) return; trackSeen[key] = now;   /* rebotes del mismo gesto */
-      var u = A().firebaseAuth.currentUser; if (!u) return;
+      var u = A().firebaseAuth.currentUser; if (!u || isDemoUser(u)) return;   /* la demo no ensucia el embudo (ni gasta la petición) */
       u.getIdToken().then(function (tok) {
         var path = (location.hash || '').replace(/^#/, '').split(/[/?]/)[0].slice(0, 30);   /* solo la sección: nunca la emisora de #mercados/AAPL */
         return fetch(API + '/analytics/event', { method: 'POST', keepalive: true,
@@ -366,7 +366,8 @@
       } else if (typ === 'div') {
         var amtL = fin(t.net) && t.net > 0 ? t.net : gross, dPf = fin(t.cashApplied) && t.cashApplied > 0 ? t.cashApplied : amtL * fxL / fxP;
         if (!(dPf > 0)) return; cash += dPf;
-        add({ t: 'div', idx: idx, date: o.d, mxn: r2(dPf * fxP), cpf: dPf, tk: tk, name: h.name, qty: q, px: pxD, ccy: h.ccy, fx: fxD, lc: lc, note: 'Dividendo ' + tk, roc: isRoc(P, tk) });
+        /* lpx: dividendo por acción en la moneda REAL de la emisora (lc). px/pxD puede venir ya convertido (ex) y la proyección lo reconvertía */
+        add({ t: 'div', idx: idx, date: o.d, mxn: r2(dPf * fxP), cpf: dPf, tk: tk, name: h.name, qty: q, px: pxD, lpx: px, ccy: h.ccy, fx: fxD, lc: lc, note: 'Dividendo ' + tk, roc: isRoc(P, tk) });
       }
     });
 
@@ -989,7 +990,7 @@
         if (cfx.v) tx2.fxRate = cfx.v;
         tx2.cashApplied = netPf; P.transactions.unshift(tx2);
         var badS = histError(P, tk, base0); if (badS) return { error: badS };
-        var cls = path ? path.cls : '', taxRate = /Cripto/.test(cls) ? 0.30 : /Deuda/.test(cls) ? 0 : 0.10;
+        var cls = path ? path.cls : '', taxRate = /Cripto/.test(cls) ? 0.30 : /Deuda|FIBRA/i.test(cls) ? 0 : 0.10;
         return { ok: true, id: tx2.id, t: 'sell', tk: tk, qty: qty, amount: netPf, ccy: pfCcy, posCcy: posCur, cashBefore: cash, cashAfter: P.cashBalance,
           qtyBefore: qBefore, qtyAfter: Math.max(0, qBefore - qty), realized: realized, taxRate: taxRate, tax: Math.max(0, realized) * taxRate };
       }
@@ -1021,8 +1022,10 @@
     return t.type === 'COMPRA' ? g + commOf(t) + ivaOf(t) : t.type === 'VENTA' ? g - commOf(t) - ivaOf(t) : g;
   }
   function convFor(P, t, d) { /* unidades de la moneda del portafolio por unidad de la del movimiento */
+    /* el TC guardado manda aunque la moneda coincida: al cambiar la moneda del portafolio se reescala fxRate y la del movimiento puede quedar igual */
+    if (fin(t.fxRate) && t.fxRate > 0) return t.fxRate;
     var pc = up(P.currency) || 'USD', c = up(t.currency) || pc; if (c === pc) return 1;
-    return fin(t.fxRate) && t.fxRate > 0 ? t.fxRate : marketConv(c, pc, d);
+    return marketConv(c, pc, d);
   }
   function idealCash(P, t) { var d = localDate(t.date) || todayLocal(); return ((t.type === 'COMPRA' || t.type === 'RETIRO') ? -1 : 1) * netOf(t) * convFor(P, t, d); }
   function cashEffect(P, t) { return fin(t.cashApplied) ? t.cashApplied : idealCash(P, t); } /* el registrado al crearlo; si es anterior a eso, el teórico */
@@ -1254,18 +1257,22 @@
         var TT = { COMPRA: 'buy', VENTA: 'sell', DIVIDENDO: 'div', DEPOSITO: 'dep', RETIRO: 'wd' }, key = function (t, d, tk, q, px) { return [t, d, up(tk || 'CASH'), (+q || 0).toFixed(6), (+px || 0).toFixed(6)].join('|'); };
         /* un dividendo se reconoce por su IMPORTE TOTAL (el archivo trae el monto; el movimiento guardado, dividendo por acción × títulos): antes se saltaba
            la revisión y reimportar el mismo archivo lo duplicaba todo e inflaba el efectivo */
-        var have = {}; (P.transactions || []).forEach(function (t) { if (!t || !TT[t.type]) return; have[t.type === 'DIVIDENDO' ? key('div', localDate(t.date), t.ticker, 0, r2(t.net != null ? num(t.net) : num(t.price) * num(t.quantity))) : key(TT[t.type], localDate(t.date), t.ticker, t.type === 'DEPOSITO' || t.type === 'RETIRO' ? 1 : t.quantity, t.price)] = 1; });
-        var list = (rows || []).slice().sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : (a.i || 0) - (b.i || 0); }), done = 0, skipped = 0;
+        /* multiconjunto: cada movimiento existente "absorbe" UNA fila igual del archivo. Dos ejecuciones parciales idénticas el mismo día
+           son dos filas legítimas; con un simple «visto» la segunda se descartaba. Las filas recién importadas no entran aquí. */
+        var have = {}; (P.transactions || []).forEach(function (t) { if (!t || !TT[t.type]) return; var hk = t.type === 'DIVIDENDO' ? key('div', localDate(t.date), t.ticker, 0, r2(t.net != null ? num(t.net) : num(t.price) * num(t.quantity))) : key(TT[t.type], localDate(t.date), t.ticker, t.type === 'DEPOSITO' || t.type === 'RETIRO' ? 1 : t.quantity, t.price); have[hk] = (have[hk] || 0) + 1; });
+        /* mismo día: orden causal (aportación → dividendo → compra → venta → retiro); un CSV de lo más nuevo a lo más viejo ponía la venta antes que su compra */
+        var PRIO = { dep: 0, div: 1, buy: 2, sell: 3, wd: 4 };
+        var list = (rows || []).slice().sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : ((PRIO[a.t] != null ? PRIO[a.t] : 9) - (PRIO[b.t] != null ? PRIO[b.t] : 9)) || (a.i || 0) - (b.i || 0); }), done = 0, skipped = 0;
         for (var k = 0; k < list.length; k++) {
           var r = list[k], u = { t: r.t, date: r.date, tk: r.tk, ccy: r.ccy };
           if (r.t === 'dep' || r.t === 'wd') u.amount = r.amount;
           else if (r.t === 'div') { var qd = qtyHeldOn(P, up(r.tk), r.date); u.px = qd > 0 ? r.amount / qd : 0; }
           else { u.qty = r.qty; u.px = r.px; u.comm = r.qty > 0 && r.px > 0 && r.fee > 0 ? r.fee / (r.qty * r.px) * 100 : 0; if (r.fx > 0) u.fx = r.fx; }
           var kk = key(r.t, r.date, r.tk, r.t === 'dep' || r.t === 'wd' ? 1 : (r.t === 'div' ? 0 : r.qty), r.t === 'div' ? r2(num(r.amount)) : r.t === 'dep' || r.t === 'wd' ? r.amount : r.px);
-          if (have[kk]) { skipped++; continue; }
+          if (have[kk] > 0) { have[kk]--; skipped++; continue; }
           var res = txIntent(id, u)(arr);
           if (res && res.error) return { error: 'Fila ' + (r.line || k + 1) + ' (' + r.date + (r.tk ? ' · ' + r.tk : '') + '): ' + res.error, row: r.line || k + 1 };
-          have[kk] = 1; done++;
+          done++;
         }
         if (!done) return { error: skipped ? 'Todos los movimientos de este archivo ya estaban en el portafolio.' : 'No hay movimientos para importar.' };
         return { ok: true, imported: done, skipped: skipped };

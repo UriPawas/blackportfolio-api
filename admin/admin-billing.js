@@ -83,7 +83,7 @@
       };
       A.mount(box, h('p', { class: 'muted', text: 'Compara Stripe con PostgreSQL: trae suscripciones, facturas y comisiones, y detecta derivas de plan. El simulacro no escribe nada; aplicar pide tu código 2FA.' }),
         h('div', { class: 'row' }, h('label', { class: 'field' }, h('span', { text: 'Días hacia atrás' }), days), h('label', { class: 'check' }, fix, h('span', { text: 'Corregir también el plan de quien derive' })), h('span', { class: 'sp' }),
-          h('button', { class: 'btn btn-secondary', type: 'button', text: 'Simular', on: { click: function () { run(true); } } }), A.can('billing.write') ? h('button', { class: 'btn btn-primary', type: 'button', text: 'Aplicar', on: { click: function () { run(false); } } }) : null), out);
+          A.can('billing.write') ? h('button', { class: 'btn btn-secondary', type: 'button', text: 'Simular', on: { click: function () { run(true); } } }) : null, A.can('billing.write') ? h('button', { class: 'btn btn-primary', type: 'button', text: 'Aplicar', on: { click: function () { run(false); } } }) : null), out);
     }
   };
 
@@ -95,7 +95,9 @@
       A.mount(ctx.controls, seg);
       var d = await A.api('/billing/summary?range=' + range), m = d.mrr, c = d.cash;
       var box = h('div', { class: 'card-b' });
-      var tabs = [['subs', 'Suscripciones'], ['invoices', 'Facturas y reembolsos'], ['dunning', 'Dunning'], ['webhooks', 'Webhooks'], ['sync', 'Conciliación']];
+      /* Conciliación llama a sync-stripe (billing.write): quien no puede escribir no ve una pestaña que solo le daría 403 */
+      var tabs = [['subs', 'Suscripciones'], ['invoices', 'Facturas y reembolsos'], ['dunning', 'Dunning'], ['webhooks', 'Webhooks']].concat(A.can('billing.write') ? [['sync', 'Conciliación']] : []);
+      if (sub === 'sync' && !A.can('billing.write')) sub = 'subs';
       var nav = h('div', { class: 'filters', role: 'group', 'aria-label': 'Sección' }, tabs.map(function (t) { return h('button', { type: 'button', text: t[1], aria: { pressed: String(sub === t[0]) }, on: { click: function (e) { sub = t[0]; st.page = 1; st.status = ''; A.$$('button', nav).forEach(function (b) { b.setAttribute('aria-pressed', String(b === e.currentTarget)); }); go(); } } }); }));
       var go = function () { A.mount(box, A.skeleton(2)); VIEWS[sub](box).catch(function (e) { A.mount(box, A.errBox(e, go)); }); };
       A.mount(ctx.view,

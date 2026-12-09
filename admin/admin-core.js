@@ -86,7 +86,14 @@
   var toast = Admin.toast = function (m, kind) { W.showToast(m, kind); };
 
   /* ───────────── API ───────────── */
-  function tok2fa() { try { return localStorage.getItem('bp-2fa-token') || sessionStorage.getItem('bp-2fa-token'); } catch (e) { return null; } }
+  /* el token 2FA solo vale para la cuenta que lo obtuvo: con otra sesión en el mismo navegador no se manda el ajeno */
+  function tok2fa() {
+    try {
+      var u = Auth().firebaseAuth.currentUser, owner = localStorage.getItem('bp-2fa-owner');
+      if (!u || (owner && owner !== u.uid)) return null;
+      return localStorage.getItem('bp-2fa-token') || sessionStorage.getItem('bp-2fa-token');
+    } catch (e) { return null; }
+  }
   function ApiError(status, detail) { var e = new Error(detail || ('HTTP ' + status)); e.status = status; e.detail = detail; return e; }
   var stepValid = Admin.stepValid = function () { return !!(Admin.step && Admin.step.exp * 1000 - Date.now() > 15000); };
 
@@ -298,7 +305,12 @@
   }
 
   /* ───────────── sesión y arranque (falla cerrado) ───────────── */
-  function signOut() { try { Auth().stopSessionTimeout(); } catch (e) { } Auth().firebaseAuth.signOut().then(function () { location.href = 'login.html'; }); }
+  /* clearSession borra el token 2FA y su dueño y guarda aparte los datos locales; signOut a secas dejaba el token vivo en el navegador */
+  function signOut() {
+    try { Auth().stopSessionTimeout(); } catch (e) { }
+    var go = function () { location.href = 'login.html'; };
+    Promise.resolve(Auth().clearSession ? Auth().clearSession() : Auth().firebaseAuth.signOut()).then(go, go);
+  }
   function guard(title, msg, actions) {
     $('#app').hidden = true; var g = $('#guard'); g.hidden = false;
     Admin.mount(g, h('div', { class: 'guard-card', role: 'alert' }, h('h1', { text: title }), h('p', { text: msg }), h('div', { class: 'row' }, actions || [])));

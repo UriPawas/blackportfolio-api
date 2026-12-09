@@ -387,7 +387,7 @@
     var cash0 = Vall - mvAll, val0 = new Float64Array(k), bas0 = new Float64Array(k), tcl = new Int8Array(k);
     for (i = 0; i < k; i++) {
       val0[i] = V0 * W[i]; bas0[i] = (o.weights ? (basAll + cash0) * W[i] : inp.assets[i].basis + cash0 * W[i]) * sc;
-      tcl[i] = inp.assets[i].ck === 'crypto' ? 1 : inp.assets[i].ck === 'debt' ? -1 : 0;
+      tcl[i] = inp.assets[i].ck === 'crypto' ? 1 : inp.assets[i].ck === 'debt' || inp.assets[i].ck === 'fibra' ? -1 : 0;   /* FIBRA: ganancia de capital exenta (0 %) como la deuda */
     }
     /* bloques: la media exacta de e^{suma de 21 días} sobre los NR arranques posibles, para quitarle a los bloques el rendimiento
        del último año (la deriva ya es la del supuesto) */
@@ -556,7 +556,7 @@
   function contagion(vals, moved) {
     var S = stressCov(), B = T.base || 'MXN'; if (!S) return null;
     var fxS = B === 'MXN' ? 1 : B === 'USD' ? -1 : 0, n = CF.length;
-    var x = CF.map(function (k) { var v = (+vals[k] || 0) / 100; if (k === 'fx') { if (!fxS) return 0; v = fxS > 0 ? v : 1 / (1 + v) - 1; } return Math.log(1 + v); });
+    var x = CF.map(function (k) { var v = Math.max(-0.99, (+vals[k] || 0) / 100); /* −100 % daba log(0) = −∞ y NaN en todo */ if (k === 'fx') { if (!fxS) return 0; v = fxS > 0 ? v : 1 / (1 + v) - 1; } return Math.log(1 + v); });
     var A = [], Bk = []; CF.forEach(function (k, i) { if (k === 'fx' && !fxS) return; (moved[k] ? A : Bk).push(i); });
     var out = {};
     if (A.length && Bk.length) {
@@ -902,7 +902,7 @@
       return c === 'MXN' ? t.mx : t.intl;
     }
     /* e.roc: la emisora está marcada como reembolso de capital (datos.js, P.capitalReturn): no retiene ISR */
-    var rec = L.events.filter(function (e) { return e.t === 'div'; }).map(function (e) { var w = e.roc ? 0 : e.mxn * wh(e.tk, e.lc || e.ccy, e.cls); return { date: e.date, ticker: e.tk, name: e.name, cls: e.cls, qty: e.qty, dps: e.px, ccy: e.ccy, lc: lcOf[e.tk] || e.lc || e.ccy, fx: e.fx, gross: e.mxn, withholding: w, net: e.mxn - w, roc: !!e.roc }; });
+    var rec = L.events.filter(function (e) { return e.t === 'div'; }).map(function (e) { var w = e.roc ? 0 : e.mxn * wh(e.tk, e.lc || e.ccy, e.cls); return { date: e.date, ticker: e.tk, name: e.name, cls: e.cls, qty: e.qty, dps: e.px, lpx: e.lpx, ccy: e.ccy, lc: lcOf[e.tk] || e.lc || e.ccy, fx: e.fx, gross: e.mxn, withholding: w, net: e.mxn - w, roc: !!e.roc }; });
     var last = {}; rec.forEach(function (r) { if (!last[r.ticker] || r.date > last[r.ticker]) last[r.ticker] = r.date; });
     var proj = [], per = {};
     /* producción: sin tabla de dividendos fija. Se repite, un año después, cada pago que recibiste en los últimos 12 meses
@@ -916,7 +916,8 @@
         if (x.ticker !== r.ticker || x.date <= from || !(x.dps > 0)) return;
         var pk = x.ticker + '|' + x.date + '|' + (+x.dps).toFixed(4); if (seenPay[pk]) return; seenPay[pk] = 1;
         var d = isoAddDays(x.date, 365); if (d <= asOf || d > to) return;
-        var amt = r.qty * x.dps * rNow(r), w = x.roc ? 0 : wh(r.ticker, r.ccy);
+        /* en la moneda local del pago (lpx · TC de hoy de lc): con dps (ya convertido) × TC de r.ccy se convertía dos veces */
+        var amt = x.lpx > 0 && T.rate ? r.qty * x.lpx * T.rate(x.lc || r.ccy) : r.qty * x.dps * rNow(r), w = x.roc ? 0 : wh(r.ticker, r.ccy);
         proj.push({ date: d, ticker: r.ticker, name: r.name, qty: r.qty, dps: x.dps, ccy: r.ccy, gross: amt, withholding: amt * w, net: amt * (1 - w), estimated: true, roc: x.roc });
       });
     });

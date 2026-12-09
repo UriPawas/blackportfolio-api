@@ -295,6 +295,28 @@
   var EXPO = 'cubic-bezier(0.16, 1, 0.3, 1)';
   function mark(t) { return window.CampoMarks ? window.CampoMarks.svg(t, 24) : '<span class="pfr-chip">' + esc(String(t).charAt(0)) + '</span>'; }
 
+  /* ---------- splits posteriores a la primera compra (aviso, nunca ajuste automático) ----------
+     La posición guarda cantidad y costo fijos: si la emisora se partió después de comprar y el bróker no lo reflejó en
+     los movimientos, el valor en pantalla cae en la proporción del split. /api/splits da los eventos; aquí solo se avisa. */
+  var SPLITS = {};
+  function splitsOf(tk) {
+    if (!SPLITS[tk]) SPLITS[tk] = Promise.resolve(window.CAMPO_REAL.api('/splits/' + encodeURIComponent(tk))).then(function (j) { return (j && Array.isArray(j.splits)) ? j.splits : []; }).catch(function () { return []; });
+    return SPLITS[tk];
+  }
+  function splitNotice(L, cb) {
+    if (!window.CAMPO_REAL || !window.CAMPO_REAL.api || !L || !L.rows) return;
+    var first = {}; (L.events || []).forEach(function (e) { if (e && e.t === 'buy' && e.tk && e.date && (!first[e.tk] || e.date < first[e.tk])) first[e.tk] = e.date; });
+    var tks = L.rows.map(function (r) { return r.ticker; }).filter(function (tk) { return tk && first[tk] && !/^CASH$/i.test(tk); }).slice(0, 25);
+    if (!tks.length) return;
+    Promise.all(tks.map(function (tk) {
+      return splitsOf(tk).then(function (sp) { return sp.filter(function (s) { return s && s.date > first[tk] && +s.ratio > 0 && Math.abs(+s.ratio - 1) > 1e-6; }).map(function (s) { return { tk: tk, s: s }; }); });
+    })).then(function (all) {
+      var hits = [].concat.apply([], all); if (!hits.length) return;
+      cb('Revisa ' + hits.map(function (h) { return '<b>' + esc(h.tk) + '</b> (split ' + esc(h.s.label || h.s.ratio) + ' el ' + esc(dTxt(h.s.date)) + ')'; }).join(', ') +
+        ': ocurrió después de tu primera compra. Si tus movimientos aún no reflejan las acciones nuevas, el valor y la ganancia de esa posición salen recortados; ajusta la cantidad y el precio de las compras anteriores.');
+    }).catch(function () { });
+  }
+
   /* ============================== render ============================== */
   function render(mount, portfolio, T) {
     var off = [], dead = false; install(T);
@@ -343,7 +365,7 @@
       return o;
     }
     var ledgerM = (function () {
-      var usdLocal = 0, usdMxn = 0, mxnLoc = 0; L.rows.forEach(function (r) { if (r.isU) { usdLocal += r.local; usdMxn += r.mv; } else mxnLoc += r.local; });
+      var usdLocal = 0, usdMxn = 0, mxnLoc = 0; L.rows.forEach(function (r) { if (r.isU) { usdLocal += r.local; usdMxn += r.mv; } else mxnLoc += r.mv; });   /* r.mv ya está en la base: con base EUR/GBP r.local de un activo en MXN no lo está */
       var rent = L.dep ? L.gain / L.dep * 100 : 0, tw = twrInfo();
       var K = [
         { id: 'pat', name: 'Patrimonio', to: L.value, fmt: fM, sign: false, sub: 'Posiciones ' + fM(L.mvPos) + ' · efectivo ' + fM(L.cashEnd),
@@ -440,6 +462,7 @@
 
     var $ = function (s) { return mount.querySelector(s); }, $$ = function (s, r) { return Array.prototype.slice.call((r || mount).querySelectorAll(s)); };
     var rootEl = $('.pfr');
+    splitNotice(L, function (html) { if (dead) return; var rec = $('.pfr-rec'); if (!rec || $('.pfr-split')) return; var p = doc.createElement('p'); p.className = 'pfr-tag pfr-split'; p.setAttribute('role', 'note'); p.innerHTML = html; rec.parentNode.insertBefore(p, rec.nextSibling); });
 
     /* ---------- divulgación animada ---------- */
     var supportsIS = !!(window.CSS && CSS.supports && CSS.supports('interpolate-size', 'allow-keywords'));

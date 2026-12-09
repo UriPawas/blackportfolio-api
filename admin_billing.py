@@ -585,12 +585,20 @@ def estimate_fee(amount_paid_cents: int) -> int:
     return int(round(amount_paid_cents * STRIPE_FEE_PCT / 100.0 + STRIPE_FEE_FIXED_CENTS)) if amount_paid_cents > 0 else 0
 
 
+def monthly_fixed_fee_cents(billing_cycle: str | None) -> float:
+    """Cuota fija de Stripe llevada a un mes: el plan anual la paga UNA vez al año (0.30/12 = 0.025 USD/mes);
+    contarla cada mes inflaba 12× la comisión de los anuales y hundía su margen."""
+    return STRIPE_FEE_FIXED_CENTS / 12.0 if (billing_cycle or "").lower() == "yearly" else float(STRIPE_FEE_FIXED_CENTS)
+
+
 def mrr_summary(session: Session) -> dict[str, Any]:
     # La cuenta demo jamás cuenta en una métrica: el join por uid la excluye.
-    subs = list(session.execute(
-        select(BillingSubscription).outerjoin(AppUser, AppUser.firebase_uid == BillingSubscription.firebase_uid)
+    rows = session.execute(
+        select(BillingSubscription, AppUser.role).outerjoin(AppUser, AppUser.firebase_uid == BillingSubscription.firebase_uid)
         .where(or_(AppUser.firebase_uid.is_(None), AppUser.is_demo.is_(False)))
-    ).scalars())
+    ).all()
+    subs = [s for s, _ in rows]
+    admin_ids = {s.stripe_subscription_id for s, role in rows if role == "admin"}
     now = utc_now()
     live = [s for s in subs if s.status in LIVE_STATES]
     nets = {s.stripe_subscription_id: effective_net_mrr(s, now) for s in live}   # con los descuentos ya vencidos descontados
@@ -599,18 +607,23 @@ def mrr_summary(session: Session) -> dict[str, Any]:
     gross = sum(s.gross_mrr_cents for s in live)
     at_risk = sum(nets[s.stripe_subscription_id] for s in live if s.status == "past_due")
     cancelling = sum(nets[s.stripe_subscription_id] for s in live if s.cancel_at_period_end)
-    by_plan: dict[str, dict[str, int]] = {}
+    by_plan: dict[str, dict[str, Any]] = {}
     for s in live:
-        b = by_plan.setdefault(s.plan or "—", {"subscriptions": 0, "paying": 0, "netMrrCents": 0, "grossMrrCents": 0})
+        b = by_plan.setdefault(normalize_plan(s.plan) if s.plan else "—",
+                               {"subscriptions": 0, "paying": 0, "netMrrCents": 0, "grossMrrCents": 0, "fixedFeeCents": 0.0})
         b["subscriptions"] += 1
         b["paying"] += 1 if nets[s.stripe_subscription_id] > 0 else 0
         b["netMrrCents"] += nets[s.stripe_subscription_id]
         b["grossMrrCents"] += s.gross_mrr_cents
+        if nets[s.stripe_subscription_id] > 0:
+            b["fixedFeeCents"] += monthly_fixed_fee_cents(s.billing_cycle)
     return {
         "netMrrCents": net,
         "grossMrrCents": gross,
         "arrCents": net * 12,
         "payingCustomers": len(paying),
+        # para la conversión: un administrador que paga su propia cuenta no es un cliente convertido
+        "payingNonAdmin": sum(1 for s in paying if s.stripe_subscription_id not in admin_ids),
         "freeOrDiscounted100": len(live) - len(paying),     # suscripciones vivas con neto 0 (cupón 100%)
         "arpaCents": int(round(net / len(paying))) if paying else 0,
         "discountDragCents": max(0, gross - net),
@@ -642,7 +655,9 @@ def waterfall_series(session: Session, since: datetime, bucket: str = "month") -
     """Serie por mes (o semana) para la gráfica: cada barra = movimientos de ese periodo."""
     rows = session.execute(
         select(MrrMovement.occurred_at, MrrMovement.kind, MrrMovement.delta_mrr_cents)
-        .where(MrrMovement.occurred_at >= since).order_by(MrrMovement.occurred_at)
+        .outerjoin(AppUser, AppUser.firebase_uid == MrrMovement.firebase_uid)
+        .where(MrrMovement.occurred_at >= since, or_(AppUser.firebase_uid.is_(None), AppUser.is_demo.is_(False)))
+        .order_by(MrrMovement.occurred_at)
     ).all()
     out: dict[str, dict[str, Any]] = {}
     for at, kind, delta in rows:
@@ -935,13 +950,25 @@ def record_ai_event(**fields: Any) -> None:
         logger.warning("[ai] no se registró el uso (%s).", exc_label(exc, with_message=True))
 
 
-def ai_hits_saved_usd(session: Session, since: datetime) -> dict[str, float]:
-    """Ahorro estimado por caché: aciertos × costo medio de una llamada real (mismo periodo)."""
-    avg = session.execute(
-        select(func.avg(AiUsageEvent.cost_usd)).where(
-            AiUsageEvent.created_at >= since, AiUsageEvent.cache_hit.is_(False), AiUsageEvent.cost_usd > 0)
-    ).scalar() or 0.0
-    hits = session.execute(
-        select(func.count(AiUsageEvent.id)).where(AiUsageEvent.created_at >= since, AiUsageEvent.cache_hit.is_(True))
-    ).scalar() or 0
-    return {"cacheHits": int(hits), "avgCallCostUsd": float(avg), "estimatedSavedUsd": float(avg) * int(hits)}
+def ai_hits_saved_usd(session: Session, since: datetime) -> dict[str, Any]:
+    """Ahorro estimado por caché, POR MODELO: aciertos de cada modelo × costo medio de una llamada real de ESE modelo
+    (mismo periodo). Con un promedio global, un acierto de un modelo barato se valoraba al precio del caro. Si un
+    modelo no tuvo llamadas reales en el periodo, se usa el promedio global."""
+    base = (AiUsageEvent.created_at >= since,)
+    avg_all = float(session.execute(
+        select(func.avg(AiUsageEvent.cost_usd)).where(*base, AiUsageEvent.cache_hit.is_(False), AiUsageEvent.cost_usd > 0)
+    ).scalar() or 0.0)
+    avg_by = {m: float(a or 0.0) for m, a in session.execute(
+        select(AiUsageEvent.model_used, func.avg(AiUsageEvent.cost_usd))
+        .where(*base, AiUsageEvent.cache_hit.is_(False), AiUsageEvent.cost_usd > 0)
+        .group_by(AiUsageEvent.model_used)).all()}
+    hits_by = {m: int(n) for m, n in session.execute(
+        select(AiUsageEvent.model_used, func.count(AiUsageEvent.id))
+        .where(*base, AiUsageEvent.cache_hit.is_(True)).group_by(AiUsageEvent.model_used)).all()}
+    by_model = {}
+    for m, n in hits_by.items():
+        a = avg_by.get(m) or avg_all
+        by_model[m or "—"] = {"cacheHits": n, "avgCallCostUsd": a, "estimatedSavedUsd": a * n}
+    hits = sum(hits_by.values())
+    return {"cacheHits": hits, "avgCallCostUsd": avg_all,
+            "estimatedSavedUsd": sum(v["estimatedSavedUsd"] for v in by_model.values()), "byModel": by_model}

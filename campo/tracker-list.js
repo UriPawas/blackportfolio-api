@@ -501,8 +501,10 @@
     });
   }
   function openImport() {
-    if (atLimit()) { var s0 = openSheet('Límite de portafolios', limitHTML()); wirePlan(s0); return; }
+    /* demo primero (solo lectura); importar a un portafolio existente no crea otro, así que el tope solo aplica al alta */
+    if (T.readonly) { toast((window.CAMPO_REAL && window.CAMPO_REAL.readonlyMsg) || 'Modo demo · solo lectura. Crea tu cuenta para armar tus propios portafolios.'); return; }
     if (window.CAMPO_REAL && window.CampoImport && window.CAMPO_REAL.write && window.CAMPO_REAL.write.importTx) { openImportReal(); return; }
+    if (atLimit()) { var s0 = openSheet('Límite de portafolios', limitHTML()); wirePlan(s0); return; }
     var sh = openSheet('Importar CSV',
       '<p class="tkl-lead">Sube un archivo con una fila por posición. Columnas esperadas: <code>ticker</code>, <code>cantidad</code>, <code>costo_promedio</code> y <code>moneda</code> (opcional, MXN por defecto). Es una demostración: nada sale de tu equipo.</p>' +
       '<label class="tkl-drop" id="tklDrop"><input type="file" class="tkl-file" accept=".csv,text/csv" id="tklFile" data-autofocus><span class="tkl-drop-t">' + ic('up') + '<strong>Arrastra tu CSV aquí</strong><span>o toca para elegir un archivo</span></span></label>' +

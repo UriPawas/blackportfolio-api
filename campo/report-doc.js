@@ -190,8 +190,11 @@
     if (wC) recon.push(tr([td(MINUS + ' ' + S.perf.r.wd), td(centsAbs(wC), 'n')]));
     if (oC) recon.push(tr([td((oC > 0 ? '+ ' : MINUS + ' ') + S.perf.r.other), td(centsAbs(oC), 'n')]));
     recon.push(tr([td((gC >= 0 ? '+ ' : MINUS + ' ') + (gC >= 0 ? S.perf.r.gain : S.perf.r.loss)), td(centsAbs(gC), 'n ' + sgn(gC))]));
-    var parts = S.perf.r.within(Math.abs(K.dividends) > 0.5 ? F.money(K.dividends) : '', Math.abs(R.fx.effect) > 0.5 && R.composition.end.usdShare > 0.05 ? F.smoney(R.fx.effect) : '');
-    if (Math.abs(K.dividends) > 0.5 || (Math.abs(R.fx.effect) > 0.5 && R.composition.end.usdShare > 0.05)) recon.push('<tr class="sub"><td colspan="2">' + esc(parts) + '</td></tr>');
+    /* el efecto cambiario se cuenta si es material (> 0.2 % del patrimonio final), no por el peso en moneda de fuera AL CIERRE:
+       quien vendió sus dólares dentro del periodo tuvo ese efecto y no aparecía */
+    var fxOn = !!R.fx && Math.abs(R.fx.effect) > 0.5 && Math.abs(R.fx.effect) > 0.002 * Math.abs(K.vEnd);
+    var parts = S.perf.r.within(Math.abs(K.dividends) > 0.5 ? F.money(K.dividends) : '', fxOn ? F.smoney(R.fx.effect) : '');
+    if (Math.abs(K.dividends) > 0.5 || fxOn) recon.push('<tr class="sub"><td colspan="2">' + esc(parts) + '</td></tr>');
     recon.push(tr([td('= ' + S.perf.r.end(F.dLong(per.end))), td(centsAbs(eC), 'n')], 'tot'));
     blocks.push('<div class="crd-recon"><h3 class="crd-h3" data-keep-with-next>' + esc(S.perf.recon) + '</h3><table class="crd-t crd-t-rec">' + colgroup([498, 200]) + '<tbody>' + recon.join('') + '</tbody></table><p class="crd-cap">' + esc(S.perf.reconCap) + '</p></div>');
     /* poder adquisitivo: lo aportado actualizado por inflación desde su fecha; la ganancia que de verdad aumentó el poder de compra */
@@ -279,7 +282,7 @@
       var lines = [];
       if (hasS && (cS.usdShare > 0.02 || cE.usdShare > 0.02) && Math.abs(cE.usdShare - cS.usdShare) >= 0.0005) lines.push(S.comp.usd(nf0.format(cS.usdShare * 100) + ' %', nf0.format(cE.usdShare * 100) + ' %'));
       else if (cE.usdShare > 0.02) lines.push(S.comp.usdOnly(nf0.format(cE.usdShare * 100) + ' %'));
-      if (R.fx && cE.usdShare > 0.1 && Math.abs(R.fx.effect) > 0.5) lines.push(S.comp.fx(n2(R.fx.start), n2(R.fx.end), pc(R.fx.r, 1), F.money(Math.abs(R.fx.effect)), R.fx.effect >= 0));
+      if (R.fx && Math.abs(R.fx.effect) > 0.5 && Math.abs(R.fx.effect) > 0.002 * Math.abs(R.kpis.vEnd)) lines.push(S.comp.fx(n2(R.fx.start), n2(R.fx.end), pc(R.fx.r, 1), F.money(Math.abs(R.fx.effect)), R.fx.effect >= 0));
       if (cE.effN > 0) lines.push(S.comp.effN(nf1.format(cE.effN)));
       if (lines.length) blocks.push(p(lines.join(' ')));
       /* posiciones: unión de inicio y fin */

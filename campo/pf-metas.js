@@ -213,7 +213,7 @@
         '</article>';
     }
     function realTxt() { return st.real ? 'valor de hoy' : 'valor del año de la meta'; }
-    function rangeSpec(g, eng) { var need = eng.need.p90 != null ? eng.need.p90 : 0, mx = Math.max(need, g.monthly, 1000) * 1.5, stp = mx <= 20000 ? 100 : mx <= 100000 ? 500 : 1000; return { max: Math.ceil(mx / stp) * stp, step: stp }; }
+    function rangeSpec(g, eng) { var need = eng.need.p90 != null ? eng.need.p90 : 0, mx = Math.max(need, g.monthly, mxs(1000)) * 1.5, stp = mx <= mxs(20000) ? mxs(100) : mx <= mxs(100000) ? mxs(500) : mxs(1000);   /* umbrales en pesos llevados a la moneda base */ return { max: Math.ceil(mx / stp) * stp, step: stp }; }
     function status(p) { return p >= Q ? ['Muy probable', 'gain'] : p >= 0.5 ? ['Incierta', 'flat'] : ['Poco probable', 'loss']; }
     function setRing(c, p) {
       c.pd = p; var rf = c.rf; rf.setAttribute('stroke-dashoffset', (100 - clamp(p, 0, 1) * 100).toFixed(2)); rf.style.opacity = p < 0.004 ? '0' : '1';
@@ -286,7 +286,7 @@
 
     function paintUnit() {
       var asg = sumShare(), val = inp.value * Math.min(asg, 100) / 100;
-      unitEl.innerHTML = (st.real ? 'Todo está en <strong>valor de hoy</strong>: descontamos la inflación esperada (' + nf1.format(CM.A.infl * 100) + ' % anual) para que ' + '<span class="num">' + fM(1000000) + '</span> signifique lo mismo que hoy.' : 'Los montos están en <strong>valor futuro</strong>, sin descontar la inflación: ' + fM(1000000) + ' dentro de 20 años comprará bastante menos que hoy.') +
+      unitEl.innerHTML = (st.real ? 'Todo está en <strong>valor de hoy</strong>: descontamos la inflación esperada (' + nf1.format(CM.A.infl * 100) + ' % anual) para que ' + '<span class="num">' + fM(mxs(1000000)) + '</span> signifique lo mismo que hoy.' : 'Los montos están en <strong>valor futuro</strong>, sin descontar la inflación: ' + fM(mxs(1000000)) + ' dentro de 20 años comprará bastante menos que hoy.') +
         (st.goals.length ? ' Asignado a metas: <strong class="num">' + asg + ' %</strong> del portafolio (' + fM(inp.value * asg / 100) + ' de ' + fM(inp.value) + ').' : '');
     }
     function paintWarn() {
