@@ -12,6 +12,7 @@ from cryptography.fernet import Fernet
 from firebase_admin import storage
 from sqlalchemy import inspect
 
+import admin_models
 from persistence import (
     AiUsage,
     AnalyticsEvent,
@@ -56,6 +57,8 @@ MODEL_TABLES = (
     ("user_notifications", UserNotification),
     ("analytics_events", AnalyticsEvent),
     ("ai_usage", AiUsage),
+    # Panel de administración: libro de Stripe, CRM, uso de IA y la BITÁCORA INMUTABLE (admin_audit_log).
+    *admin_models.BACKUP_TABLES,
 )
 
 

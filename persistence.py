@@ -22,7 +22,8 @@ from firebase_admin import credentials
 from pydantic import BaseModel
 from slowapi import Limiter
 from slowapi.util import get_remote_address
-from sqlalchemy import JSON, DateTime, Float, ForeignKey, Integer, String, Text, create_engine, delete, select, update
+from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, Text, create_engine, delete, select, update
+from sqlalchemy import false as _sa_false, func
 from sqlalchemy.dialects.postgresql import insert as _pg_insert
 from sqlalchemy.dialects.sqlite import insert as _sqlite_insert
 from sqlalchemy.engine import make_url
@@ -312,6 +313,11 @@ class AppUser(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     profile_data: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    # Panel de administración: la cuenta demo jamás cuenta en KPIs; el proveedor de acceso y el
+    # customer de Stripe salen de profile_data/token pero aquí están indexables.
+    is_demo: Mapped[bool] = mapped_column(Boolean, default=False, server_default=_sa_false())
+    auth_provider: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    stripe_customer_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
 
 class PortfolioSnapshot(Base):
@@ -326,6 +332,12 @@ class PortfolioSnapshot(Base):
     source: Mapped[str] = mapped_column(String(40), default="app")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    # Metadatos AGREGADOS para el panel de administración (Zero-Knowledge: solo conteos y divisas,
+    # nunca tickers, cantidades ni saldos). Los mantiene replace_portfolios con admin_models.portfolio_stats.
+    portfolio_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    position_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    tx_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    currencies_json: Mapped[list | None] = mapped_column(JSON, nullable=True)
 
 
 class SecurityActivity(Base):
@@ -345,6 +357,14 @@ class BillingEvent(Base):
     event_type: Mapped[str] = mapped_column(String(120), index=True)
     firebase_uid: Mapped[str | None] = mapped_column(String(128), index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    # Libro de eventos (panel de administración): cuándo lo emitió Stripe, a qué objeto se refiere y qué se hizo con él.
+    stripe_created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    customer_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    subscription_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    invoice_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    processing_status: Mapped[str | None] = mapped_column(String(20), nullable=True)   # processed|stale|orphan|error
+    error_detail: Mapped[str | None] = mapped_column(Text, nullable=True)
+    payload_summary: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
 
 class TotpCredential(Base):
@@ -394,6 +414,13 @@ class Feedback(Base):
     app_version: Mapped[str | None] = mapped_column(String(40))
     status: Mapped[str] = mapped_column(String(20), default="new", index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    # Bandeja de soporte (panel de administración): prioridad, responsable y tiempos de respuesta.
+    priority: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    assigned_to: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    internal_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    first_response_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    resolved_by: Mapped[str | None] = mapped_column(String(128), nullable=True)
 
 
 class BetaAllowlist(Base):
@@ -508,6 +535,9 @@ class AiCache(Base):
     # De quién es la respuesta (la clave es un hash y no lo dice): sin esto no se podía borrar al eliminar la cuenta ni exportarla.
     # Las filas anteriores quedan sin dueño y caducan solas por AI_CACHE_TTL_SECONDS.
     firebase_uid: Mapped[str | None] = mapped_column(String(128), index=True, nullable=True)
+    # Cuántas veces se sirvió esta respuesta sin pagar otra llamada (ahorro de IA en el panel de administración).
+    hit_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    last_hit_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 # Hosts a los que NO se exige TLS: la propia máquina y la red privada de Railway
@@ -574,6 +604,7 @@ def create_tables() -> None:
     Base.metadata.create_all(engine)
     _widen_totp_secret_columns(engine)
     _add_ai_cache_owner(engine)
+    admin_models.run_migrations(engine)   # columnas, índices y relleno del panel de administración (idempotente)
 
 
 def _widen_totp_secret_columns(engine) -> None:
@@ -808,6 +839,8 @@ def upsert_user(session: Session, token: dict[str, Any]) -> AppUser:
             created_at=current_time,
             last_seen_at=current_time,
             profile_data={},
+            is_demo=is_demo_account(token),
+            auth_provider=_auth_provider(token),
         )
         session.add(user)
     else:
@@ -817,8 +850,20 @@ def upsert_user(session: Session, token: dict[str, Any]) -> AppUser:
         user.role = role
         user.last_seen_at = current_time
         user.plan = normalize_plan(user.plan)
+        user.is_demo = is_demo_account(token)
+        user.auth_provider = _auth_provider(token) or user.auth_provider
+        cust = (user.profile_data or {}).get("stripeCustomerId")
+        if cust and user.stripe_customer_id != cust:
+            user.stripe_customer_id = cust
         _maybe_expire_beta_grant(user)
     return user
+
+
+def _auth_provider(token: dict[str, Any]) -> str | None:
+    """password | google.com | custom (la cuenta demo entra por custom token). Solo informativo."""
+    fb = token.get("firebase")
+    prov = fb.get("sign_in_provider") if isinstance(fb, dict) else None
+    return str(prov)[:40] if prov else None
 
 
 def _maybe_expire_beta_grant(user: "AppUser") -> None:
@@ -826,11 +871,28 @@ def _maybe_expire_beta_grant(user: "AppUser") -> None:
     lo degrada a Explorer. Se evalúa de forma perezosa en cada bootstrap/escritura,
     así no hace falta un job en segundo plano."""
     profile = user.profile_data or {}
-    grant = profile.get("betaGrant")
-    if not grant or grant.get("expired"):
-        return
     if profile.get("billingStatus") == "active":
-        return  # pagó por Stripe: el plan real manda sobre la beta
+        return  # pagó por Stripe: el plan real manda sobre la beta y sobre la cortesía
+    # Cortesía (comp) que concedió el equipo: manda sobre la beta y caduca por su propia fecha. Antes un plan
+    # fijado a mano en el panel quedaba a merced del betaGrant del mismo usuario y se degradaba en silencio.
+    comp = profile.get("compGrant")
+    if isinstance(comp, dict) and not comp.get("expired"):
+        comp_exp = comp.get("expiresAt")
+        try:
+            comp_expired = bool(comp_exp) and datetime.fromisoformat(comp_exp) < utc_now()
+        except (ValueError, TypeError):
+            comp_expired = False
+        if not comp_expired:
+            return   # cortesía vigente (o sin fecha): la beta no la pisa
+        profile = dict(profile)
+        profile["compGrant"] = dict(comp, expired=True)
+        profile["billingStatus"] = "comp_expired"
+        user.profile_data = profile
+        user.plan = "Explorer"
+        return
+    grant = profile.get("betaGrant")
+    if not grant or grant.get("expired") or grant.get("superseded"):
+        return
     expires_at = grant.get("expiresAt")
     try:
         expired = bool(expires_at) and datetime.fromisoformat(expires_at) < utc_now()
@@ -924,6 +986,8 @@ def redeem_beta_code(session: Session, token: dict[str, Any], raw_code: str) -> 
         detail=f"code={code}; plan={plan}; expires={expires_at.isoformat()}",
         created_at=granted_at,
     ))
+    # Quién canjeó qué código: base del ROI de cada código en el panel (conversión a pago).
+    session.add(admin_models.BetaCodeRedemption(code=code, firebase_uid=user.firebase_uid, redeemed_at=granted_at))
     session.commit()
     return {"ok": True, "plan": plan, "expiresAt": expires_at.isoformat()}
 
@@ -1419,6 +1483,7 @@ def current_ai_user(
     ensure_writable_account(token)
     user = upsert_user(session, token)
     session.commit()
+    admin_models.touch_activity(session, token["uid"], normalize_plan(user.plan))   # actividad del día para el panel (no es demo: ya se rechazó)
     return {"uid": token["uid"], "plan": normalize_plan(user.plan)}
 
 
@@ -1491,6 +1556,10 @@ def ai_cache_get(session: Session, cache_key: str) -> dict[str, Any] | None:
         session.delete(row)
         session.commit()
         return None
+    # Ahorro de IA: cada acierto se cuenta (el panel lo multiplica por el costo medio de una llamada).
+    row.hit_count = (row.hit_count or 0) + 1
+    row.last_hit_at = utc_now()
+    session.commit()
     return {"text": row.text, "model": row.model}
 
 
@@ -1763,6 +1832,9 @@ def account_bootstrap(
     snapshot = session.get(PortfolioSnapshot, token["uid"])
     session.commit()
     demo = is_demo_account(token)
+    if not demo:
+        # Actividad real del día (DAU/WAU/MAU y cohortes del panel): una fila por usuario y día, sin eventos ni montos.
+        admin_models.touch_activity(session, user.firebase_uid, normalize_plan(user.plan))
     portfolios = snapshot.data if snapshot else None
     seeded = False
     if demo and not portfolios:   # demo sin datos guardados: portafolios de ejemplo (no se guardan; la cuenta es de solo lectura)
@@ -1915,13 +1987,17 @@ def replace_portfolios(
             created_at=current_time,
             updated_at=current_time,
         )
+        admin_models.apply_snapshot_stats(snapshot, payload.portfolios)
         session.add(snapshot)
         event = "portfolio_migrated" if payload.source.startswith("migration") else "portfolio_created"
     elif snapshot.checksum == checksum:
+        if snapshot.portfolio_count is None:   # fila anterior al panel: se rellena sin esperar a un cambio real
+            admin_models.apply_snapshot_stats(snapshot, snapshot.data)
         session.commit()
         return {"ok": True, "checksum": checksum, "version": snapshot.version, "unchanged": True}
     else:
         snapshot.data = payload.portfolios
+        admin_models.apply_snapshot_stats(snapshot, payload.portfolios)
         snapshot.checksum = checksum
         snapshot.version += 1
         snapshot.source = payload.source[:40]
@@ -2151,11 +2227,11 @@ def purge_old_analytics(session: Session, days: int | None = None) -> int:
 
 
 def _erase_user_rows(session: Session, uid: str, email: str | None = None) -> None:
-    for model in _USER_OWNED_MODELS:
+    for model in _USER_OWNED_MODELS + admin_models.USER_OWNED_MODELS:   # + CRM, canjes, actividad diaria, uso de IA
         session.execute(delete(model).where(model.firebase_uid == uid))
     em = (email or "").strip().lower()
     if em:   # el correo en la lista de la beta también es un dato personal que se queda
-        session.execute(delete(BetaAllowlist).where(BetaAllowlist.email == em))
+        session.execute(delete(BetaAllowlist).where(func.lower(BetaAllowlist.email) == em))
     _forget_cached_tokens(uid)
 
 
@@ -2341,6 +2417,7 @@ def purge_user(session: Session, uid: str | None = None, email: str | None = Non
 
     # Resuelve el uid de Firebase a partir del correo (caso típico: la fila de
     # Postgres ya se borró a mano, pero la identidad sigue viva en Firebase Auth).
+    _release_connection(session)   # sin conexión del pool retenida mientras se habla con Firebase
     try:
         initialize_firebase_admin()
         if email_l:
@@ -2351,9 +2428,10 @@ def purge_user(session: Session, uid: str | None = None, email: str | None = Non
     except Exception:
         pass
 
-    # Añade uids que coincidan por correo en Postgres.
+    # Añade uids que coincidan por correo en Postgres. SIN distinguir mayúsculas: Firebase conserva el correo tal como se
+    # escribió al registrarse ("Ana@Mail.com") y la comparación exacta dejaba la fila viva tras la «purga».
     if email_l:
-        for u in session.query(AppUser).filter(AppUser.email == email_l).all():
+        for u in session.query(AppUser).filter(func.lower(AppUser.email) == email_l).all():
             uids.add(u.firebase_uid)
 
     for u in uids:
@@ -2362,10 +2440,13 @@ def purge_user(session: Session, uid: str | None = None, email: str | None = Non
             # Limpieza administrativa (cuentas de prueba): si la cuenta tuviera una suscripción
             # viva, también se cancela. Best-effort: un fallo de Stripe no frena la limpieza,
             # pero queda en el log para cancelarla a mano.
+            profile_copy = dict(app_user.profile_data or {})
+            _release_connection(session)   # la cancelación es HTTP: se suelta la conexión antes (el perfil ya está en memoria)
             try:
-                cancel_stripe_subscriptions(app_user.profile_data or {})
+                cancel_stripe_subscriptions(profile_copy)
             except Exception as exc:  # noqa: BLE001
                 logger.error("purge_user: no se pudo cancelar la suscripción de %s: %s", u, exc_label(exc))
+            app_user = session.get(AppUser, u)   # tras el rollback la instancia anterior quedó expirada
         _erase_user_rows(session, u)
         if app_user is not None:
             if not email_l:
@@ -2374,9 +2455,7 @@ def purge_user(session: Session, uid: str | None = None, email: str | None = Non
 
     # Quita el correo de la allowlist para que no quede autorizado tras el borrado.
     if email_l:
-        entry = session.get(BetaAllowlist, email_l)
-        if entry is not None:
-            session.delete(entry)
+        session.execute(delete(BetaAllowlist).where(func.lower(BetaAllowlist.email) == email_l))
     session.commit()
 
     # Borra cada identidad de Firebase Auth (best-effort, ya sin datos en Postgres).
@@ -2439,7 +2518,11 @@ def submit_feedback(
         created_at=utc_now(),
     )
     session.add(fb)
+    # Telemetría de producto del lado del servidor: el formulario de Ajustes (campo/settings-account.js) no emite eventos por sí solo.
+    session.add(AnalyticsEvent(firebase_uid=token["uid"], event="feedback_sent", props={"category": fb.category[:40]},
+                               plan=fb.plan, path=None, created_at=utc_now()))
     session.commit()
+    admin_models.touch_activity(session, token["uid"], fb.plan)
     return {"ok": True, "id": fb.id}
 
 
@@ -2650,3 +2733,8 @@ def install_persistence(app) -> None:
             create_tables()
             _encrypt_legacy_totp_secrets()
             _scrub_actor_from_activity()
+
+
+# Tablas y migraciones del panel de administración. AL FINAL a propósito: admin_models toma `Base` y otros nombres de
+# este módulo, y así Base.metadata.create_all (también el de las pruebas) ve las tablas nuevas.
+import admin_models  # noqa: E402,F401
