@@ -304,13 +304,24 @@ async function runGoogleLogin(span, original) {
   const betaRedeemed = await redeemLoginBetaCode();
   if (consent) {
     showLoginMessage("Guardando tu consentimiento…", "info");
+    let saved = false;
     try {
       // Cuenta nueva: su perfil diferido (nombre, plan pedido) se escribe junto con el consentimiento.
       if (result.isNew) await window.BlackPortfolioAuth.completeGoogleSignup(consent);
       // Y el consentimiento, SIEMPRE por la ruta dedicada y ESPERADO: el setExtra de antes lo mandaba sin await y la redirección
       // posterior (a Stripe o a main.html) cancelaba la petición en vuelo; sin allowlist, además, el PATCH del perfil daba 403.
-      await window.BlackPortfolioAuth.saveConsent(consent);
+      // Y se COMPRUEBA su resultado: un 503 o una red caída se ignoraban y la cuenta quedaba sin la prueba del consentimiento.
+      saved = await saveConsentVerified(consent);
     } catch {}
+    if (!saved) {
+      _loginFlowActive = false;
+      // Cuenta recién creada y sin su consentimiento guardado: se descarta como si lo hubiera rechazado, para que volver a
+      // pulsar «Continuar con Google» sea un alta nueva y lo vuelva a pedir (si no, la siguiente entrada la tomaría por una cuenta existente).
+      if (result.isNew) { try { await window.BlackPortfolioAuth.discardUnconsentedAccount(); } catch {} }
+      try { await window.BlackPortfolioAuth.clearSession(); } catch {}
+      showLoginMessage("No pudimos guardar tu consentimiento (conexión o servidor). No se creó la cuenta: vuelve a pulsar «Continuar con Google» para reintentar.", "error");
+      return;
+    }
   }
   if (betaRedeemed) { await handlePostAuth(result.user); return; }
 
@@ -329,12 +340,39 @@ async function runGoogleLogin(span, original) {
     return;
   }
   if (needsPlanSelection) {
-    showLoginMessage("Elige tu plan para continuar…", "info");
-    const choice = await window.BlackPortfolioPlanPicker.run();
-    if (choice && choice.paid) return; // redirigiendo a Stripe
+    const pickPlan = async () => {
+      showLoginMessage("Elige tu plan para continuar…", "info");
+      const choice = await window.BlackPortfolioPlanPicker.run();
+      if (choice && choice.paid) return; // redirigiendo a Stripe
+      await handlePostAuth(result.user);
+    };
+    // El 2FA es obligatorio ANTES de contratar (igual que en registro.js): sin autenticador activo no se llega a Stripe. Al activarlo,
+    // el diálogo sigue con el selector de plan en lugar de saltar a la app.
+    if (!(await window.BlackPortfolioAuth.isTwoFactorEnabled(result.user.id))) {
+      showLoginMessage("", "");
+      showSetupOverlay(result.user.id, pickPlan);
+      return;
+    }
+    await pickPlan();
+    return;
   }
 
   await handlePostAuth(result.user);
+}
+
+// Guarda el consentimiento y COMPRUEBA la respuesta del servidor. Un fallo transitorio (red, 503) se reintenta solo dos veces con espera
+// creciente; si sigue fallando devuelve false y quien llama muestra el error. Antes el resultado se ignoraba por completo.
+async function saveConsentVerified(consent) {
+  for (let intento = 1; intento <= 3; intento++) {
+    let r = null;
+    try { r = await window.BlackPortfolioAuth.saveConsent(consent); } catch {}
+    if (r && r.ok) return true;
+    if (intento < 3) {
+      showLoginMessage("No pudimos guardar tu consentimiento. Reintentando…", "info");
+      await new Promise((res) => setTimeout(res, 800 * intento));
+    }
+  }
+  return false;
 }
 
 // ── Probar la demo: la cuenta demo no usa contraseña (entra con un token del servidor), así que un clic basta ──
@@ -609,7 +647,8 @@ function showOtpOverlay(uid) {
 }
 
 // ── Mandatory 2FA Setup Overlay (when user has no 2FA yet) ────────────────────
-function showSetupOverlay(uid) {
+// onDone (opcional): qué hacer al activarlo en lugar de entrar a la app (p. ej. seguir al selector de plan antes de ir a Stripe).
+function showSetupOverlay(uid, onDone) {
   const overlay   = document.getElementById("totpSetupOverlay");
   const loading   = document.getElementById("totpSetupLoading");
   const content   = document.getElementById("totpSetupContent");
@@ -732,8 +771,13 @@ function showSetupOverlay(uid) {
     const result = await window.BlackPortfolioAuth.verifyTwoFactorSetup(code);
     if (result.ok) {
       trustDevice(uid);
-      msg.textContent = "✓ Verificación activada. Entrando…";
       msg.className = "totp-setup-msg form-message success";
+      if (onDone) {
+        msg.textContent = "✓ Verificación activada.";
+        setTimeout(() => { overlay.classList.add("hidden"); if (_dialogCtl.setup) _dialogCtl.setup.abort(); Promise.resolve(onDone()).catch(() => { _loginFlowActive = false; showLoginMessage("No pudimos continuar con la selección de plan. Recarga la página e inténtalo de nuevo.", "error"); }); }, 700);
+        return;
+      }
+      msg.textContent = "✓ Verificación activada. Entrando…";
       setTimeout(() => { window.location.href = afterLoginUrl(); }, 700);
       return;
     }

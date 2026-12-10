@@ -509,10 +509,25 @@ if (googleSignupBtn) {
     // El consentimiento se ESPERA antes de cualquier redirección: antes se mandaba sin await y el salto a main.html o a Stripe
     // cancelaba la petición en vuelo, así que la prueba del consentimiento (LFPDPPP) se perdía en silencio.
     const consent = { terms: true, comms: !!(acceptComms && acceptComms.checked) };
+    // Se COMPRUEBA que el servidor lo guardó (antes un 503 o una red caída se ignoraban). Solo bloquea a una cuenta NUEVA: una que ya existía
+    // pudo tener 2FA activo y aquí aún no tiene su código, así que su consentimiento (dado al registrarse) se sigue guardando sin frenarla.
+    let consentSaved = false;
     try {
       if (result.isNew) await window.BlackPortfolioAuth.completeGoogleSignup(consent);   // perfil diferido + consentimiento
-      await window.BlackPortfolioAuth.saveConsent(consent);                               // y por la ruta que no depende de la allowlist
+      for (let intento = 1; intento <= 3 && !consentSaved; intento++) {
+        const r = await window.BlackPortfolioAuth.saveConsent(consent);                  // y por la ruta que no depende de la allowlist
+        if (r && r.ok) { consentSaved = true; break; }
+        if (!result.isNew) break;
+        if (intento < 3) { showFormMessage('No pudimos guardar tu consentimiento. Reintentando…', 'info'); await new Promise((res) => setTimeout(res, 800 * intento)); }
+      }
     } catch {}
+    if (result.isNew && !consentSaved) {
+      // Sin la prueba del consentimiento no se deja abierta la cuenta nueva: se descarta para que volver a pulsar el botón sea un alta limpia.
+      try { await window.BlackPortfolioAuth.discardUnconsentedAccount(); } catch {}
+      try { await window.BlackPortfolioAuth.clearSession(); } catch {}
+      showFormMessage('No pudimos guardar tu consentimiento (conexión o servidor). No se creó la cuenta: vuelve a pulsar «Registrarse con Google» para reintentar.', 'error');
+      return;
+    }
 
     const finish = async () => {
       if (redeemed) { window.location.href = 'main.html'; return; }

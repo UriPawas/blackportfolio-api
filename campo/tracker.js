@@ -455,6 +455,23 @@
     T.portfolios.forEach(function (p, k) { var s = BASE[p.id]; if (!s) return; var q = build(s); q.name = p.name; q.slot = p.slot; q.color = p.color; T.portfolios[k] = q; });
     T.txVersion++; recompute(); emit('change', { type: 'base', base: B, quiet: !!quiet }); return true;
   };
+  /* Informes: corre fn() con la moneda B y deja la app EXACTAMENTE como estaba, SIN emitir 'change'. setBase emitía al entrar y al salir
+     (Informes y pf-resumen reaccionaban a cada uno y volvían a construir el informe en bucle hasta congelar el navegador). Aquí solo se
+     cambian y se devuelven referencias: la restauración no reconstruye nada. */
+  T.withBase = function (B, fn) {
+    if (!REAL || !okCcy(B) || B === T.base) return fn();
+    var sBase = T.base, dBase = D.base, sFx = fxSeries.slice(), sUsd = T.fx.usdmxn, sFor = T.fx.foreign, sCache = mxnCache, sPf = T.portfolios.slice(), sTot = T.total;
+    try {
+      T.base = B; D.base = B; applyFx(); mxnCache = {};
+      T.portfolios.forEach(function (p, k) { var s = BASE[p.id]; if (!s) return; var q = build(s); q.name = p.name; q.slot = p.slot; q.color = p.color; T.portfolios[k] = q; });
+      T.txVersion++; recompute();
+      return fn();
+    } finally {
+      T.base = sBase; D.base = dBase; fxSeries.set(sFx); T.fx.usdmxn = sUsd; T.fx.foreign = sFor; mxnCache = sCache;
+      for (var k = 0; k < sPf.length; k++) T.portfolios[k] = sPf[k];
+      T.portfolios.length = sPf.length; T.total = sTot; T.txVersion++; /* otra versión: ningún caché hecho en B se confunde con uno de la base original */
+    }
+  };
   /* el usuario elige la moneda de una vista ('todos' = consolidado); se recuerda en este navegador */
   T.setViewCcy = function (id, ccy) {
     if (!okCcy(ccy)) return;

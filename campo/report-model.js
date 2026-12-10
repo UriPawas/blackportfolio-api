@@ -330,6 +330,8 @@
     if (!window.CAMPO_REAL || !T.setBase || !T.viewCcy) return fn(pf);
     var id = isTodos(pf) ? 'todos' : (typeof pf === 'string' ? pf : pf && pf.id), want = T.viewCcy(id), prev = T.base;
     if (!id || want === prev) return fn(pf);
+    /* withBase no emite 'change': setBase lo hacía al entrar y al salir y Informes se repintaba (y reconstruía) en bucle */
+    if (T.withBase) return T.withBase(want, function () { return fn(id === 'todos' ? 'todos' : T.get(id)); });
     T.setBase(want, true);
     try { return fn(id === 'todos' ? 'todos' : T.get(id)); } finally { T.setBase(prev, true); }
   }

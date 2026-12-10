@@ -44,7 +44,8 @@
       var tabs = [['profile', 'Perfil & CRM', profile], ['billing', 'Facturación', billing], ['usage', 'Uso & IA', usage], ['support', 'Soporte', support], ['security', 'Seguridad', security]];
       var show = function (i) {
         A.$$('button', dr.tabs).forEach(function (b, j) { b.setAttribute('aria-selected', String(i === j)); });
-        A.mount(dr.body, tabs[i][2](d, function () { openClient(uid); })); dr.body.scrollTop = 0;
+        /* tras guardar CRM, plan o 2FA se repinta TAMBIÉN la tabla (A.reload reabre el cajón por el hash); antes la fila seguía con el plan y los chips viejos */
+        A.mount(dr.body, tabs[i][2](d, function () { A.reload(); })); dr.body.scrollTop = 0;
       };
       A.mount(dr.tabs, tabs.map(function (t, i) { return h('button', { type: 'button', role: 'tab', text: t[1], on: { click: function () { show(i); } } }); })); dr.tabs.setAttribute('role', 'tablist');
       show(0);
@@ -105,7 +106,7 @@
     if (A.can('clients.delete') && !d.isDemo) acts.appendChild(h('button', { class: 'btn danger btn-sm', type: 'button', text: 'Eliminar cuenta', on: { click: async function () {
       var r = await A.confirm({ title: 'Eliminar la cuenta por completo', body: 'Borra su perfil, portafolios, CRM y la identidad de Firebase; cancela su suscripción. No se puede deshacer. Escribe su correo para confirmar.', label: 'Eliminar para siempre', danger: true, confirmText: d.email, field: { label: 'Correo de la cuenta', type: 'text' } }); if (!r) return;
       var why = await A.confirm({ title: 'Motivo de la baja', label: 'Eliminar', danger: true, field: { label: 'Motivo (mín. 5 caracteres)', min: 5 } }); if (!why) return;
-      try { await A.api('/clients/' + d.uid, { method: 'DELETE', body: { confirmEmail: r.value, reason: why.value }, stepUp: true }); A.toast('Cuenta eliminada.'); A.drawer.close(); A.go('#/clients'); } catch (e) { if (e.message !== 'cancelled') A.toast(A.errText(e), 'err'); }
+      try { await A.api('/clients/' + d.uid, { method: 'DELETE', body: { confirmEmail: r.value, reason: why.value }, stepUp: true }); A.toast('Cuenta eliminada.'); A.drawer.close(); A.go('#/clients'); A.reload(); /* sin esto la fila de la cuenta borrada se quedaba en la tabla */ } catch (e) { if (e.message !== 'cancelled') A.toast(A.errText(e), 'err'); }
     } } }));
     if (acts.children.length) { wrap.appendChild(h('h3', { text: 'Acciones' })); wrap.appendChild(acts); }
     return wrap;

@@ -724,13 +724,13 @@
   }
   function retOf(L) { return { amt: L.gain, pct: L.dep ? L.gain / L.dep * 100 : 0 }; }
   function same(a, b) { return a && Math.abs(a.amt - b.amt) < 0.004 && Math.abs(a.pct - b.pct) < 1e-6; }
-  function applyDefinition(T) {
+  function applyDefinition(T, ev) {
     if (applying) return; applying = true;
     try {
       var agg = ledgers(T), changed = false;
       agg.parts.forEach(function (L, i) { var p = T.portfolios[i], r = retOf(L); if (p && !same(p.ret, r)) { p.ret = r; changed = true; } });
       if (T.total) { var rt = retOf(agg); if (!same(T.total.ret, rt)) { T.total.ret = rt; changed = true; } }
-      if (changed) T.emit('change', { type: 'ret' });
+      if (changed) T.emit('change', { type: 'ret', quiet: !!(ev && ev.quiet) });
     } finally { applying = false; }
   }
   function install(T) {
@@ -739,7 +739,7 @@
       var m = base(i); try { var a = ledgers(T), d = a.Dc[i], g = a.V[i] + a.Wc[i] - d; m.ret = g; m.retPct = d ? g / d * 100 : 0; } catch (e) { }
       return m;
     };
-    T.on('change', function () { applyDefinition(T); }); applyDefinition(T);
+    T.on('change', function (ev) { applyDefinition(T, ev); }); applyDefinition(T);
   }
   install(window.CampoTracker);
 

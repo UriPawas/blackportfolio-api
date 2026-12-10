@@ -220,24 +220,24 @@
   var cur = null, seq = 0;
   Admin.route = function () { var p = (location.hash || '').replace(/^#\/?/, '').split('/'); return { id: p[0], arg: p.slice(1).join('/') }; };
   Admin.go = function (hash) { if (location.hash === hash) show(); else location.hash = hash; };
-  async function show() {
+  async function show(force) {
     var r = Admin.route(), id = NAV.some(function (n) { return n.id === r.id && Admin.can(n.perm); }) ? r.id : (NAV.find(function (n) { return Admin.can(n.perm); }) || NAV[0]).id;
     var view = $('#view'), top = $('#topControls');
-    /* misma sección y solo cambió el argumento (abrir un cliente): no se repinta la lista de abajo */
-    if (id === cur && view.dataset.ready === id && Admin.mods[id] && Admin.mods[id].onArg) { Admin.mods[id].onArg(r.arg); return; }
+    /* misma sección y solo cambió el argumento (abrir un cliente): no se repinta la lista de abajo. «Actualizar» y reload() fuerzan el repintado */
+    if (force !== true && id === cur && view.dataset.ready === id && Admin.mods[id] && Admin.mods[id].onArg) { Admin.mods[id].onArg(r.arg); return; }
     var my = ++seq; cur = id; delete view.dataset.ready;
     Admin.$$('.side-nav button').forEach(function (b) { b.classList.toggle('on', b.dataset.id === id); b.toggleAttribute('aria-current', b.dataset.id === id); });
-    Admin.drawer.close(true); Admin.mount(view, Admin.skeleton(4)); Admin.clear(top);
+    Admin.drawer.close(true); Admin.mount(view, Admin.skeleton(4)); Admin.clear(top); pruneCharts(); /* las gráficas de la pestaña anterior ya no están en el DOM: se destruyen */
     try {
       var mod = await loadModule(id); if (my !== seq) return;
       $('#pageTitle').textContent = mod.title; D.title = mod.title + ' · Admin Portify';
       var node = h('div', { class: 'grid' }); Admin.mount(view, node);
-      var ctx = { view: node, controls: top, arg: r.arg, first: id === 'overview' ? Admin.first : null, reload: show };
+      var ctx = { view: node, controls: top, arg: r.arg, first: id === 'overview' ? Admin.first : null, reload: function () { return show(true); } };
       Admin.first = null; await mod.render(ctx); if (my === seq) view.dataset.ready = id;
-    } catch (e) { if (my !== seq) return; Admin.mount(view, Admin.errBox(e, show)); }
+    } catch (e) { if (my !== seq) return; Admin.mount(view, Admin.errBox(e, function () { show(true); })); }
     if (my === seq) { view.focus({ preventScroll: true }); }
   }
-  Admin.reload = function () { show(); };
+  Admin.reload = function () { return show(true); };
   Admin.badges = function (m) {
     Admin.$$('.side-nav .badge').forEach(function (b) { b.remove(); });
     Object.keys(m).forEach(function (id) { var b = $('.side-nav button[data-id="' + id + '"]'); if (b && m[id] > 0) b.appendChild(h('span', { class: 'badge', text: m[id] > 99 ? '99+' : String(m[id]), aria: { label: m[id] + ' pendientes' } })); });
@@ -308,6 +308,12 @@
   /* clearSession borra el token 2FA y su dueño y guarda aparte los datos locales; signOut a secas dejaba el token vivo en el navegador */
   function signOut() {
     try { Auth().stopSessionTimeout(); } catch (e) { }
+    /* el panel de administración no deja confianza 2FA en el navegador: se borra aquí a mano, no solo lo que borre clearSession */
+    try {
+      var cu = Auth().firebaseAuth && Auth().firebaseAuth.currentUser;
+      localStorage.removeItem('bp-2fa-token'); localStorage.removeItem('bp-2fa-owner'); sessionStorage.removeItem('bp-2fa-token');
+      if (cu && cu.uid) localStorage.removeItem('totp_trusted_' + cu.uid);
+    } catch (e) { }
     var go = function () { location.href = 'login.html'; };
     Promise.resolve(Auth().clearSession ? Auth().clearSession() : Auth().firebaseAuth.signOut()).then(go, go);
   }
@@ -352,7 +358,7 @@
     $('#pkOpen').addEventListener('click', pkOpen);
     $('#themeBtn').addEventListener('click', function () { Admin.setTheme(theme() === 'dark' ? 'light' : 'dark'); });
     $('#outBtn').addEventListener('click', signOut);
-    $('#reloadBtn').addEventListener('click', show);
+    $('#reloadBtn').addEventListener('click', function () { show(true); }); /* sin esto el clic llegaba como `force` = evento y, antes, el atajo de onArg lo dejaba sin efecto */
     $('#drawerClose').addEventListener('click', function () { Admin.drawer.close(); });
     $('#drawerBack').addEventListener('click', function () { Admin.drawer.close(); });
     D.addEventListener('keydown', function (e) {

@@ -101,7 +101,12 @@
     CR().periods().forEach(function (p) { h += '<button type="button" class="inf-chip" data-per="' + p.id + '" aria-pressed="' + (form.per === p.id) + '">' + esc(p.name) + '</button>'; });
     return h + '<button type="button" class="inf-chip" data-per="custom" aria-pressed="' + (form.per === 'custom') + '">' + S.custom + '</button>';
   }
+  var rendering = false; /* guarda de re-entrada: pintar la portada construye informes, y eso puede emitir 'change' */
   function renderLanding() {
+    if (rendering) return; rendering = true;
+    try { renderLandingNow(); } finally { rendering = false; }
+  }
+  function renderLandingNow() {
     var C = CR(), t = T(); teardownViewer(true);
     root.className = 'inf'; root.dataset.mode = 'landing';
     if (!C || !t) { root.innerHTML = '<header class="inf-head"><h1 tabindex="-1">' + S.title + '</h1><p>' + S.lede + '</p></header><p class="inf-note">' + S.noData + '</p>'; return; }
@@ -295,14 +300,19 @@
     if (!loaded) load();
     var m = /^#informes(?:\/([\w-]+))?/.exec(location.hash), id = m && m[1];
     if (id) { if (view.mode && view.id === id && root.dataset.mode === 'viewer') return; renderViewer(id); }
-    else { if (root.dataset.mode === 'landing' && $('#infList')) { paintList(false); return; } renderLanding(); focusH1Soft(); }
+    else { if (root.dataset.mode === 'landing' && ($('#infList') || $('.inf-void'))) { paintList(false); return; } renderLanding(); focusH1Soft(); }
   }
   function focusH1Soft() { /* el enrutador ya enfoca el h1 de la sección; no robamos foco aquí */ }
   win.addEventListener('campo:route', function (e) { if (e.detail && e.detail.sec === 'informes') route(); });
   win.addEventListener('hashchange', function () { if (!root.hidden && /^#informes/.test(location.hash)) route(); });
   new MutationObserver(function () { if (root.hidden) { teardownViewer(false); root.dataset.mode = ''; } else route(); }).observe(root, { attributes: true, attributeFilter: ['hidden'] });
   function boot() { load(); if (/^#informes/.test(location.hash) && doc.body.dataset.view === 'app' && !root.hidden) route(); }
-  var Tt = T(); if (Tt && Tt.on) { Tt.on('change', function () { if (!root.hidden && root.dataset.mode === 'landing') renderLanding(); }); }
+  /* 'ret' (solo recalcula la definición de rendimiento), 'hover' y los cambios 'quiet' no alteran lo que muestra la portada; y mientras se pinta, ningún evento la repinta */
+  var Tt = T(); if (Tt && Tt.on) { Tt.on('change', function (ev) {
+    if (rendering || root.hidden || root.dataset.mode !== 'landing') return;
+    if (ev && (ev.quiet || ev.type === 'ret' || ev.type === 'hover')) return;
+    renderLanding();
+  }); }
   if (doc.readyState === 'loading') doc.addEventListener('DOMContentLoaded', boot); else boot();
 
   win.CampoInformes = { _store: function () { return store; }, itemTitle: itemTitle };
