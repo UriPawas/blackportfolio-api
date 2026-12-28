@@ -1,95 +1,95 @@
 {
-  "updatedAt": "2026-12-21T17:28:52.467084+00:00",
+  "updatedAt": "2026-12-28T18:25:45.523647+00:00",
   "tickers": [
     {
       "symbol": "^GSPC",
-      "price": 7324.4,
-      "previousClose": 6984.58
+      "price": 7406.07,
+      "previousClose": 7301.33
     },
     {
       "symbol": "^DJI",
-      "price": 49705.12,
-      "previousClose": 48499.55
+      "price": 50488.04,
+      "previousClose": 49574.63
     },
     {
       "symbol": "^IXIC",
-      "price": 24914.494,
-      "previousClose": 23308.75
+      "price": 25018.322,
+      "previousClose": 24888.18
     },
     {
       "symbol": "AAPL",
-      "price": 339.44,
-      "previousClose": 332.67
+      "price": 344.035,
+      "previousClose": 337.76
     },
     {
       "symbol": "NVDA",
-      "price": 141.42,
-      "previousClose": 123.62
+      "price": 140.31,
+      "previousClose": 141.22
     },
     {
       "symbol": "MSFT",
-      "price": 461.12,
-      "previousClose": 428.19
+      "price": 465.205,
+      "previousClose": 452.15
     },
     {
       "symbol": "TSLA",
-      "price": 393.81,
-      "previousClose": 362.57
+      "price": 383.67,
+      "previousClose": 393.33
     },
     {
       "symbol": "BTC-USD",
-      "price": 44965.56,
-      "previousClose": 44772.535
+      "price": 48559.68,
+      "previousClose": 49187.496
     },
     {
       "symbol": "ETH-USD",
-      "price": 1477.41,
-      "previousClose": 1435.2389
+      "price": 1543.6,
+      "previousClose": 1559.9957
     },
     {
       "symbol": "EURUSD=X",
-      "price": 1.0695,
-      "previousClose": 1.0743
+      "price": 1.067,
+      "previousClose": 1.0707
     },
     {
       "symbol": "GBPUSD=X",
-      "price": 1.2768,
-      "previousClose": 1.2849
+      "price": 1.2762,
+      "previousClose": 1.2778
     },
     {
       "symbol": "USDJPY=X",
-      "price": 161.665,
-      "previousClose": 161.762
+      "price": 162.698,
+      "previousClose": 161.692
     },
     {
       "symbol": "GC=F",
-      "price": 3640.4,
-      "previousClose": 3638.8
+      "price": 3602.1,
+      "previousClose": 3607.3
     },
     {
       "symbol": "CL=F",
-      "price": 81.09,
-      "previousClose": 78.34
+      "price": 79.92,
+      "previousClose": 84.34
     },
     {
       "symbol": "^FTSE",
-      "price": 10753.45,
-      "previousClose": 10757.7
+      "price": 10938.0,
+      "previousClose": 10596.3
     },
     {
       "symbol": "^N225",
-      "price": 61438.76,
-      "previousClose": 58198.21
+      "price": 59947.27,
+      "previousClose": 61013.6
     },
     {
       "symbol": "^HSI",
-      "price": 22214.8,
-      "previousClose": 22332.37
+      "price": 22383.55,
+      "previousClose": 22006.64
     },
     {
       "symbol": "EWZ",
-      "price": 29.925,
-      "previousClose": 29.83
+      "price": 30.005,
+      "previousClose": 29.68
     }
   ]
 }
